@@ -17348,6 +17348,987 @@ function m31LogSovereign(type, msg) {
     mountVaultBar();
   }
 })();
+// =========================================================================
+  // MÓDULO 3 EXPANSIÓN (PASO 1): SV5 UNIVERSAL OPTIMIZER & ESCÁNER INFINITO
+  // Fase U1 (Optimizador Capa 1+2 IS/OOS) + Fase U2 (Escáner 3 Modos + Multi-Combo)
+  // 100% No Destructivo (0 cambios HTML, 0 toque a M6, Combo Campeón ni Bot Vault)
+  // =========================================================================
+  (function initSV5UniversalOptimizer() {
+    if (window.__SV5_UOPT_LOADED__) return;
+    window.__SV5_UOPT_LOADED__ = true;
+
+    const TF_ORDER = { M1: 1, M5: 5, M15: 15, M30: 30, H1: 60, H4: 240, D1: 1440, W1: 10080 };
+    const IGNORED_VARS = new Set([
+      'i','j','k','n','len','sum','cnt','count','idx','bar','bars','pnl','equity','balance',
+      'pos','dir','long','short','buy','sell','start','end','prev','curr','val','tmp','temp','x','y','z'
+    ]);
+
+    const state = {
+      activeTab: 'opt',
+      detectedParams: [],
+      optResults: [],
+      optRunning: false,
+      optAbort: false,
+      datasets: [],
+      markets: [],
+      scanMode: 'single', // 'single' | 'manual' | 'all'
+      selectedMarket: '',
+      manualSelectedIds: new Set(),
+      scanResults: [],
+      scanRunning: false,
+      scanAbort: false,
+      comboSelectedKeys: new Set(),
+      lastComboStats: null
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+    function escHtml(s) {
+      return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function getBaseParams() {
+      return {
+        tp: parseFloat($('inp-tp')?.value) || 150,
+        sl: parseFloat($('inp-sl')?.value) || 60,
+        ts: parseFloat($('inp-ts')?.value) || 35,
+        lots: parseFloat($('inp-lots')?.value) || 1.0,
+        riskMode: $('inp-risk-mode')?.value || 'pct',
+        initialCapital: parseFloat($('initial-capital-select')?.value) || 10000
+      };
+    }
+
+    function getActiveCandlesM3() {
+      if (typeof originalFullCandles !== 'undefined' && Array.isArray(originalFullCandles) && originalFullCandles.length) return originalFullCandles;
+      if (typeof rawMT5Candles !== 'undefined' && Array.isArray(rawMT5Candles) && rawMT5Candles.length) return rawMT5Candles;
+      if (typeof allCandles !== 'undefined' && Array.isArray(allCandles) && allCandles.length) return allCandles;
+      return [];
+    }
+
+    // --- 1. PARSER INFINITO DE INDEXEDDB (0 LISTAS HARDCODEADAS) ---
+    function normalizeTf(raw) {
+      if (!raw) return '';
+      const s = String(raw).trim().toUpperCase();
+      if (/^(M1|1M|1MIN)$/.test(s)) return 'M1';
+      if (/^(M5|5M|5MIN)$/.test(s)) return 'M5';
+      if (/^(M15|15M|15MIN)$/.test(s)) return 'M15';
+      if (/^(M30|30M|30MIN)$/.test(s)) return 'M30';
+      if (/^(H1|1H|60M)$/.test(s)) return 'H1';
+      if (/^(H4|4H|240M)$/.test(s)) return 'H4';
+      if (/^(D1|1D|DAILY)$/.test(s)) return 'D1';
+      if (/^(W1|1W|WEEKLY)$/.test(s)) return 'W1';
+      return '';
+    }
+
+    function parseDatasetMarketAndTF(ds) {
+      const rawName = String(ds?.name || ds?.id || 'UNKNOWN');
+      const clean = rawName.replace(/\.(csv|txt)$/i, '').replace(/\(.*?\)|\[.*?\]/g, ' ').trim();
+      let tf = '', market = '';
+
+      const mSep = clean.match(/(?:^|[\s_\-\.])(M1|M5|M15|M30|H1|H4|D1|W1|1m|5m|15m|30m|1h|4h|1d|1w)(?=$|[\s_\-\.])/i);
+      if (mSep) {
+        tf = normalizeTf(mSep[1]);
+        market = clean.slice(0, mSep.index).trim();
+      } else {
+        const mAtt = clean.match(/^([A-Za-z0-9\.\-\/]+?)(M15|M30|M5|M1|H4|H1|D1|W1)(?:$|[\s_\-\.].*)$/i);
+        if (mAtt) { market = mAtt[1].trim(); tf = normalizeTf(mAtt[2]); }
+      }
+
+      if ((!market || !tf) && typeof detectAssetInfoFromDatasetName === 'function') {
+        try {
+          const det = detectAssetInfoFromDatasetName(rawName, tf || '15m');
+          if (!tf && det?.baseTf) tf = normalizeTf(det.baseTf) || String(det.baseTf).toUpperCase();
+          if (!market && det?.asset) market = String(det.asset).toUpperCase();
+        } catch (e) {}
+      }
+
+      if (!market) market = clean.split(/[\s_\-\.]+/)[0] || rawName;
+      market = market.replace(/^(MT5|DATA|HIST|CSV)[\s_\-]*/i, '').replace(/[\s_\-]+(20\d\d.*)$/i, '').replace(/[^A-Za-z0-9\-\/\.]/g, '').toUpperCase();
+      if (!market) market = rawName.toUpperCase().slice(0, 12);
+      if (!tf) tf = 'AUTO';
+
+      return { id: ds.id, name: rawName, market, tf, tfRank: TF_ORDER[tf] || 99999, candlesCount: Number(ds.candlesCount || 0) };
+    }
+
+    async function refreshIndexedDBCatalog() {
+      if (typeof getDatasetsMetadata !== 'function') { state.datasets = []; state.markets = []; return; }
+      try {
+        const metaList = await getDatasetsMetadata();
+        const parsed = (Array.isArray(metaList) ? metaList : [])
+          .filter((d) => d && d.id && Number(d.candlesCount || 0) >= 100)
+          .map(parseDatasetMarketAndTF)
+          .sort((a, b) => a.market !== b.market ? a.market.localeCompare(b.market) : (a.tfRank !== b.tfRank ? a.tfRank - b.tfRank : a.name.localeCompare(b.name)));
+        state.datasets = parsed;
+        state.markets = Array.from(new Set(parsed.map((d) => d.market))).sort();
+        if (!state.selectedMarket || !state.markets.includes(state.selectedMarket)) state.selectedMarket = state.markets[0] || '';
+        const validIds = new Set(parsed.map((d) => d.id));
+        Array.from(state.manualSelectedIds).forEach((id) => { if (!validIds.has(id)) state.manualSelectedIds.delete(id); });
+        if (state.manualSelectedIds.size === 0 && parsed.length > 0) {
+          const firstTwo = new Set(state.markets.slice(0, 2));
+          parsed.forEach((d) => { if (firstTwo.has(d.market)) state.manualSelectedIds.add(d.id); });
+        }
+      } catch (e) { console.warn('[SV5 UniversalOpt] IndexedDB:', e); }
+    }
+
+    // --- 2. AUTO-DETECTOR DE CONSTANTES NUMÉRICAS (CAPA 2) ---
+    function buildSweepVals(val, rawStr) {
+      const hasDot = String(rawStr || '').includes('.');
+      const isInt = !hasDot && Number.isInteger(val);
+      const set = new Set([val]);
+      if (val === 0) { [0, 1, 2].forEach((v) => set.add(v)); }
+      else if (isInt && val > 0 && val <= 4) { if (val > 1) set.add(val - 1); set.add(val + 1); }
+      else if (isInt && val > 4) { [0.65, 0.85, 1.0, 1.2, 1.45].forEach((m) => set.add(Math.max(2, Math.round(val * m)))); }
+      else {
+        const dec = Math.min(4, (String(rawStr || val).split('.')[1] || '').length || 2);
+        [0.7, 0.85, 1.0, 1.15, 1.3].forEach((m) => set.add(Number((val * m).toFixed(dec))));
+      }
+      return Array.from(set).sort((a, b) => a - b);
+    }
+
+    function detectNumericConstants(rawCode) {
+      const lines = String(rawCode || '').split('\n');
+      const found = [], seen = new Set();
+      let depth = 0, inBlk = false;
+      for (let idx = 0; idx < lines.length; idx++) {
+        const line = lines[idx];
+        let t = line.trim();
+        if (inBlk) {
+          const e = t.indexOf('*/');
+          if (e >= 0) { inBlk = false; t = t.slice(e + 2).trim(); } else continue;
+        }
+        if (t.startsWith('/*')) { if (!t.includes('*/')) inBlk = true; continue; }
+        if (t.startsWith('//') || t.startsWith('#')) continue;
+        if (depth === 0) {
+          const m = line.match(/^(\s*)(const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?)\s*;(.*)$/);
+          if (m) {
+            const name = m[3], numVal = Number(m[4]);
+            if (Number.isFinite(numVal) && !seen.has(name) && !IGNORED_VARS.has(name.toLowerCase())) {
+              seen.add(name);
+              found.push({
+                name, lineIndex: idx, originalValue: numVal,
+                valuesText: buildSweepVals(numVal, m[4]).join(', '),
+                enabled: found.length < 2
+              });
+            }
+          }
+        }
+        const noStr = t.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '').replace(/\/\/.*$/, '');
+        for (let c = 0; c < noStr.length; c++) {
+          if (noStr[c] === '{') depth++; else if (noStr[c] === '}') depth = Math.max(0, depth - 1);
+        }
+      }
+      return found;
+    }
+
+    function applyParamOverridesToCode(rawCode, overrides) {
+      if (!overrides || !Object.keys(overrides).length) return rawCode;
+      const lines = String(rawCode || '').split('\n'), done = new Set();
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(/^(\s*)(const|let|var)(\s+)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(-?\d+(?:\.\d+)?)(\s*;.*)$/);
+        if (m && Object.prototype.hasOwnProperty.call(overrides, m[4]) && !done.has(m[4])) {
+          lines[i] = m[1] + m[2] + m[3] + m[4] + m[5] + String(overrides[m[4]]) + m[7];
+          done.add(m[4]);
+        }
+      }
+      return lines.join('\n');
+    }
+
+    function parseSweepVals(txt, fallback) {
+      const uniq = Array.from(new Set(String(txt || '').split(/[\s,;]+/).map((s) => Number(s.trim())).filter(Number.isFinite)));
+      return uniq.length ? uniq : [fallback];
+    }
+
+    // --- 3. MOTOR UNIVERSAL 1:1 CON M3 (SEÑALES + SIMULACIÓN IS/OOS ULTRA-RÁPIDA) ---
+    function prepareMarket(candles, symLabel) {
+      const len = candles.length;
+      const open = new Float64Array(len), high = new Float64Array(len), low = new Float64Array(len), close = new Float64Array(len), time = new Array(len);
+      for (let i = 0; i < len; i++) {
+        open[i] = candles[i].open; high[i] = candles[i].high; low[i] = candles[i].low; close[i] = candles[i].close; time[i] = candles[i].time;
+      }
+      const refPrice = close[len - 1] || 1;
+      const pipUnit = refPrice < 5 ? 0.0001 : refPrice < 500 ? 0.01 : 1.0;
+      const c = {};
+      const ema = (p = 14) => c[`e${p}`] || (c[`e${p}`] = calcFastEMAArray(close, p));
+      const sma = (p = 14) => c[`s${p}`] || (c[`s${p}`] = calcFastSMAArray(close, p));
+      const rsi = (p = 14) => c[`r${p}`] || (c[`r${p}`] = calcFastRSIArray(close, p));
+      const bb = (p = 20, m = 2.0) => c[`b${p}_${m}`] || (c[`b${p}_${m}`] = calcFastBBArray(close, p, m));
+      const atr = (p = 14) => c[`a${p}`] || (c[`a${p}`] = calcFastATRArray(high, low, close, p));
+      const atrMA = (p = 14, maP = 50) => c[`am${p}_${maP}`] || (c[`am${p}_${maP}`] = calcFastSMAArray(atr(p), maP));
+      const inSession = (idx, startH = 7, endH = 20) => {
+        const t = time[idx]; if (!t) return true;
+        const h = Math.floor((((t % 86400) + 86400) % 86400) / 3600);
+        return startH <= endH ? (h >= startH && h < endH) : (h >= startH || h < endH);
+      };
+      return { candles, len, open, high, low, close, time, refPrice, pipUnit, symLabel, ema, sma, rsi, bb, atr, atrMA, inSession, trendEMA200: ema(200) };
+    }
+
+    function compileSignals(mkt, rawCode, base) {
+      const code = typeof preprocessStrategyCode === 'function'
+        ? preprocessStrategyCode(rawCode)
+        : rawCode.split('\n').map((l) => l.trimStart().startsWith('#') ? l.replace('#', '//') : l).join('\n');
+      const len = mkt.len, signals = new Int8Array(len);
+      const LONG = 'LONG', SHORT = 'SHORT', OP_BUY = 'LONG', OP_SELL = 'SHORT';
+      const crossover = (a, b, i) => i >= 1 && a[i - 1] <= (typeof b === 'number' ? b : b[i - 1]) && a[i] > (typeof b === 'number' ? b : b[i]);
+      const crossunder = (a, b, i) => i >= 1 && a[i - 1] >= (typeof b === 'number' ? b : b[i - 1]) && a[i] < (typeof b === 'number' ? b : b[i]);
+      const reg = (idx, dir) => {
+        if (idx >= 0 && idx < len) signals[idx] = dir === 'EXIT' ? 2 : ((dir === 'SHORT' || dir === OP_SELL) ? -1 : 1);
+      };
+      const strategy = { long: (i) => reg(i, 'LONG'), short: (i) => reg(i, 'SHORT'), entry: (i, d = 'LONG') => reg(i, d), exit: (i) => reg(i, 'EXIT') };
+      const OrderSend = (sym, cmd, vol, p, slp, sl, tp, com, barIdx) => reg(barIdx, cmd);
+      const runner = new Function(
+        'bars','open','high','low','close','time','ema','sma','rsi','bb','iMA','iRSI','iBands',
+        'crossover','crossunder','strategy','OrderSend','LONG','SHORT','OP_BUY','OP_SELL','_Symbol',
+        'Lots','TakeProfit','StopLoss','TrailingStop','Slippage','input','atr','atrMA','inSession', code
+      );
+      runner(
+        mkt.candles, mkt.open, mkt.high, mkt.low, mkt.close, mkt.time,
+        mkt.ema, mkt.sma, mkt.rsi, mkt.bb, mkt.ema, mkt.rsi, mkt.bb,
+        crossover, crossunder, strategy, OrderSend, LONG, SHORT, OP_BUY, OP_SELL, mkt.symLabel || 'SYM',
+        base.lots, base.tp, base.sl, base.ts, 2, (n, d) => d, mkt.atr, mkt.atrMA, mkt.inSession
+      );
+      let sigCount = 0;
+      for (let i = 0; i < len; i++) if (signals[i] === 1 || signals[i] === -1) sigCount++;
+      return { signals, sigCount };
+    }
+
+    function simulateRange(mkt, signals, startIdx, endIdx, tpPts, slPts, tsPts, base, useSpread, collectTrades) {
+      const { high, low, close, time, trendEMA200, pipUnit } = mkt;
+      const refPrice = mkt.refPrice || 1, initCap = base.initialCapital || 10000, lots = base.lots || 1.0;
+      const rm = base.riskMode || 'pct';
+      const riskPct = rm === 'pct' ? 0.015 : (rm.startsWith('pct_') ? (parseFloat(rm.slice(4)) / 100 || 0.01) : 0);
+      const hasExplicit = slPts > 0 || tpPts > 0 || tsPts > 0;
+      const slDist = slPts > 0 ? slPts * pipUnit : 60 * pipUnit;
+      const tpDist = tpPts > 0 ? tpPts * pipUnit : 0;
+      const trailDist = tsPts > 0 ? tsPts * pipUnit : 0;
+      const spreadCost = useSpread ? (pipUnit * 1.2) : 0;
+
+      let balance = initCap, peak = initCap, maxDD = 0;
+      let posDir = 0, posEntry = 0, posTime = 0, posSl = 0, posTp = 0, posSize = 0, posRisk = 0, lastExit = startIdx - 999;
+      let trades = 0, wins = 0, gWin = 0, gLoss = 0;
+      const tradeList = collectTrades ? [] : null;
+
+      for (let i = startIdx; i < endIdx; i++) {
+        if (posDir !== 0) {
+          let ex = -1;
+          if (posDir === 1) {
+            if (posSl > 0 && low[i] <= posSl) ex = posSl;
+            else if (posTp > 0 && high[i] >= posTp) ex = posTp;
+            else if (trailDist > 0 && (high[i] - posEntry) >= trailDist) {
+              const tSL = Math.max(posEntry + 2 * pipUnit, high[i] - trailDist);
+              if (tSL > posSl) posSl = tSL;
+            }
+          } else {
+            if (posSl > 0 && high[i] >= posSl) ex = posSl;
+            else if (posTp > 0 && low[i] <= posTp) ex = posTp;
+            else if (trailDist > 0 && (posEntry - low[i]) >= trailDist) {
+              const tSL = Math.min(posEntry - 2 * pipUnit, low[i] + trailDist);
+              if (posSl === 0 || tSL < posSl) posSl = tSL;
+            }
+          }
+          if (ex >= 0) {
+            const pnl = ((posDir === 1 ? ex - posEntry : posEntry - ex) - spreadCost) * posSize;
+            balance += pnl; trades++;
+            if (pnl > 0) { wins++; gWin += pnl; } else gLoss += Math.abs(pnl);
+            if (tradeList) tradeList.push({ entryTime: posTime, exitTime: time[i], pnl, rMult: posRisk > 0 ? pnl / posRisk : 0, dir: posDir });
+            posDir = 0; lastExit = i;
+          }
+        }
+
+        const sig = signals[i];
+        if (sig === 1 || sig === -1) {
+          if (posDir !== 0 && posDir !== sig && !hasExplicit) {
+            const ex = close[i];
+            const pnl = ((posDir === 1 ? ex - posEntry : posEntry - ex) - spreadCost) * posSize;
+            balance += pnl; trades++;
+            if (pnl > 0) { wins++; gWin += pnl; } else gLoss += Math.abs(pnl);
+            if (tradeList) tradeList.push({ entryTime: posTime, exitTime: time[i], pnl, rMult: posRisk > 0 ? pnl / posRisk : 0, dir: posDir });
+            posDir = 0; lastExit = i;
+          }
+          const t200 = trendEMA200[i];
+          const aligned = isNaN(t200) || (sig === 1 ? close[i] >= t200 : close[i] <= t200);
+          if (posDir === 0 && (i - lastExit) >= 6 && aligned) {
+            posEntry = close[i]; posTime = time[i];
+            let sz = (lots * (initCap / 100)) / refPrice;
+            if (riskPct > 0 && slDist > 0) sz = (Math.max(balance, initCap * 0.1) * riskPct) / slDist;
+            posSize = sz; posRisk = slDist * sz; posDir = sig;
+            posSl = slDist > 0 ? (sig === 1 ? posEntry - slDist : posEntry + slDist) : 0;
+            posTp = tpDist > 0 ? (sig === 1 ? posEntry + tpDist : posEntry - tpDist) : 0;
+          }
+        }
+
+        const eq = balance + (posDir !== 0 ? (posDir === 1 ? close[i] - posEntry : posEntry - close[i]) * posSize : 0);
+        if (eq > peak) peak = eq;
+        if (peak > 0) { const dd = ((peak - eq) / peak) * 100; if (dd > maxDD) maxDD = dd; }
+      }
+
+      const finalEq = balance + (posDir !== 0 ? (posDir === 1 ? close[endIdx - 1] - posEntry : posEntry - close[endIdx - 1]) * posSize : 0);
+      const retPct = ((finalEq - initCap) / initCap) * 100;
+      const pf = gLoss > 0 ? Math.min(gWin / gLoss, 9.99) : (gWin > 0 ? 9.99 : 0);
+      const wr = trades > 0 ? (wins / trades) * 100 : 0;
+      const avgW = wins > 0 ? gWin / wins : 0, avgL = (trades - wins) > 0 ? gLoss / (trades - wins) : 0;
+      const kellyPct = (trades >= 5 && avgW > 0 && avgL > 0) ? Math.max(0, ((wins / trades) - ((1 - wins / trades) / (avgW / avgL))) * 100) : 0;
+      return { finalEq, retPct, pf, ddPct: maxDD, trades, wins, wr, kellyPct, tradeList };
+    }
+
+    function evalISOOS(mkt, signals, tp, sl, ts, base, useSpread, minTrades) {
+      const split = Math.floor(mkt.len * 0.70);
+      if (split < 50 || (mkt.len - split) < 30) return null;
+      const isR = simulateRange(mkt, signals, 0, split, tp, sl, ts, base, useSpread, false);
+      const oosR = simulateRange(mkt, signals, split, mkt.len, tp, sl, ts, base, useSpread, false);
+      const totOps = isR.trades + oosR.trades;
+      if (totOps < minTrades) return null;
+
+      const oosMin = Math.max(3, Math.floor(minTrades * 0.2));
+      let score = (isR.retPct / Math.max(2.5, isR.ddPct)) * 0.35 + (oosR.retPct / Math.max(2.5, oosR.ddPct)) * 0.65
+        + (Math.min(isR.pf, 3) - 1) * 6 + (Math.min(oosR.pf, 3) - 1) * 14 + Math.min(totOps, 250) * 0.04;
+      if (oosR.trades < oosMin) score -= 25;
+      if (oosR.retPct <= 0) score -= 30 + Math.abs(oosR.retPct) * 0.5;
+      if (isR.retPct <= 0) score -= 18;
+      if (oosR.ddPct > 15) score -= (oosR.ddPct - 15) * 1.5;
+
+      const full = simulateRange(mkt, signals, 0, mkt.len, tp, sl, ts, base, useSpread, false);
+      return {
+        tp, sl, ts,
+        isRet: isR.retPct, isPF: isR.pf, isDD: isR.ddPct, isOps: isR.trades,
+        oosRet: oosR.retPct, oosPF: oosR.pf, oosDD: oosR.ddPct, oosOps: oosR.trades,
+        totRet: full.retPct, totPF: full.pf, totDD: full.ddPct, totOps: full.trades,
+        wr: full.wr, kelly: full.kellyPct,
+        robustPass: isR.retPct > 0 && oosR.retPct > 0 && oosR.pf >= 1.05 && oosR.trades >= oosMin,
+        score
+      };
+    }
+
+    function buildGrid(base, depth) {
+      const bTp = Math.max(15, Math.round(base.tp || 150)), bSl = Math.max(10, Math.round(base.sl || 60)), bTs = Math.max(0, Math.round(base.ts || 35));
+      const sls = depth === 'deep'
+        ? Array.from(new Set([Math.max(10, Math.round(bSl * 0.5)), Math.max(15, Math.round(bSl * 0.75)), bSl, Math.round(bSl * 1.35), Math.round(bSl * 1.8), 35, 60, 100])).sort((a, b) => a - b)
+        : Array.from(new Set([Math.max(15, Math.round(bSl * 0.65)), bSl, Math.round(bSl * 1.5), 45, 80])).sort((a, b) => a - b);
+      const rrs = depth === 'deep' ? [1.5, 2.2, 3.0, 4.0] : [1.8, 2.6, 3.5];
+      const tss = depth === 'deep' ? [0, 0.5, 0.85] : [0, 0.6];
+      const out = [], seen = new Set();
+      const add = (tp, sl, ts) => { const k = `${tp}_${sl}_${ts}`; if (!seen.has(k)) { seen.add(k); out.push({ tp, sl, ts }); } };
+      add(bTp, bSl, bTs);
+      sls.forEach((sl) => rrs.forEach((rr) => {
+        const tp = Math.max(sl + 10, Math.round(sl * rr));
+        tss.forEach((tm) => add(tp, sl, tm === 0 ? 0 : Math.max(10, Math.round(sl * tm))));
+      }));
+      return out;
+    }
+
+    function buildLogicCombos(defs, maxCombos) {
+      const act = defs.filter((p) => p.enabled);
+      if (!act.length) return [{}];
+      let combos = [{}];
+      for (const def of act) {
+        const vals = parseSweepVals(def.valuesText, def.originalValue), next = [];
+        for (const c of combos) {
+          for (const v of vals) {
+            const obj = Object.assign({}, c); obj[def.name] = v; next.push(obj);
+            if (next.length >= maxCombos) break;
+          }
+          if (next.length >= maxCombos) break;
+        }
+        combos = next;
+      }
+      return combos;
+    }
+
+    function fmtOverrides(ov) {
+      const e = ov ? Object.entries(ov) : [];
+      return e.length ? e.map(([k, v]) => `${k}=${v}`).join(' · ') : 'Base';
+    }
+
+    async function optimizeOnDataset(candles, symLabel, rawCode, opts, onProg) {
+      const mkt = prepareMarket(candles, symLabel), base = getBaseParams();
+      const grid = buildGrid(base, opts.depth);
+      const logics = opts.useLayer2 ? buildLogicCombos(opts.paramDefs, opts.maxLogicCombos || 24) : [{}];
+      const cands = [];
+      for (let li = 0; li < logics.length; li++) {
+        if (opts.checkAbort && opts.checkAbort()) break;
+        const ov = logics[li], testCode = applyParamOverridesToCode(rawCode, ov);
+        let comp;
+        try { comp = compileSignals(mkt, testCode, base); } catch (e) { continue; }
+        if (comp && comp.sigCount >= 3) {
+          for (let gi = 0; gi < grid.length; gi++) {
+            const g = grid[gi], r = evalISOOS(mkt, comp.signals, g.tp, g.sl, g.ts, base, opts.useSpread, opts.minTrades);
+            if (r) { r.overrides = ov; r.code = testCode; cands.push(r); }
+          }
+        }
+        if (onProg) onProg(li + 1, logics.length);
+        await yieldFrame();
+      }
+      cands.sort((a, b) => b.score - a.score);
+      return { mkt, top: cands.slice(0, opts.topN || 15), testedCount: logics.length * grid.length };
+    }
+
+    // --- 4. APLICAR A M3 CON SINCRONIZACIÓN REAL DE MERCADO/TF ---
+    async function applyWinnerToM3(winner, datasetId) {
+      try {
+        if (datasetId) {
+          const sel = $('symbolSelect');
+          if (sel && sel.value !== datasetId) {
+            sel.value = datasetId;
+            if (typeof loadCandles === 'function') await loadCandles();
+          }
+        }
+        const ed = $('stratscript-editor');
+        if (ed && winner.overrides && Object.keys(winner.overrides).length) {
+          ed.value = applyParamOverridesToCode(ed.value, winner.overrides);
+        }
+        if ($('inp-tp')) $('inp-tp').value = winner.tp;
+        if ($('inp-sl')) $('inp-sl').value = winner.sl;
+        if ($('inp-ts')) $('inp-ts').value = winner.ts;
+        if (typeof handleEditorInput === 'function') handleEditorInput();
+        if (typeof compileAndRunStrategy === 'function') compileAndRunStrategy(false);
+        window.SV5UniversalOpt.selectedWinner = Object.assign({}, winner, { datasetId: datasetId || '' });
+        showToast(`✅ Aplicado a M3: TP ${winner.tp} / SL ${winner.sl} / TS ${winner.ts}${datasetId ? ' (Mercado/TF sincronizado)' : ''}`);
+      } catch (err) {
+        console.error('[SV5 UniversalOpt] Apply:', err);
+        showToast(`❌ Error al aplicar: ${err.message}`, true);
+      }
+    }
+
+    // --- 5. SIMULADOR MULTI-COMBO UNIVERSAL ---
+    async function runMultiComboSimulation() {
+      const selected = state.scanResults.filter((r) => state.comboSelectedKeys.has(r.key));
+      const box = $('sv5-uopt-combo-output');
+      if (!box) return;
+      if (!selected.length) {
+        box.innerHTML = '<div class="text-amber-400 text-[11px] p-2">⚠️ Marca al menos 1 ganador en la tabla para simular el Multi-Combo.</div>';
+        return;
+      }
+      const globalRisk = parseFloat($('sv5-uopt-combo-risk')?.value) || 2.0;
+      const riskPerBot = globalRisk / selected.length;
+      const base = getBaseParams(), useSpread = Boolean($('sv5-uopt-scan-spread')?.checked), initCap = base.initialCapital || 10000;
+      box.innerHTML = `<div class="text-sky-300 text-[11px] p-2 animate-pulse">🧮 Simulando ${selected.length} bots (@ ${riskPerBot.toFixed(3)}%/bot)...</div>`;
+      await yieldFrame();
+
+      const allTrades = [], perBotDaily = {};
+      for (const item of selected) {
+        const dsObj = await getDatasetFromDB(item.datasetId);
+        if (!dsObj?.candles?.length) continue;
+        const mkt = prepareMarket(dsObj.candles, item.name);
+        const comp = compileSignals(mkt, item.best.code, base);
+        const sim = simulateRange(mkt, comp.signals, 0, mkt.len, item.best.tp, item.best.sl, item.best.ts, base, useSpread, true);
+        const dMap = new Map();
+        (sim.tradeList || []).forEach((tr) => {
+          allTrades.push({ exitTime: tr.exitTime, rMult: tr.rMult, botKey: item.key });
+          const d = Math.floor(Number(tr.exitTime || 0) / 86400);
+          dMap.set(d, (dMap.get(d) || 0) + tr.rMult);
+        });
+        perBotDaily[item.key] = dMap;
+        await yieldFrame();
+      }
+      if (!allTrades.length) { box.innerHTML = '<div class="text-rose-400 text-[11px] p-2">❌ Sin trades en los bots marcados.</div>'; return; }
+
+      allTrades.sort((a, b) => a.exitTime - b.exitTime);
+      let eq = initCap, peak = initCap, maxDD = 0, gW = 0, gL = 0, wins = 0;
+      const dailyPnL = new Map(), curve = [{ t: allTrades[0].exitTime, v: initCap }];
+      for (const tr of allTrades) {
+        const d = Math.floor(Number(tr.exitTime || 0) / 86400);
+        if (!dailyPnL.has(d)) dailyPnL.set(d, { pnl: 0, baseEq: eq });
+        const pnl = (eq * (riskPerBot / 100)) * tr.rMult;
+        eq += pnl; dailyPnL.get(d).pnl += pnl;
+        if (pnl > 0) { wins++; gW += pnl; } else gL += Math.abs(pnl);
+        if (eq > peak) peak = eq;
+        if (peak > 0) { const dd = ((peak - eq) / peak) * 100; if (dd > maxDD) maxDD = dd; }
+        curve.push({ t: tr.exitTime, v: eq });
+      }
+
+      let worstDay = 0; const dRets = [];
+      dailyPnL.forEach((d) => { const p = d.baseEq > 0 ? (d.pnl / d.baseEq) * 100 : 0; if (p < worstDay) worstDay = p; dRets.push(p); });
+      const meanD = dRets.reduce((a, b) => a + b, 0) / Math.max(1, dRets.length);
+      const stdD = Math.sqrt(dRets.reduce((a, b) => a + Math.pow(b - meanD, 2), 0) / Math.max(1, dRets.length));
+      const sharpe = stdD > 0 ? (meanD / stdD) * Math.sqrt(252) : 0;
+      const yrs = Math.max(0.25, (allTrades[allTrades.length - 1].exitTime - allTrades[0].exitTime) / (86400 * 365.25));
+      const totRet = ((eq - initCap) / initCap) * 100;
+      const cagr = (Math.pow(Math.max(0.01, eq / initCap), 1 / yrs) - 1) * 100;
+      const calmar = maxDD > 0 ? cagr / maxDD : 0;
+      const pf = gL > 0 ? Math.min(gW / gL, 9.99) : 9.99;
+      const wr = (wins / allTrades.length) * 100;
+      const avgW = wins > 0 ? gW / wins : 0, avgL = (allTrades.length - wins) > 0 ? gL / (allTrades.length - wins) : 0;
+      const kelly = (avgW > 0 && avgL > 0) ? Math.max(0, ((wins / allTrades.length) - ((1 - wins / allTrades.length) / (avgW / avgL))) * 100) : 0;
+
+      const bKeys = Object.keys(perBotDaily), daysArr = Array.from(dailyPnL.keys());
+      let cSum = 0, cPairs = 0;
+      for (let a = 0; a < bKeys.length; a++) {
+        for (let b = a + 1; b < bKeys.length; b++) {
+          const mA = perBotDaily[bKeys[a]], mB = perBotDaily[bKeys[b]], n = daysArr.length;
+          let sA = 0, sB = 0;
+          for (let k = 0; k < n; k++) { sA += mA.get(daysArr[k]) || 0; sB += mB.get(daysArr[k]) || 0; }
+          const muA = sA / n, muB = sB / n;
+          let num = 0, dA = 0, dB = 0;
+          for (let k = 0; k < n; k++) {
+            const x = (mA.get(daysArr[k]) || 0) - muA, y = (mB.get(daysArr[k]) || 0) - muB;
+            num += x * y; dA += x * x; dB += y * y;
+          }
+          if (dA > 0 && dB > 0) { cSum += num / Math.sqrt(dA * dB); cPairs++; }
+        }
+      }
+      const avgCorr = cPairs > 0 ? cSum / cPairs : 0;
+
+      const stats = {
+        botsCount: selected.length, globalRiskPct: globalRisk, riskPerBotPct: riskPerBot,
+        initialCap: initCap, finalCap: eq, totalRetPct: totRet, totalOps: allTrades.length,
+        maxDDPct: maxDD, worstDayPct: worstDay, pf, wr, sharpe, calmar, kellyPct: kelly, avgCorr, bots: selected
+      };
+      state.lastComboStats = stats;
+      window.SV5UniversalOpt.selectedCombo = stats;
+
+      box.innerHTML = `
+        <div class="bg-[#0b1220] border border-emerald-500/40 rounded-lg p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-bold text-emerald-300">🏆 MULTI-COMBO UNIVERSAL (${stats.botsCount} Bots @ ${globalRisk.toFixed(2)}% Global → ${riskPerBot.toFixed(3)}%/bot)</span>
+            <span class="text-[10px] font-mono text-gray-400">Guardado para Paso 2 (.mq5 Multi-Combo)</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
+            <div class="bg-[#111827] border border-gray-800 rounded p-2"><div class="text-[9px] text-gray-400">CAPITAL FINAL</div><div class="font-bold ${totRet >= 0 ? 'text-emerald-400' : 'text-rose-400'}">$${eq.toLocaleString('en-US', { maximumFractionDigits: 0 })} (${totRet >= 0 ? '+' : ''}${totRet.toFixed(1)}%)</div></div>
+            <div class="bg-[#111827] border border-gray-800 rounded p-2"><div class="text-[9px] text-gray-400">DD MÁX / PEOR DÍA</div><div class="font-bold ${maxDD <= 8 ? 'text-emerald-300' : 'text-amber-300'}">-${maxDD.toFixed(2)}% / ${worstDay.toFixed(2)}%</div></div>
+            <div class="bg-[#111827] border border-gray-800 rounded p-2"><div class="text-[9px] text-gray-400">PF / WIN RATE</div><div class="font-bold text-sky-300">${pf.toFixed(2)} / ${wr.toFixed(1)}%</div></div>
+            <div class="bg-[#111827] border border-gray-800 rounded p-2"><div class="text-[9px] text-gray-400">SHARPE / CALMAR</div><div class="font-bold text-purple-300">${sharpe.toFixed(2)} / ${calmar.toFixed(2)}</div></div>
+            <div class="bg-[#111827] border border-gray-800 rounded p-2"><div class="text-[9px] text-gray-400">OPS · KELLY · CORR</div><div class="font-bold text-gray-200">${allTrades.length} · ${kelly.toFixed(1)}% · ${avgCorr.toFixed(2)}</div></div>
+          </div>
+          <canvas id="sv5-uopt-combo-canvas" height="110" class="w-full rounded bg-[#070b14] border border-gray-800"></canvas>
+        </div>`;
+      drawComboCanvas(curve, initCap);
+    }
+
+    function drawComboCanvas(pts, baseCap) {
+      const cv = $('sv5-uopt-combo-canvas');
+      if (!cv || pts.length < 2) return;
+      const w = cv.clientWidth || 720, h = 110;
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext('2d');
+      let minV = baseCap, maxV = baseCap;
+      for (const p of pts) { if (p.v < minV) minV = p.v; if (p.v > maxV) maxV = p.v; }
+      const pad = (maxV - minV) * 0.08 || 100; minV -= pad; maxV += pad;
+      const toX = (i) => 8 + (i / (pts.length - 1)) * (w - 16);
+      const toY = (v) => (h - 10) - ((v - minV) / (maxV - minV)) * (h - 20);
+      ctx.strokeStyle = '#334155'; ctx.setLineDash([4, 4]); ctx.beginPath();
+      ctx.moveTo(8, toY(baseCap)); ctx.lineTo(w - 8, toY(baseCap)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = pts[pts.length - 1].v >= baseCap ? '#10b981' : '#f43f5e'; ctx.lineWidth = 2; ctx.beginPath();
+      const step = Math.max(1, Math.floor(pts.length / 600));
+      for (let i = 0; i < pts.length; i += step) { const x = toX(i), y = toY(pts[i].v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+      ctx.lineTo(toX(pts.length - 1), toY(pts[pts.length - 1].v)); ctx.stroke();
+    }
+
+    // --- 6. UI, RENDER Y EVENTOS ---
+    function showToast(msg, isErr) {
+      const el = $('sv5-uopt-toast'); if (!el) return;
+      el.textContent = msg;
+      el.className = 'text-[11px] font-mono px-2.5 py-1 rounded border ' + (isErr ? 'bg-rose-950/90 text-rose-200 border-rose-500/60' : 'bg-emerald-950/90 text-emerald-200 border-emerald-500/60');
+      el.classList.remove('hidden'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.add('hidden'), 4500);
+    }
+
+    function openModal(tab) {
+      const m = $('sv5-uopt-modal'); if (!m) return;
+      m.classList.remove('hidden'); switchTab(tab || state.activeTab); syncContext();
+    }
+    function closeModal() { $('sv5-uopt-modal')?.classList.add('hidden'); }
+
+    function switchTab(tab) {
+      state.activeTab = tab;
+      const on = 'px-3 py-1.5 rounded text-xs font-bold bg-indigo-600 text-white border border-indigo-400/50';
+      const off = 'px-3 py-1.5 rounded text-xs font-bold bg-[#131722] text-gray-400 hover:text-white border border-gray-700';
+      if ($('sv5-uopt-tab-opt')) $('sv5-uopt-tab-opt').className = tab === 'opt' ? on : off;
+      if ($('sv5-uopt-tab-scan')) $('sv5-uopt-tab-scan').className = tab === 'scan' ? on : off;
+      $('sv5-uopt-pane-opt')?.classList.toggle('hidden', tab !== 'opt');
+      $('sv5-uopt-pane-scan')?.classList.toggle('hidden', tab !== 'scan');
+    }
+
+    async function syncContext() {
+      const raw = $('stratscript-editor')?.value || '';
+      state.detectedParams = detectNumericConstants(raw);
+      renderParamsUI();
+      await refreshIndexedDBCatalog();
+      renderScannerModeUI();
+      const sel = $('symbolSelect'), selTxt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : 'Mercado Actual';
+      const candles = getActiveCandlesM3();
+      if ($('sv5-uopt-active-ctx')) {
+        $('sv5-uopt-active-ctx').innerHTML = `Activo M3: <b class="text-emerald-300">${escHtml(selTxt)}</b> · <b class="text-sky-300">${candles.length.toLocaleString()} velas</b> · IndexedDB: <b class="text-amber-300">${state.datasets.length} datasets / ${state.markets.length} mercados</b>`;
+      }
+    }
+
+    function renderParamsUI() {
+      const w = $('sv5-uopt-params-list'); if (!w) return;
+      if (!state.detectedParams.length) {
+        w.innerHTML = '<div class="text-[11px] text-gray-400 italic">Sin constantes raíz (<code>const X = 200;</code>). Puedes optimizar al 100% con Capa 1 (TP/SL/TS).</div>';
+        return;
+      }
+      w.innerHTML = state.detectedParams.map((p, i) => `
+        <div class="flex flex-wrap items-center gap-2 bg-[#0d1321] border border-gray-800 rounded px-2 py-1 text-[11px] font-mono">
+          <label class="flex items-center gap-1.5 cursor-pointer text-gray-200 min-w-[140px]">
+            <input type="checkbox" data-pidx="${i}" class="sv5-uopt-pchk accent-indigo-500" ${p.enabled ? 'checked' : ''} />
+            <span class="text-indigo-300 font-bold">${escHtml(p.name)}</span>
+            <span class="text-gray-500">(${p.originalValue})</span>
+          </label>
+          <input type="text" data-pidx="${i}" value="${escHtml(p.valuesText)}" class="sv5-uopt-pval flex-1 min-w-[130px] bg-[#070b14] border border-gray-700 rounded px-2 py-0.5 text-[11px] text-emerald-300 font-mono outline-none" />
+        </div>`).join('');
+      w.querySelectorAll('.sv5-uopt-pchk').forEach((el) => el.addEventListener('change', (e) => { state.detectedParams[+e.target.dataset.pidx].enabled = e.target.checked; }));
+      w.querySelectorAll('.sv5-uopt-pval').forEach((el) => el.addEventListener('input', (e) => { state.detectedParams[+e.target.dataset.pidx].valuesText = e.target.value; }));
+    }
+
+    function renderOptTable() {
+      const tb = $('sv5-uopt-opt-tbody'); if (!tb) return;
+      if (!state.optResults.length) {
+        tb.innerHTML = '<tr><td colspan="10" class="text-center text-gray-500 py-5 text-xs">Ejecuta el Optimizador Universal para ver el Top validado IS 70% / OOS 30%.</td></tr>';
+        return;
+      }
+      tb.innerHTML = state.optResults.map((r, i) => `
+        <tr class="border-b border-gray-800/80 hover:bg-[#131c31] text-[11px] font-mono">
+          <td class="px-2 py-1.5 text-gray-400 font-bold">#${i + 1}</td>
+          <td class="px-2 py-1.5">${r.robustPass ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold">ROBUSTO</span>' : '<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9px]">REVISAR</span>'}</td>
+          <td class="px-2 py-1.5 text-sky-300">${r.tp}/${r.sl}/${r.ts}</td>
+          <td class="px-2 py-1.5 text-indigo-300 max-w-[180px] truncate" title="${escHtml(fmtOverrides(r.overrides))}">${escHtml(fmtOverrides(r.overrides))}</td>
+          <td class="px-2 py-1.5 ${r.isRet >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${r.isRet >= 0 ? '+' : ''}${r.isRet.toFixed(1)}% <span class="text-gray-500">(${r.isPF.toFixed(2)})</span></td>
+          <td class="px-2 py-1.5 font-bold ${r.oosRet >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${r.oosRet >= 0 ? '+' : ''}${r.oosRet.toFixed(1)}% <span class="text-gray-400">(${r.oosPF.toFixed(2)})</span></td>
+          <td class="px-2 py-1.5 ${r.totRet >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${r.totRet >= 0 ? '+' : ''}${r.totRet.toFixed(1)}%</td>
+          <td class="px-2 py-1.5 text-amber-300">-${r.totDD.toFixed(2)}%</td>
+          <td class="px-2 py-1.5 text-gray-200">${r.totOps} <span class="text-[9px] text-gray-500">(${r.isOps}/${r.oosOps})</span> · K ${r.kelly.toFixed(1)}%</td>
+          <td class="px-2 py-1.5 text-right"><button type="button" data-oidx="${i}" class="sv5-uopt-apply-opt bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-2 py-1 rounded text-[10px]">Aplicar a Mi Bot</button></td>
+        </tr>`).join('');
+      tb.querySelectorAll('.sv5-uopt-apply-opt').forEach((b) => b.addEventListener('click', () => applyWinnerToM3(state.optResults[+b.dataset.oidx], '')));
+    }
+
+    function renderScannerModeUI() {
+      const box = $('sv5-uopt-scan-mode-area');
+      if ($('sv5-uopt-db-summary')) $('sv5-uopt-db-summary').textContent = `${state.datasets.length} datasets · ${state.markets.length} mercados dinámicos`;
+      if (!box) return;
+      if (!state.datasets.length) { box.innerHTML = '<div class="text-amber-400 text-xs p-2">⚠️ Sin datasets en IndexedDB ("StratView5_Storage").</div>'; return; }
+
+      if (state.scanMode === 'single') {
+        const tfs = state.datasets.filter((d) => d.market === state.selectedMarket);
+        box.innerHTML = `
+          <div class="flex flex-wrap items-center gap-3 bg-[#0d1321] border border-gray-800 rounded p-2 text-xs">
+            <label class="text-gray-300 font-bold">Mercado único (Multi-TF):</label>
+            <select id="sv5-uopt-single-mkt" class="bg-[#070b14] border border-indigo-500/50 text-emerald-300 font-mono font-bold rounded px-2.5 py-1 text-xs outline-none">
+              ${state.markets.map((m) => `<option value="${escHtml(m)}" ${m === state.selectedMarket ? 'selected' : ''}>${escHtml(m)}</option>`).join('')}
+            </select>
+            <span class="text-[11px] font-mono text-gray-400">TFs disponibles (${tfs.length}): <b class="text-sky-300">${tfs.map((x) => x.tf).join(', ')}</b></span>
+          </div>`;
+        $('sv5-uopt-single-mkt')?.addEventListener('change', (e) => { state.selectedMarket = e.target.value; renderScannerModeUI(); });
+      } else if (state.scanMode === 'manual') {
+        const grp = {};
+        state.datasets.forEach((d) => { (grp[d.market] = grp[d.market] || []).push(d); });
+        box.innerHTML = `
+          <div class="bg-[#0d1321] border border-gray-800 rounded p-2 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span class="text-gray-300 font-bold">Selección Manual Libre (${state.manualSelectedIds.size}/${state.datasets.length} datasets):</span>
+              <div class="flex gap-1.5">
+                <button type="button" id="sv5-uopt-man-all" class="px-2 py-0.5 rounded bg-indigo-600/30 text-indigo-200 border border-indigo-500/40 text-[10px]">Todos</button>
+                <button type="button" id="sv5-uopt-man-none" class="px-2 py-0.5 rounded bg-gray-800 text-gray-300 border border-gray-700 text-[10px]">Ninguno</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-36 overflow-y-auto pr-1">
+              ${Object.keys(grp).sort().map((mkt) => {
+                const list = grp[mkt], allOn = list.every((d) => state.manualSelectedIds.has(d.id));
+                return `<div class="bg-[#070b14] border border-gray-800 rounded p-1.5 text-[11px] font-mono">
+                  <label class="flex items-center gap-1.5 font-bold text-emerald-300 cursor-pointer mb-1">
+                    <input type="checkbox" data-mkt="${escHtml(mkt)}" class="sv5-uopt-mkt-chk accent-emerald-500" ${allOn ? 'checked' : ''} />
+                    <span>${escHtml(mkt)}</span><span class="text-[9px] text-gray-500">(${list.length})</span>
+                  </label>
+                  <div class="flex flex-wrap gap-1 pl-4">${list.map((d) => `
+                    <label class="flex items-center gap-1 cursor-pointer text-[10px] text-gray-300 bg-[#111827] px-1.5 py-0.5 rounded border border-gray-800">
+                      <input type="checkbox" data-dsid="${escHtml(d.id)}" class="sv5-uopt-ds-chk accent-sky-500" ${state.manualSelectedIds.has(d.id) ? 'checked' : ''} />
+                      <span>${escHtml(d.tf)}</span>
+                    </label>`).join('')}</div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>`;
+        $('sv5-uopt-man-all')?.addEventListener('click', () => { state.datasets.forEach((d) => state.manualSelectedIds.add(d.id)); renderScannerModeUI(); });
+        $('sv5-uopt-man-none')?.addEventListener('click', () => { state.manualSelectedIds.clear(); renderScannerModeUI(); });
+        box.querySelectorAll('.sv5-uopt-mkt-chk').forEach((c) => c.addEventListener('change', (e) => {
+          state.datasets.filter((d) => d.market === e.target.dataset.mkt).forEach((d) => e.target.checked ? state.manualSelectedIds.add(d.id) : state.manualSelectedIds.delete(d.id));
+          renderScannerModeUI();
+        }));
+        box.querySelectorAll('.sv5-uopt-ds-chk').forEach((c) => c.addEventListener('change', (e) => {
+          e.target.checked ? state.manualSelectedIds.add(e.target.dataset.dsid) : state.manualSelectedIds.delete(e.target.dataset.dsid);
+          renderScannerModeUI();
+        }));
+      } else {
+        box.innerHTML = `<div class="bg-[#0d1321] border border-emerald-500/30 rounded p-2 text-xs text-gray-200">🌐 <b>Modo 3 — Escáner General Completo:</b> escaneará los <b class="text-emerald-300">${state.datasets.length} datasets</b> de los <b class="text-sky-300">${state.markets.length} mercados</b> (${escHtml(state.markets.join(', '))}).</div>`;
+      }
+    }
+
+    function renderScanTable() {
+      const tb = $('sv5-uopt-scan-tbody'); if (!tb) return;
+      if (!state.scanResults.length) {
+        tb.innerHTML = '<tr><td colspan="11" class="text-center text-gray-500 py-5 text-xs">Elige un modo (1 Mercado, Manual Libre o Completo) e inicia el Escáner Universal.</td></tr>';
+        return;
+      }
+      tb.innerHTML = state.scanResults.map((row, i) => {
+        const b = row.best;
+        return `<tr class="border-b border-gray-800/80 hover:bg-[#131c31] text-[11px] font-mono">
+          <td class="px-2 py-1.5 text-center"><input type="checkbox" data-rkey="${escHtml(row.key)}" class="sv5-uopt-combo-chk accent-emerald-500" ${state.comboSelectedKeys.has(row.key) ? 'checked' : ''} /></td>
+          <td class="px-2 py-1.5 font-bold text-white">${escHtml(row.market)} <span class="text-sky-300">${escHtml(row.tf)}</span></td>
+          <td class="px-2 py-1.5">${b.robustPass ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold">APTO</span>' : '<span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[9px]">DÉBIL</span>'}</td>
+          <td class="px-2 py-1.5 text-sky-300">${b.tp}/${b.sl}/${b.ts}</td>
+          <td class="px-2 py-1.5 text-indigo-300 max-w-[150px] truncate" title="${escHtml(fmtOverrides(b.overrides))}">${escHtml(fmtOverrides(b.overrides))}</td>
+          <td class="px-2 py-1.5 ${b.isRet >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${b.isRet >= 0 ? '+' : ''}${b.isRet.toFixed(1)}%</td>
+          <td class="px-2 py-1.5 font-bold ${b.oosRet >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${b.oosRet >= 0 ? '+' : ''}${b.oosRet.toFixed(1)}% <span class="text-gray-400">(${b.oosPF.toFixed(2)})</span></td>
+          <td class="px-2 py-1.5 ${b.totRet >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${b.totRet >= 0 ? '+' : ''}${b.totRet.toFixed(1)}%</td>
+          <td class="px-2 py-1.5 text-amber-300">-${b.totDD.toFixed(2)}%</td>
+          <td class="px-2 py-1.5 text-gray-300">${b.totOps} <span class="text-[9px] text-gray-500">(K ${b.kelly.toFixed(1)}%)</span></td>
+          <td class="px-2 py-1.5 text-right"><button type="button" data-sidx="${i}" class="sv5-uopt-load-m3 bg-sky-600 hover:bg-sky-500 text-white font-bold px-2 py-1 rounded text-[10px]">Cargar en M3</button></td>
+        </tr>`;
+      }).join('');
+      tb.querySelectorAll('.sv5-uopt-combo-chk').forEach((c) => c.addEventListener('change', (e) => {
+        e.target.checked ? state.comboSelectedKeys.add(e.target.dataset.rkey) : state.comboSelectedKeys.delete(e.target.dataset.rkey);
+      }));
+      tb.querySelectorAll('.sv5-uopt-load-m3').forEach((b) => b.addEventListener('click', () => {
+        const row = state.scanResults[+b.dataset.sidx]; if (row) applyWinnerToM3(row.best, row.datasetId);
+      }));
+    }
+
+    async function runOptimizer() {
+      if (state.optRunning) return;
+      const raw = $('stratscript-editor')?.value.trim() || '', candles = getActiveCandlesM3();
+      if (!raw) return showToast('⚠️ El editor de M3 está vacío.', true);
+      if (candles.length < 150) return showToast('⚠️ Carga un histórico de al menos 150 velas.', true);
+      state.optRunning = true; state.optAbort = false;
+      if ($('sv5-uopt-btn-run-opt')) $('sv5-uopt-btn-run-opt').disabled = true;
+      $('sv5-uopt-btn-stop-opt')?.classList.remove('hidden');
+      try {
+        const depth = $('sv5-uopt-depth')?.value || 'fast', t0 = performance.now();
+        const res = await optimizeOnDataset(candles, $('symbolSelect')?.value || 'ACTIVE', raw, {
+          useLayer2: Boolean($('sv5-uopt-layer2')?.checked), depth,
+          minTrades: Math.max(5, parseInt($('sv5-uopt-mintrades')?.value || '15', 10)),
+          useSpread: Boolean($('sv5-uopt-spread')?.checked),
+          paramDefs: state.detectedParams, maxLogicCombos: depth === 'deep' ? 48 : 24, topN: 15,
+          checkAbort: () => state.optAbort
+        }, (s, tot) => {
+          const pct = Math.round((s / Math.max(1, tot)) * 100);
+          if ($('sv5-uopt-opt-prog')) $('sv5-uopt-opt-prog').style.width = pct + '%';
+          if ($('sv5-uopt-opt-status')) $('sv5-uopt-opt-status').textContent = `Evaluando lógica ${s}/${tot} (${pct}%) · IS 70% / OOS 30%...`;
+        });
+        state.optResults = res.top; window.SV5UniversalOpt.lastOptResults = res.top; renderOptTable();
+        const ms = (performance.now() - t0).toFixed(0);
+        if ($('sv5-uopt-opt-status')) $('sv5-uopt-opt-status').textContent = state.optAbort
+          ? `⏹ Detenido (${res.top.length} candidatos, ${ms} ms).`
+          : `✅ ${ms} ms · ${res.testedCount} pruebas · ${res.top.filter((x) => x.robustPass).length} ROBUSTOS (IS+OOS positivos).`;
+      } catch (err) { console.error(err); showToast(`❌ Error: ${err.message}`, true); }
+      finally {
+        state.optRunning = false;
+        if ($('sv5-uopt-btn-run-opt')) $('sv5-uopt-btn-run-opt').disabled = false;
+        $('sv5-uopt-btn-stop-opt')?.classList.add('hidden');
+      }
+    }
+
+    async function runScanner() {
+      if (state.scanRunning) return;
+      const raw = $('stratscript-editor')?.value.trim() || '';
+      if (!raw) return showToast('⚠️ El editor de M3 está vacío.', true);
+      await refreshIndexedDBCatalog();
+      const targets = state.scanMode === 'single' ? state.datasets.filter((d) => d.market === state.selectedMarket)
+        : (state.scanMode === 'manual' ? state.datasets.filter((d) => state.manualSelectedIds.has(d.id)) : state.datasets.slice());
+      if (!targets.length) return showToast('⚠️ No hay datasets seleccionados.', true);
+
+      state.scanRunning = true; state.scanAbort = false; state.scanResults = []; state.comboSelectedKeys.clear(); renderScanTable();
+      if ($('sv5-uopt-btn-run-scan')) $('sv5-uopt-btn-run-scan').disabled = true;
+      $('sv5-uopt-btn-stop-scan')?.classList.remove('hidden');
+      try {
+        const useL2 = Boolean($('sv5-uopt-scan-layer2')?.checked), useSp = Boolean($('sv5-uopt-scan-spread')?.checked);
+        const minT = Math.max(5, parseInt($('sv5-uopt-scan-mintrades')?.value || '15', 10)), t0 = performance.now();
+        for (let i = 0; i < targets.length; i++) {
+          if (state.scanAbort) break;
+          const ds = targets[i];
+          if ($('sv5-uopt-scan-prog')) $('sv5-uopt-scan-prog').style.width = Math.round((i / targets.length) * 100) + '%';
+          if ($('sv5-uopt-scan-status')) $('sv5-uopt-scan-status').textContent = `Escaneando (${i + 1}/${targets.length}): ${ds.market} ${ds.tf}...`;
+          await yieldFrame();
+          const fullObj = await getDatasetFromDB(ds.id);
+          if (!fullObj?.candles || fullObj.candles.length < 150) continue;
+          const res = await optimizeOnDataset(fullObj.candles, ds.name, raw, {
+            useLayer2: useL2, depth: 'fast', minTrades: minT, useSpread: useSp,
+            paramDefs: state.detectedParams, maxLogicCombos: 12, topN: 3, checkAbort: () => state.scanAbort
+          });
+          if (res.top?.length) {
+            const row = { key: ds.id, datasetId: ds.id, name: ds.name, market: ds.market, tf: ds.tf, candlesCount: fullObj.candles.length, pipUnit: res.mkt.pipUnit, best: res.top[0], top3: res.top };
+            state.scanResults.push(row);
+            if (row.best.robustPass) state.comboSelectedKeys.add(row.key);
+            state.scanResults.sort((a, b) => b.best.score - a.best.score);
+            renderScanTable();
+          }
+        }
+        if ($('sv5-uopt-scan-prog')) $('sv5-uopt-scan-prog').style.width = '100%';
+        window.SV5UniversalOpt.lastScanResults = state.scanResults.slice();
+        const sec = ((performance.now() - t0) / 1000).toFixed(1), aptos = state.scanResults.filter((r) => r.best.robustPass).length;
+        if ($('sv5-uopt-scan-status')) $('sv5-uopt-scan-status').textContent = state.scanAbort
+          ? `⏹ Detenido (${state.scanResults.length} activos en ${sec}s).`
+          : `✅ Completo en ${sec}s · ${state.scanResults.length}/${targets.length} activos · ${aptos} APTOS (IS+OOS).`;
+      } catch (err) { console.error(err); showToast(`❌ Escáner: ${err.message}`, true); }
+      finally {
+        state.scanRunning = false;
+        if ($('sv5-uopt-btn-run-scan')) $('sv5-uopt-btn-run-scan').disabled = false;
+        $('sv5-uopt-btn-stop-scan')?.classList.add('hidden');
+      }
+    }
+
+    function mountUI() {
+      const sub = $('subview-ide'), split = $('ide-split-container');
+      if (!sub || !split || $('sv5-uopt-launch-bar')) return;
+
+      const bar = document.createElement('div');
+      bar.id = 'sv5-uopt-launch-bar';
+      bar.className = 'flex flex-wrap items-center justify-between gap-2 px-3 py-1 bg-[#0d1424] border-b border-indigo-500/30 text-[11px] shrink-0';
+      bar.innerHTML = `
+        <div class="flex items-center gap-2">
+          <span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-bold text-[10px]">M3 PRO</span>
+          <span class="text-gray-300 font-semibold">Optimizador Universal &amp; Escáner Infinito</span>
+          <span class="hidden md:inline text-[10px] text-gray-500 font-mono">IS 70%/OOS 30% · Auto-const · IndexedDB Dinámico</span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="sv5-uopt-open-opt" class="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-2.5 py-1 rounded text-[11px]">⚡ Optimizar Bot Actual</button>
+          <button type="button" id="sv5-uopt-open-scan" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-2.5 py-1 rounded text-[11px]">🌐 Escáner Infinito (3 Modos)</button>
+        </div>`;
+      sub.insertBefore(bar, split);
+
+      const modal = document.createElement('div');
+      modal.id = 'sv5-uopt-modal';
+      modal.className = 'hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4';
+      modal.innerHTML = `
+        <div class="bg-[#0b101d] border border-indigo-500/40 rounded-xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden text-gray-200">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#111827] border-b border-gray-800 shrink-0">
+            <div>
+              <div class="text-sm font-bold text-white">⚡ SV5 Universal Optimizer &amp; Escáner Multi-Activo Infinito</div>
+              <div id="sv5-uopt-active-ctx" class="text-[10px] text-gray-400 font-mono">Sincronizando...</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div id="sv5-uopt-toast" class="hidden"></div>
+              <button type="button" id="sv5-uopt-tab-opt">⚡ 1. Optimizador</button>
+              <button type="button" id="sv5-uopt-tab-scan">🌐 2. Escáner Infinito &amp; Multi-Combo</button>
+              <button type="button" id="sv5-uopt-close" class="px-2.5 py-1 rounded bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 text-xs font-bold">✕</button>
+            </div>
+          </div>
+          <div class="flex-1 overflow-y-auto p-4 space-y-4">
+            <div id="sv5-uopt-pane-opt" class="space-y-3">
+              <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                <div class="lg:col-span-2 bg-[#111827] border border-gray-800 rounded-lg p-3 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <div class="text-xs font-bold text-indigo-300">Capa 2 — Constantes Auto-Detectadas (<code>const X = NUM;</code>)</div>
+                    <button type="button" id="sv5-uopt-redetect" class="text-[10px] px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700">🔄 Re-escanear</button>
+                  </div>
+                  <div id="sv5-uopt-params-list" class="space-y-1.5 max-h-36 overflow-y-auto pr-1"></div>
+                </div>
+                <div class="bg-[#111827] border border-gray-800 rounded-lg p-3 space-y-2 text-xs">
+                  <div class="font-bold text-emerald-300">Anti-Overfitting (70% IS / 30% OOS)</div>
+                  <label class="flex items-center gap-2 cursor-pointer text-[11px]"><input type="checkbox" id="sv5-uopt-layer2" checked class="accent-indigo-500" /><span>Capa 2 (Optimizar const + TP/SL/TS)</span></label>
+                  <label class="flex items-center gap-2 cursor-pointer text-[11px]"><input type="checkbox" id="sv5-uopt-spread" class="accent-amber-500" /><span>Simular Spread 1.2 pips (MT5)</span></label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div><div class="text-[10px] text-gray-400">Profundidad</div><select id="sv5-uopt-depth" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono"><option value="fast" selected>Rápido</option><option value="deep">Profundo</option></select></div>
+                    <div><div class="text-[10px] text-gray-400">Mín. Ops</div><input type="number" id="sv5-uopt-mintrades" value="15" min="5" max="500" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono" /></div>
+                  </div>
+                  <div class="flex gap-2 pt-1">
+                    <button type="button" id="sv5-uopt-btn-run-opt" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-1.5 rounded text-xs">▶ Iniciar Optimizador</button>
+                    <button type="button" id="sv5-uopt-btn-stop-opt" class="hidden bg-rose-600 text-white font-bold px-3 py-1.5 rounded text-xs">⏹</button>
+                  </div>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="w-full h-1.5 bg-gray-800 rounded overflow-hidden"><div id="sv5-uopt-opt-prog" class="h-full bg-indigo-500 transition-all" style="width:0%"></div></div>
+                <div id="sv5-uopt-opt-status" class="text-[11px] font-mono text-gray-400">Listo. 0 cambios al bot hasta pulsar "Aplicar a Mi Bot".</div>
+              </div>
+              <div class="overflow-x-auto bg-[#0d1321] border border-gray-800 rounded-lg">
+                <table class="w-full text-left border-collapse">
+                  <thead class="bg-[#111827] text-[10px] text-gray-400 uppercase font-mono border-b border-gray-800">
+                    <tr><th class="px-2 py-2">#</th><th class="px-2 py-2">Estado</th><th class="px-2 py-2">TP/SL/TS</th><th class="px-2 py-2">Lógica</th><th class="px-2 py-2">IS (70%)</th><th class="px-2 py-2">OOS (30%)</th><th class="px-2 py-2">Total</th><th class="px-2 py-2">DD</th><th class="px-2 py-2">Ops · Kelly</th><th class="px-2 py-2 text-right">Acción</th></tr>
+                  </thead>
+                  <tbody id="sv5-uopt-opt-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="sv5-uopt-pane-scan" class="hidden space-y-3">
+              <div class="bg-[#111827] border border-gray-800 rounded-lg p-3 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap gap-1.5">
+                    <button type="button" data-smode="single" class="sv5-uopt-mode-btn px-2.5 py-1 rounded text-xs font-bold">1️⃣ Un Mercado (Multi-TF)</button>
+                    <button type="button" data-smode="manual" class="sv5-uopt-mode-btn px-2.5 py-1 rounded text-xs font-bold">2️⃣ Selección Manual Libre</button>
+                    <button type="button" data-smode="all" class="sv5-uopt-mode-btn px-2.5 py-1 rounded text-xs font-bold">3️⃣ Escáner General Completo</button>
+                  </div>
+                  <div class="flex items-center gap-2 text-[11px] font-mono">
+                    <span id="sv5-uopt-db-summary" class="text-amber-300"></span>
+                    <button type="button" id="sv5-uopt-refresh-db" class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 text-[10px]">🔄 Refrescar DB</button>
+                  </div>
+                </div>
+                <div id="sv5-uopt-scan-mode-area"></div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-800 text-[11px]">
+                  <div class="flex flex-wrap items-center gap-3">
+                    <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="sv5-uopt-scan-layer2" class="accent-indigo-500" /><span>Capa 2 (const)</span></label>
+                    <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="sv5-uopt-scan-spread" class="accent-amber-500" /><span>Spread 1.2p</span></label>
+                    <label class="flex items-center gap-1.5"><span class="text-gray-400">Mín. Ops:</span><input type="number" id="sv5-uopt-scan-mintrades" value="15" min="5" max="500" class="w-16 bg-[#070b14] border border-gray-700 rounded px-1.5 py-0.5 font-mono" /></label>
+                  </div>
+                  <div class="flex gap-2">
+                    <button type="button" id="sv5-uopt-btn-run-scan" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-1.5 rounded text-xs">🚀 Iniciar Escáner Universal</button>
+                    <button type="button" id="sv5-uopt-btn-stop-scan" class="hidden bg-rose-600 text-white font-bold px-3 py-1.5 rounded text-xs">⏹ Detener</button>
+                  </div>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="w-full h-1.5 bg-gray-800 rounded overflow-hidden"><div id="sv5-uopt-scan-prog" class="h-full bg-emerald-500 transition-all" style="width:0%"></div></div>
+                <div id="sv5-uopt-scan-status" class="text-[11px] font-mono text-gray-400">Detección dinámica infinita activa sobre IndexedDB ("StratView5_Storage").</div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 bg-[#111827] border border-gray-800 rounded-lg px-3 py-2 text-xs">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-bold text-emerald-300">🧩 Multi-Combo:</span>
+                  <button type="button" id="sv5-uopt-sel-robust" class="px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 text-[10px]">APTOS</button>
+                  <button type="button" id="sv5-uopt-sel-all" class="px-2 py-0.5 rounded bg-gray-800 text-gray-300 border border-gray-700 text-[10px]">Todos</button>
+                  <button type="button" id="sv5-uopt-sel-none" class="px-2 py-0.5 rounded bg-gray-800 text-gray-300 border border-gray-700 text-[10px]">Limpiar</button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <label class="text-[11px] text-gray-400 flex items-center gap-1">Riesgo Global %:<input type="number" id="sv5-uopt-combo-risk" value="2.00" step="0.25" min="0.25" max="10" class="w-16 bg-[#070b14] border border-gray-700 rounded px-1.5 py-0.5 font-mono text-emerald-300 font-bold" /></label>
+                  <button type="button" id="sv5-uopt-btn-sim-combo" class="bg-purple-600 hover:bg-purple-500 text-white font-bold px-3 py-1 rounded text-xs">🧮 Simular Multi-Combo</button>
+                </div>
+              </div>
+              <div id="sv5-uopt-combo-output"></div>
+              <div class="overflow-x-auto bg-[#0d1321] border border-gray-800 rounded-lg">
+                <table class="w-full text-left border-collapse">
+                  <thead class="bg-[#111827] text-[10px] text-gray-400 uppercase font-mono border-b border-gray-800">
+                    <tr><th class="px-2 py-2 text-center">Combo</th><th class="px-2 py-2">Mercado/TF</th><th class="px-2 py-2">Filtro</th><th class="px-2 py-2">TP/SL/TS</th><th class="px-2 py-2">Lógica</th><th class="px-2 py-2">IS 70%</th><th class="px-2 py-2">OOS 30%</th><th class="px-2 py-2">Total</th><th class="px-2 py-2">DD</th><th class="px-2 py-2">Ops · Kelly</th><th class="px-2 py-2 text-right">Sincronizar</th></tr>
+                  </thead>
+                  <tbody id="sv5-uopt-scan-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>`;
+      document.body.appendChild(modal);
+
+      $('sv5-uopt-open-opt')?.addEventListener('click', () => openModal('opt'));
+      $('sv5-uopt-open-scan')?.addEventListener('click', () => openModal('scan'));
+      $('sv5-uopt-close')?.addEventListener('click', closeModal);
+      modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+      $('sv5-uopt-tab-opt')?.addEventListener('click', () => switchTab('opt'));
+      $('sv5-uopt-tab-scan')?.addEventListener('click', () => switchTab('scan'));
+      $('sv5-uopt-redetect')?.addEventListener('click', syncContext);
+      $('sv5-uopt-btn-run-opt')?.addEventListener('click', runOptimizer);
+      $('sv5-uopt-btn-stop-opt')?.addEventListener('click', () => { state.optAbort = true; });
+      $('sv5-uopt-refresh-db')?.addEventListener('click', async () => { await refreshIndexedDBCatalog(); renderScannerModeUI(); showToast(`🔄 DB actualizada: ${state.datasets.length} datasets / ${state.markets.length} mercados.`); });
+      const paintModeBtns = () => modal.querySelectorAll('.sv5-uopt-mode-btn').forEach((b) => {
+        const on = b.dataset.smode === state.scanMode;
+        b.className = 'sv5-uopt-mode-btn px-2.5 py-1 rounded text-xs font-bold border ' + (on ? 'bg-emerald-600 text-white border-emerald-400/60' : 'bg-[#070b14] text-gray-400 hover:text-white border-gray-700');
+      });
+      modal.querySelectorAll('.sv5-uopt-mode-btn').forEach((b) => b.addEventListener('click', () => { state.scanMode = b.dataset.smode; paintModeBtns(); renderScannerModeUI(); }));
+      paintModeBtns();
+      $('sv5-uopt-btn-run-scan')?.addEventListener('click', runScanner);
+      $('sv5-uopt-btn-stop-scan')?.addEventListener('click', () => { state.scanAbort = true; });
+      $('sv5-uopt-sel-robust')?.addEventListener('click', () => { state.comboSelectedKeys.clear(); state.scanResults.forEach((r) => { if (r.best.robustPass) state.comboSelectedKeys.add(r.key); }); renderScanTable(); });
+      $('sv5-uopt-sel-all')?.addEventListener('click', () => { state.scanResults.forEach((r) => state.comboSelectedKeys.add(r.key)); renderScanTable(); });
+      $('sv5-uopt-sel-none')?.addEventListener('click', () => { state.comboSelectedKeys.clear(); renderScanTable(); });
+      $('sv5-uopt-btn-sim-combo')?.addEventListener('click', runMultiComboSimulation);
+      renderOptTable(); renderScanTable();
+    }
+
+    window.SV5UniversalOpt = {
+      open: openModal, close: closeModal, refreshCatalog: refreshIndexedDBCatalog,
+      getState: () => state, lastOptResults: [], lastScanResults: [],
+      selectedWinner: null, selectedCombo: null,
+      applyParamOverridesToCode, detectNumericConstants, optimizeOnDataset
+    };
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountUI);
+    else mountUI();
+  })();    
   </script>
 </body>
 </html>
