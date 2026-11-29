@@ -17404,6 +17404,29 @@ function m31LogSovereign(type, msg) {
       if (typeof allCandles !== 'undefined' && Array.isArray(allCandles) && allCandles.length) return allCandles;
       return [];
     }
+    async function resolveActiveCandlesM3() {
+    let best = getActiveCandlesM3();
+    try {
+      const sel = $('symbolSelect');
+      const selVal = sel?.value || '';
+      const selTxt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+      if (typeof getDatasetFromDB === 'function' && (selVal || selTxt)) {
+        if (selVal) {
+          const directObj = await getDatasetFromDB(selVal);
+          if (directObj?.candles?.length > best.length) return directObj.candles;
+        }
+        if (!state.datasets.length) await refreshIndexedDBCatalog();
+        const cleanVal = selVal.replace(/^(mt5|idb|db)[:_-]/i, '');
+        const matched = state.datasets.find((d) => String(d.id) === selVal || String(d.id) === cleanVal || (selVal && selVal.endsWith(String(d.id))))
+          || (selTxt ? state.datasets.find((d) => d.name && selTxt.includes(d.name)) : null);
+        if (matched) {
+          const obj = await getDatasetFromDB(matched.id);
+          if (obj?.candles?.length > best.length) best = obj.candles;
+        }
+      }
+    } catch (e) {}
+    return best;
+  }
 
     // --- 1. PARSER INFINITO DE INDEXEDDB (0 LISTAS HARDCODEADAS) ---
     function normalizeTf(raw) {
@@ -17506,7 +17529,7 @@ function m31LogSovereign(type, msg) {
               seen.add(name);
               found.push({
                 name, lineIndex: idx, originalValue: numVal,
-                valuesText: buildSweepVals(numVal, m[4]).join(', '),
+valuesText: (/hour|hora/i.test(name) ? Array.from(new Set(buildSweepVals(numVal, m[4]).map((v) => Math.max(0, Math.min(23, Math.round(v)))))) : buildSweepVals(numVal, m[4])).join(', '),
                 enabled: found.length < 2
               });
             }
@@ -17673,28 +17696,31 @@ function m31LogSovereign(type, msg) {
     function evalISOOS(mkt, signals, tp, sl, ts, base, useSpread, minTrades) {
       const split = Math.floor(mkt.len * 0.70);
       if (split < 50 || (mkt.len - split) < 30) return null;
-      const isR = simulateRange(mkt, signals, 0, split, tp, sl, ts, base, useSpread, false);
-      const oosR = simulateRange(mkt, signals, split, mkt.len, tp, sl, ts, base, useSpread, false);
-      const totOps = isR.trades + oosR.trades;
-      if (totOps < minTrades) return null;
+const isR = simulateRange(mkt, signals, 0, split, tp, sl, ts, base, useSpread, false);
+    const oosR = simulateRange(mkt, signals, split, mkt.len, tp, sl, ts, base, useSpread, false);
+    if ((isR.trades + oosR.trades) < minTrades) return null;
+    const full = simulateRange(mkt, signals, 0, mkt.len, tp, sl, ts, base, useSpread, false);
+    if (full.trades < minTrades) return null;
 
-      const oosMin = Math.max(3, Math.floor(minTrades * 0.2));
-      let score = (isR.retPct / Math.max(2.5, isR.ddPct)) * 0.35 + (oosR.retPct / Math.max(2.5, oosR.ddPct)) * 0.65
-        + (Math.min(isR.pf, 3) - 1) * 6 + (Math.min(oosR.pf, 3) - 1) * 14 + Math.min(totOps, 250) * 0.04;
-      if (oosR.trades < oosMin) score -= 25;
-      if (oosR.retPct <= 0) score -= 30 + Math.abs(oosR.retPct) * 0.5;
-      if (isR.retPct <= 0) score -= 18;
-      if (oosR.ddPct > 15) score -= (oosR.ddPct - 15) * 1.5;
+    const oosMin = Math.max(3, Math.floor(minTrades * 0.2));
+    let score = (isR.retPct / Math.max(2.5, isR.ddPct)) * 0.35 + (oosR.retPct / Math.max(2.5, oosR.ddPct)) * 0.65
+      + (Math.min(isR.pf, 3) - 1) * 6 + (Math.min(oosR.pf, 3) - 1) * 14 + Math.min(full.trades, 250) * 0.04;
+    if (oosR.trades < oosMin) score -= 25;
+    if (oosR.retPct <= 0) score -= 30 + Math.abs(oosR.retPct) * 0.5;
+    if (isR.retPct <= 0) score -= 18;
+    if (isR.pf < 1.0) score -= 10;
+    if (full.retPct <= 0) score -= 40 + Math.abs(full.retPct) * 0.8;
+    if (full.pf < 1.0) score -= 15;
+    if (oosR.ddPct > 15) score -= (oosR.ddPct - 15) * 1.5;
 
-      const full = simulateRange(mkt, signals, 0, mkt.len, tp, sl, ts, base, useSpread, false);
-      return {
-        tp, sl, ts,
-        isRet: isR.retPct, isPF: isR.pf, isDD: isR.ddPct, isOps: isR.trades,
-        oosRet: oosR.retPct, oosPF: oosR.pf, oosDD: oosR.ddPct, oosOps: oosR.trades,
-        totRet: full.retPct, totPF: full.pf, totDD: full.ddPct, totOps: full.trades,
-        wr: full.wr, kelly: full.kellyPct,
-        robustPass: isR.retPct > 0 && oosR.retPct > 0 && oosR.pf >= 1.05 && oosR.trades >= oosMin,
-        score
+    return {
+      tp, sl, ts,
+      isRet: isR.retPct, isPF: isR.pf, isDD: isR.ddPct, isOps: isR.trades,
+      oosRet: oosR.retPct, oosPF: oosR.pf, oosDD: oosR.ddPct, oosOps: oosR.trades,
+      totRet: full.retPct, totPF: full.pf, totDD: full.ddPct, totOps: full.trades,
+      wr: full.wr, kelly: full.kellyPct,
+      robustPass: isR.retPct > 0 && isR.pf >= 1.0 && oosR.retPct > 0 && oosR.pf >= 1.05 && oosR.trades >= oosMin && full.retPct > 0 && full.pf >= 1.05,
+      score
       };
     }
 
@@ -17943,7 +17969,7 @@ function m31LogSovereign(type, msg) {
       await refreshIndexedDBCatalog();
       renderScannerModeUI();
       const sel = $('symbolSelect'), selTxt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : 'Mercado Actual';
-      const candles = getActiveCandlesM3();
+const candles = await resolveActiveCandlesM3();
       if ($('sv5-uopt-active-ctx')) {
         $('sv5-uopt-active-ctx').innerHTML = `Activo M3: <b class="text-emerald-300">${escHtml(selTxt)}</b> · <b class="text-sky-300">${candles.length.toLocaleString()} velas</b> · IndexedDB: <b class="text-amber-300">${state.datasets.length} datasets / ${state.markets.length} mercados</b>`;
       }
@@ -18061,7 +18087,7 @@ function m31LogSovereign(type, msg) {
         const b = row.best;
         return `<tr class="border-b border-gray-800/80 hover:bg-[#131c31] text-[11px] font-mono">
           <td class="px-2 py-1.5 text-center"><input type="checkbox" data-rkey="${escHtml(row.key)}" class="sv5-uopt-combo-chk accent-emerald-500" ${state.comboSelectedKeys.has(row.key) ? 'checked' : ''} /></td>
-          <td class="px-2 py-1.5 font-bold text-white">${escHtml(row.market)} <span class="text-sky-300">${escHtml(row.tf)}</span></td>
+<td class="px-2 py-1.5 font-bold text-white" title="${escHtml(row.name || row.datasetId || '')}">${escHtml(row.market)} <span class="text-sky-300">${escHtml(row.tf)}</span><div class="text-[9px] font-normal text-gray-500 truncate max-w-[140px]">${(row.candlesCount || 0).toLocaleString()} v · ${escHtml(row.name || '')}</div></td>
           <td class="px-2 py-1.5">${b.robustPass ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold">APTO</span>' : '<span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[9px]">DÉBIL</span>'}</td>
           <td class="px-2 py-1.5 text-sky-300">${b.tp}/${b.sl}/${b.ts}</td>
           <td class="px-2 py-1.5 text-indigo-300 max-w-[150px] truncate" title="${escHtml(fmtOverrides(b.overrides))}">${escHtml(fmtOverrides(b.overrides))}</td>
@@ -18083,30 +18109,33 @@ function m31LogSovereign(type, msg) {
 
     async function runOptimizer() {
       if (state.optRunning) return;
-      const raw = $('stratscript-editor')?.value.trim() || '', candles = getActiveCandlesM3();
-      if (!raw) return showToast('⚠️ El editor de M3 está vacío.', true);
-      if (candles.length < 150) return showToast('⚠️ Carga un histórico de al menos 150 velas.', true);
-      state.optRunning = true; state.optAbort = false;
-      if ($('sv5-uopt-btn-run-opt')) $('sv5-uopt-btn-run-opt').disabled = true;
-      $('sv5-uopt-btn-stop-opt')?.classList.remove('hidden');
-      try {
-        const depth = $('sv5-uopt-depth')?.value || 'fast', t0 = performance.now();
-        const res = await optimizeOnDataset(candles, $('symbolSelect')?.value || 'ACTIVE', raw, {
-          useLayer2: Boolean($('sv5-uopt-layer2')?.checked), depth,
-          minTrades: Math.max(5, parseInt($('sv5-uopt-mintrades')?.value || '15', 10)),
-          useSpread: Boolean($('sv5-uopt-spread')?.checked),
-          paramDefs: state.detectedParams, maxLogicCombos: depth === 'deep' ? 48 : 24, topN: 15,
-          checkAbort: () => state.optAbort
-        }, (s, tot) => {
-          const pct = Math.round((s / Math.max(1, tot)) * 100);
-          if ($('sv5-uopt-opt-prog')) $('sv5-uopt-opt-prog').style.width = pct + '%';
-          if ($('sv5-uopt-opt-status')) $('sv5-uopt-opt-status').textContent = `Evaluando lógica ${s}/${tot} (${pct}%) · IS 70% / OOS 30%...`;
-        });
-        state.optResults = res.top; window.SV5UniversalOpt.lastOptResults = res.top; renderOptTable();
-        const ms = (performance.now() - t0).toFixed(0);
-        if ($('sv5-uopt-opt-status')) $('sv5-uopt-opt-status').textContent = state.optAbort
-          ? `⏹ Detenido (${res.top.length} candidatos, ${ms} ms).`
-          : `✅ ${ms} ms · ${res.testedCount} pruebas · ${res.top.filter((x) => x.robustPass).length} ROBUSTOS (IS+OOS positivos).`;
+const raw = $('stratscript-editor')?.value.trim() || '';
+    const fullCandles = await resolveActiveCandlesM3();
+    const barsMode = $('sv5-uopt-bars')?.value || 'all';
+    const candles = (barsMode === '20000' && fullCandles.length > 20000) ? fullCandles.slice(-20000) : fullCandles;
+    if (!raw) return showToast('⚠️ El editor de M3 está vacío.', true);
+    if (candles.length < 150) return showToast('⚠️ Carga un histórico de al menos 150 velas.', true);
+    state.optRunning = true; state.optAbort = false;
+    if ($('sv5-uopt-btn-run-opt')) $('sv5-uopt-btn-run-opt').disabled = true;
+    $('sv5-uopt-btn-stop-opt')?.classList.remove('hidden');
+    try {
+      const depth = $('sv5-uopt-depth')?.value || 'fast', t0 = performance.now();
+      const res = await optimizeOnDataset(candles, $('symbolSelect')?.value || 'ACTIVE', raw, {
+        useLayer2: Boolean($('sv5-uopt-layer2')?.checked), depth,
+        minTrades: Math.max(5, parseInt($('sv5-uopt-mintrades')?.value || '15', 10)),
+        useSpread: Boolean($('sv5-uopt-spread')?.checked),
+        paramDefs: state.detectedParams, maxLogicCombos: depth === 'deep' ? 48 : 24, topN: 15,
+        checkAbort: () => state.optAbort
+      }, (s, tot) => {
+        const pct = Math.round((s / Math.max(1, tot)) * 100);
+        if ($('sv5-uopt-opt-prog')) $('sv5-uopt-opt-prog').style.width = pct + '%';
+        if ($('sv5-uopt-opt-status')) $('sv5-uopt-opt-status').textContent = `Evaluando lógica ${s}/${tot} (${pct}%) · ${candles.length.toLocaleString()} v · IS 70% / OOS 30%...`;
+      });
+      state.optResults = res.top; window.SV5UniversalOpt.lastOptResults = res.top; renderOptTable();
+      const ms = (performance.now() - t0).toFixed(0);
+      if ($('sv5-uopt-opt-status')) $('sv5-uopt-opt-status').textContent = state.optAbort
+        ? `⏹ Detenido (${res.top.length} candidatos, ${ms} ms).`
+        : `✅ ${ms} ms · ${candles.length.toLocaleString()} velas · ${res.testedCount} pruebas · ${res.top.filter((x) => x.robustPass).length} ROBUSTOS (IS+OOS+Total positivos).`;
       } catch (err) { console.error(err); showToast(`❌ Error: ${err.message}`, true); }
       finally {
         state.optRunning = false;
@@ -18144,10 +18173,15 @@ function m31LogSovereign(type, msg) {
           });
           if (res.top?.length) {
             const row = { key: ds.id, datasetId: ds.id, name: ds.name, market: ds.market, tf: ds.tf, candlesCount: fullObj.candles.length, pipUnit: res.mkt.pipUnit, best: res.top[0], top3: res.top };
-            state.scanResults.push(row);
-            if (row.best.robustPass) state.comboSelectedKeys.add(row.key);
-            state.scanResults.sort((a, b) => b.best.score - a.best.score);
-            renderScanTable();
+state.scanResults.push(row);
+          state.scanResults.sort((a, b) => b.best.score - a.best.score);
+          state.comboSelectedKeys.clear();
+          const seenMktTf = new Set();
+          state.scanResults.forEach((r) => {
+            const mk = `${r.market}|${r.tf}`;
+            if (r.best.robustPass && !seenMktTf.has(mk)) { seenMktTf.add(mk); state.comboSelectedKeys.add(r.key); }
+          });
+          renderScanTable();
           }
         }
         if ($('sv5-uopt-scan-prog')) $('sv5-uopt-scan-prog').style.width = '100%';
@@ -18214,10 +18248,11 @@ function m31LogSovereign(type, msg) {
                   <div class="font-bold text-emerald-300">Anti-Overfitting (70% IS / 30% OOS)</div>
                   <label class="flex items-center gap-2 cursor-pointer text-[11px]"><input type="checkbox" id="sv5-uopt-layer2" checked class="accent-indigo-500" /><span>Capa 2 (Optimizar const + TP/SL/TS)</span></label>
                   <label class="flex items-center gap-2 cursor-pointer text-[11px]"><input type="checkbox" id="sv5-uopt-spread" class="accent-amber-500" /><span>Simular Spread 1.2 pips (MT5)</span></label>
-                  <div class="grid grid-cols-2 gap-2">
-                    <div><div class="text-[10px] text-gray-400">Profundidad</div><select id="sv5-uopt-depth" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono"><option value="fast" selected>Rápido</option><option value="deep">Profundo</option></select></div>
-                    <div><div class="text-[10px] text-gray-400">Mín. Ops</div><input type="number" id="sv5-uopt-mintrades" value="15" min="5" max="500" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono" /></div>
-                  </div>
+<div class="grid grid-cols-2 gap-2">
+                <div><div class="text-[10px] text-gray-400">Profundidad</div><select id="sv5-uopt-depth" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono"><option value="fast" selected>Rápido</option><option value="deep">Profundo</option></select></div>
+                <div><div class="text-[10px] text-gray-400">Mín. Ops</div><input type="number" id="sv5-uopt-mintrades" value="15" min="5" max="500" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono" /></div>
+                <div class="col-span-2"><div class="text-[10px] text-gray-400">Histórico a Evaluar</div><select id="sv5-uopt-bars" class="w-full bg-[#070b14] border border-gray-700 rounded px-2 py-1 text-[11px] font-mono text-sky-300"><option value="all" selected>100% Histórico Completo (Exacto M3)</option><option value="20000">Últimas 20,000 velas (Rápido)</option></select></div>
+              </div>
                   <div class="flex gap-2 pt-1">
                     <button type="button" id="sv5-uopt-btn-run-opt" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-1.5 rounded text-xs">▶ Iniciar Optimizador</button>
                     <button type="button" id="sv5-uopt-btn-stop-opt" class="hidden bg-rose-600 text-white font-bold px-3 py-1.5 rounded text-xs">⏹</button>
@@ -18312,7 +18347,15 @@ function m31LogSovereign(type, msg) {
       paintModeBtns();
       $('sv5-uopt-btn-run-scan')?.addEventListener('click', runScanner);
       $('sv5-uopt-btn-stop-scan')?.addEventListener('click', () => { state.scanAbort = true; });
-      $('sv5-uopt-sel-robust')?.addEventListener('click', () => { state.comboSelectedKeys.clear(); state.scanResults.forEach((r) => { if (r.best.robustPass) state.comboSelectedKeys.add(r.key); }); renderScanTable(); });
+$('sv5-uopt-sel-robust')?.addEventListener('click', () => {
+      state.comboSelectedKeys.clear();
+      const seenMktTf = new Set();
+      state.scanResults.forEach((r) => {
+        const mk = `${r.market}|${r.tf}`;
+        if (r.best.robustPass && !seenMktTf.has(mk)) { seenMktTf.add(mk); state.comboSelectedKeys.add(r.key); }
+      });
+      renderScanTable();
+    });
       $('sv5-uopt-sel-all')?.addEventListener('click', () => { state.scanResults.forEach((r) => state.comboSelectedKeys.add(r.key)); renderScanTable(); });
       $('sv5-uopt-sel-none')?.addEventListener('click', () => { state.comboSelectedKeys.clear(); renderScanTable(); });
       $('sv5-uopt-btn-sim-combo')?.addEventListener('click', runMultiComboSimulation);
