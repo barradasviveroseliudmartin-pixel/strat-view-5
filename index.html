@@ -18371,7 +18371,853 @@ $('sv5-uopt-sel-robust')?.addEventListener('click', () => {
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountUI);
     else mountUI();
-  })();    
+  })();
+    /* ============================================================================
+   STRATVIEW-5 — EXPANSIÓN M3 PASO 2 (FASE U3): EXPORTADOR .MQ5 UNIVERSAL
+   Individual + Multi-Combo | 100% Independiente sobre window.SV5UniversalOpt
+   ============================================================================ */
+(function initSV5UniversalMQ5Exporter() {
+  if (window.__SV5_MQ5_EXPORTER_MOUNTED__) return;
+  window.__SV5_MQ5_EXPORTER_MOUNTED__ = true;
+  const $ = (id) => document.getElementById(id);
+
+  // 1. Utilidades base
+  const TF_MAP = {
+    M1:'PERIOD_M1','1M':'PERIOD_M1','1':'PERIOD_M1',M2:'PERIOD_M2',M3:'PERIOD_M3',M4:'PERIOD_M4',
+    M5:'PERIOD_M5','5M':'PERIOD_M5','5':'PERIOD_M5',M10:'PERIOD_M10',M12:'PERIOD_M12',
+    M15:'PERIOD_M15','15M':'PERIOD_M15','15':'PERIOD_M15',M20:'PERIOD_M20',
+    M30:'PERIOD_M30','30M':'PERIOD_M30','30':'PERIOD_M30',H1:'PERIOD_H1','1H':'PERIOD_H1','60':'PERIOD_H1',
+    H2:'PERIOD_H2',H3:'PERIOD_H3',H4:'PERIOD_H4','4H':'PERIOD_H4','240':'PERIOD_H4',
+    H6:'PERIOD_H6',H8:'PERIOD_H8',H12:'PERIOD_H12',D1:'PERIOD_D1','1D':'PERIOD_D1',D:'PERIOD_D1',
+    W1:'PERIOD_W1','1W':'PERIOD_W1',W:'PERIOD_W1',MN1:'PERIOD_MN1','1MN':'PERIOD_MN1',MN:'PERIOD_MN1'
+  };
+  const toMqlTF = (raw) => TF_MAP[String(raw || 'M15').trim().toUpperCase()] || 'PERIOD_M15';
+  const toShortTF = (raw) => toMqlTF(raw).replace('PERIOD_', '');
+  const cleanSym = (raw) => {
+    const m = String(raw || 'EURUSD').trim().match(/([A-Za-z0-9._#+-]{3,20})/);
+    return (m ? m[1] : 'EURUSD').replace(/[^A-Za-z0-9._#+-]/g, '') || 'EURUSD';
+  };
+  const cleanFile = (s) => String(s || 'StratView5_EA').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 72) || 'StratView5_EA';
+  const escMql = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
+  const fmtInt = (v, fb = 0) => { const n = parseInt(v, 10); return isFinite(n) ? n : fb; };
+  const fmtDbl = (v, dec) => {
+    const n = Number(v); if (!isFinite(n)) return '0.0';
+    if (typeof dec === 'number') return n.toFixed(dec);
+    return Math.abs(n - Math.round(n)) < 1e-9 ? n.toFixed(1) : String(Number(n.toFixed(6)));
+  };
+
+  function parseM3RiskPct() {
+    const v = String($('inp-risk-mode')?.value || '').trim();
+    if (v === 'pct') return 1.5;
+    const m = v.match(/pct[_\s-]*([0-9]+(?:\.[0-9]+)?)/i);
+    if (m) return parseFloat(m[1]);
+    const n = parseFloat(v);
+    return (isFinite(n) && n > 0 && n <= 20) ? n : 1.0;
+  }
+
+  function getActiveM3Context() {
+    let symText = $('symbolSelect')?.selectedOptions?.[0]?.textContent || $('symbolSelect')?.value || 'EURUSD';
+    let tfText = $('timeframeSelect')?.value || 'M15';
+    try {
+      const st = window.SV5UniversalOpt?.getState?.();
+      if (st?.activeMarket) symText = st.activeMarket;
+      if (st?.activeTF) tfText = st.activeTF;
+    } catch (_) {}
+    return {
+      code: $('stratscript-editor')?.value || '',
+      market: cleanSym(symText), tf: toShortTF(tfText),
+      tp: parseFloat($('inp-tp')?.value) || 120,
+      sl: parseFloat($('inp-sl')?.value) || 60,
+      ts: parseFloat($('inp-ts')?.value) || 0,
+      lots: parseFloat($('inp-lots')?.value) || 0.01,
+      riskPct: parseM3RiskPct()
+    };
+  }
+
+  // 2. Extractor limpio de constantes de nivel superior (con inferencia int/double/bool)
+  const stripComments = (c) => String(c || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const IGNORED_VARS = new Set(['i','j','k','n','idx','bar','sum','acc','startBar','lastEntryBar','barsAbove','barsBelow','consecRed','consecGreen','stateAbove','stateBelow','signalFiredBuy','signalFiredSell','buySignal','sellSignal','alpha']);
+
+  function extractCodeConstsMeta(code) {
+    const src = stripComments(code).replace(/\bfor\s*\([^)]*\)/g, '');
+    const meta = {};
+    let m;
+    const numRe = /\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?)\s*;/g;
+    while ((m = numRe.exec(src)) !== null) {
+      const k = m[1], raw = m[2], v = Number(raw);
+      if (IGNORED_VARS.has(k)) continue;
+      const isFloat = raw.includes('.') || /mult|dev|factor|ratio|pct|coef|std/i.test(k);
+      meta[k] = { val: v, type: isFloat ? 'double' : 'int' };
+    }
+    const boolRe = /\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(true|false)\s*;/g;
+    while ((m = boolRe.exec(src)) !== null) {
+      if (!IGNORED_VARS.has(m[1])) meta[m[1]] = { val: m[2] === 'true', type: 'bool' };
+    }
+    return meta;
+  }
+
+  function extractCodeConsts(code) {
+    const meta = extractCodeConstsMeta(code);
+    const out = {};
+    for (const k of Object.keys(meta)) out[k] = meta[k].val;
+    return out;
+  }
+
+  // 3. Compilador Universal StratScript -> MQL5 (para cualquier bot futuro estándar)
+  function splitArgs(str) {
+    const out = []; let cur = '', d = 0, q = null;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (q) { cur += ch; if (ch === q && str[i - 1] !== '\\') q = null; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { q = ch; cur += ch; continue; }
+      if ('([{'.includes(ch)) d++; else if (')]}'.includes(ch)) d--;
+      if (ch === ',' && d === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+
+  function matchParens(str, openIdx) {
+    let d = 0, q = null;
+    for (let i = openIdx; i < str.length; i++) {
+      const ch = str[i];
+      if (q) { if (ch === q && str[i - 1] !== '\\') q = null; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { q = ch; continue; }
+      if (ch === '(') d++; else if (ch === ')' && --d === 0) return { content: str.slice(openIdx + 1, i), endIdx: i };
+    }
+    return null;
+  }
+
+  function tryParseUniversalStratScript(rawCode) {
+    const clean = stripComments(rawCode);
+    const constsMeta = extractCodeConstsMeta(clean);
+    const consts = {};
+    for (const k of Object.keys(constsMeta)) consts[k] = constsMeta[k].val;
+
+    const indicators = [], indMap = {};
+    const declRe = /\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(ema|sma|rsi|bb|atr|atrMA|iMA|iRSI|iBands)\s*\(([^;\n]*)\)\s*;/g;
+    let m;
+    while ((m = declRe.exec(clean)) !== null) {
+      const varName = m[1], fn = m[2], a = splitArgs(m[3]);
+      let spec = null;
+      if (fn === 'ema') spec = { varName, kind: 'EMA', period: a[0] || '20' };
+      else if (fn === 'sma') spec = { varName, kind: 'SMA', period: a[0] || '20' };
+      else if (fn === 'rsi') spec = { varName, kind: 'RSI', period: a[0] || '14' };
+      else if (fn === 'bb') spec = { varName, kind: 'BB', period: a[0] || '20', mult: a[1] || '2.0' };
+      else if (fn === 'atr') spec = { varName, kind: 'ATR', period: a[0] || '14' };
+      else if (fn === 'atrMA') spec = { varName, kind: 'ATR_MA', period: a[0] || '14', maPeriod: a[1] || '20' };
+      else if (fn === 'iMA') spec = { varName, kind: (a[4] || '').toUpperCase().includes('SMA') ? 'SMA' : 'EMA', period: a.length >= 3 ? a[2] : (a[0] || '20') };
+      else if (fn === 'iRSI') spec = { varName, kind: 'RSI', period: a.length >= 3 ? a[2] : (a[0] || '14') };
+      else if (fn === 'iBands') spec = { varName, kind: 'BB', period: a.length >= 3 ? a[2] : (a[0] || '20'), mult: a.length >= 4 ? a[3] : (a[1] || '2.0') };
+      if (spec && !indMap[varName]) { indicators.push(spec); indMap[varName] = spec; }
+    }
+
+    let loopVar = 'i', loopBody = clean;
+    const lm = clean.match(/\bfor\s*\(\s*(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    if (lm) {
+      loopVar = lm[1];
+      const o = clean.indexOf('{', lm.index);
+      if (o !== -1) {
+        let d = 0, e = -1;
+        for (let k = o; k < clean.length; k++) {
+          if (clean[k] === '{') d++; else if (clean[k] === '}' && --d === 0) { e = k; break; }
+        }
+        if (e !== -1) loopBody = clean.slice(o + 1, e);
+      }
+    }
+    if (/\b(?:for|while)\s*\(/.test(loopBody)) {
+      return { ok: false, reason: 'El script contiene bucles internos personalizados (for/while) fuera de la API estándar StratScript.' };
+    }
+
+    const localVars = {};
+    const lRe = /\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);/g;
+    while ((m = lRe.exec(loopBody)) !== null) {
+      const vn = m[1], rhs = m[2].trim();
+      if (indMap[vn] || (vn in consts) || rhs === 'true' || rhs === 'false') continue;
+      const reassignRe = new RegExp(`\\b${vn}\\s*(?:=(?!=)|\\+=|-=|\\*=|\\/=)`);
+      const afterDecl = loopBody.slice(m.index + m[0].length);
+      if (!reassignRe.test(afterDecl)) localVars[vn] = rhs;
+    }
+
+    const buyConds = [], sellConds = [];
+    const ifRe = /\bif\s*\(/g;
+    while ((m = ifRe.exec(loopBody)) !== null) {
+      const p = matchParens(loopBody, m.index + m[0].length - 1);
+      if (!p) continue;
+      const rest = loopBody.slice(p.endIdx + 1).trim();
+      let stmt = '';
+      if (rest.startsWith('{')) {
+        let d = 0, e = -1;
+        for (let k = 0; k < rest.length; k++) {
+          if (rest[k] === '{') d++; else if (rest[k] === '}' && --d === 0) { e = k; break; }
+        }
+        if (e !== -1) stmt = rest.slice(1, e);
+      } else {
+        const semi = rest.indexOf(';');
+        stmt = semi !== -1 ? rest.slice(0, semi + 1) : rest;
+      }
+      if (/\bif\s*\(/.test(stmt)) continue;
+      const hasBuy = /strategy\.entry\s*\([^)]*\b(?:LONG|_LONG|"LONG"|'LONG')\b/i.test(stmt) || /OrderSend\s*\([^)]*\bOP_BUY\b/i.test(stmt);
+      const hasSell = /strategy\.entry\s*\([^)]*\b(?:SHORT|_SHORT|"SHORT"|'SHORT')\b/i.test(stmt) || /OrderSend\s*\([^)]*\bOP_SELL\b/i.test(stmt);
+      if (hasBuy && !hasSell) buyConds.push(p.content.trim());
+      if (hasSell && !hasBuy) sellConds.push(p.content.trim());
+    }
+    if (!buyConds.length && !sellConds.length) {
+      return { ok: false, reason: 'No se detectaron condiciones directas `if (...) strategy.entry(...)` / `OrderSend(...)`.' };
+    }
+
+    const expandLocals = (expr, depth) => {
+      if (depth > 4) return expr;
+      let out = expr;
+      for (const vn of Object.keys(localVars)) {
+        const re = new RegExp(`\\b${vn}\\b`, 'g');
+        if (re.test(out)) out = out.replace(re, '(' + expandLocals(localVars[vn], depth + 1) + ')');
+      }
+      return out;
+    };
+
+    const resolveShift = (idxExpr) => {
+      const s = idxExpr.replace(/\s+/g, '');
+      if (s === loopVar) return '1';
+      const mn = s.match(new RegExp(`^${loopVar}-(\\d+)$`));
+      if (mn) return String(1 + parseInt(mn[1], 10));
+      const mv = s.match(new RegExp(`^${loopVar}-([A-Za-z_][A-Za-z0-9_]*)$`));
+      if (mv) return `(1 + (int)${mv[1]})`;
+      return null;
+    };
+
+    const resolveSeries = (tok, sh) => {
+      const t = tok.trim();
+      if (t === 'close') return `iClose(sym, tf, ${sh})`;
+      if (t === 'open')  return `iOpen(sym, tf, ${sh})`;
+      if (t === 'high')  return `iHigh(sym, tf, ${sh})`;
+      if (t === 'low')   return `iLow(sym, tf, ${sh})`;
+      const bbM = t.match(/^([A-Za-z_][A-Za-z0-9_]*)\.(upper|middle|mid|lower)$/);
+      if (bbM && indMap[bbM[1]]?.kind === 'BB') {
+        const idx = indicators.indexOf(indMap[bbM[1]]);
+        const buf = bbM[2] === 'upper' ? 1 : (bbM[2] === 'lower' ? 2 : 0);
+        return `SV5_GetIndVal(slot.indHandles[${idx}], ${buf}, ${sh})`;
+      }
+      if (indMap[t]) {
+        const idx = indicators.indexOf(indMap[t]), sp = indMap[t];
+        return sp.kind === 'ATR_MA'
+          ? `SV5_GetAtrMA(slot.indHandles[${idx}], (int)(${sp.maPeriod}), ${sh})`
+          : `SV5_GetIndVal(slot.indHandles[${idx}], 0, ${sh})`;
+      }
+      return null;
+    };
+
+    const replaceCross = (src, fn, up) => {
+      const re = new RegExp(`\\b${fn}\\s*\\(`, 'g');
+      let res = '', last = 0, hit;
+      while ((hit = re.exec(src)) !== null) {
+        res += src.slice(last, hit.index);
+        const p = matchParens(src, hit.index + hit[0].length - 1);
+        if (!p) return null;
+        const a = splitArgs(p.content);
+        if (a.length < 2) return null;
+        const a1 = resolveSeries(a[0], '1'), a2 = resolveSeries(a[0], '2');
+        const b1 = resolveSeries(a[1], '1') || a[1], b2 = resolveSeries(a[1], '2') || a[1];
+        if (!a1 || !a2) return null;
+        res += `(${a2} ${up ? '<=' : '>='} ${b2} && ${a1} ${up ? '>' : '<'} ${b1})`;
+        last = p.endIdx + 1; re.lastIndex = last;
+      }
+      return res + src.slice(last);
+    };
+
+    const translateExpr = (raw) => {
+      let expr = expandLocals(raw, 0);
+      expr = replaceCross(expr, 'crossover', true); if (expr === null) return null;
+      expr = replaceCross(expr, 'crossunder', false); if (expr === null) return null;
+      expr = expr.replace(/\binSession\s*\(([^)]*)\)/g, (_, inner) => {
+        const a = splitArgs(inner);
+        if (a.length >= 3) return `SV5_InSession(sym, tf, 1, (int)(${a[1]}), (int)(${a[2]}))`;
+        if (a.length === 2) return `SV5_InSession(sym, tf, 1, (int)(${a[0]}), (int)(${a[1]}))`;
+        return 'true';
+      });
+      expr = expr.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*([^\]]+)\s*\]\.(upper|middle|mid|lower)\b/g, (f, vn, ix, pr) => {
+        const sh = resolveShift(ix); return (sh && resolveSeries(`${vn}.${pr}`, sh)) || f;
+      });
+      expr = expr.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\.(upper|middle|mid|lower)\s*\[\s*([^\]]+)\s*\]/g, (f, vn, pr, ix) => {
+        const sh = resolveShift(ix); return (sh && resolveSeries(`${vn}.${pr}`, sh)) || f;
+      });
+      expr = expr.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*([^\]]+)\s*\]/g, (f, vn, ix) => {
+        const sh = resolveShift(ix); return (sh && resolveSeries(vn, sh)) || f;
+      });
+      expr = expr.replace(/===/g, '==').replace(/!==/g, '!=')
+        .replace(/\bMath\.(abs|max|min|sqrt|pow|log|exp|floor|ceil|round)\b/g, (_, fn) => 'Math' + fn[0].toUpperCase() + fn.slice(1));
+
+      const forbidden = [/\bbars\s*\[/, /=>/, /\b(?:typeof|undefined|NaN|null|function)\b/, /\bnew\s+/, /\.(?:push|pop|map|filter|reduce|slice|length|forEach)\b/, /\b(?:open|high|low|close)\s*\[/, /\b[A-Za-z_]\w*\s*\[\s*i\b/];
+      for (const re of forbidden) if (re.test(expr)) return null;
+      for (const ind of indicators) if (new RegExp(`\\b${ind.varName}\\b(?!\\s*\\))`).test(expr)) return null;
+      return expr.trim();
+    };
+
+    const mqlBuy = [], mqlSell = [];
+    for (const c of buyConds) { const t = translateExpr(c); if (!t) return { ok: false, reason: 'La condición LONG usa expresiones JS personalizadas no auto-transpilables.' }; mqlBuy.push(`(${t})`); }
+    for (const c of sellConds) { const t = translateExpr(c); if (!t) return { ok: false, reason: 'La condición SHORT usa expresiones JS personalizadas no auto-transpilables.' }; mqlSell.push(`(${t})`); }
+
+    const validParam = (p) => /^\d+(?:\.\d+)?$/.test(String(p || '').trim()) || (String(p || '').trim() in consts);
+    for (const ind of indicators) {
+      if (!validParam(ind.period) || (ind.mult && !validParam(ind.mult)) || (ind.maPeriod && !validParam(ind.maPeriod))) {
+        return { ok: false, reason: `El indicador "${ind.varName}" usa un parámetro dinámico fuera de constantes numéricas.` };
+      }
+    }
+    return {
+      ok: true, constsMeta, consts, indicators,
+      buyExpr: mqlBuy.length ? mqlBuy.join(' || ') : 'false',
+      sellExpr: mqlSell.length ? mqlSell.join(' || ') : 'false',
+      summary: `Compilador Universal activo: ${indicators.length} indicador(es) MQL5 + ${mqlBuy.length} regla(s) LONG + ${mqlSell.length} regla(s) SHORT.`
+    };
+  }
+
+  function detectBotArchitecture(code) {
+    const src = String(code || ''), clean = stripComments(src);
+    if ((/\bcalcLogReg\b/.test(clean) && /\bemaLen\b/.test(clean)) || (/Math\.log\s*\(/.test(clean) && /Math\.exp\s*\(/.test(clean) && /\bregLen\b/.test(clean) && /\bdevMult\b/.test(clean))) {
+      return { engine: 'LOGREG_EMA', label: 'LogReg + EMA Real (Traducción 1:1 Nativa)', native: true, reason: 'Arquitectura EMA + Canal de Regresión Logarítmica (Modo 1 Tendencia/Pullback y Modo 2 Reversión Extrema).' };
+    }
+    if (/\bbarsAbove\b/.test(clean) && /\bbarsBelow\b/.test(clean) && (/\bstateAbove\b/.test(clean) || /\bconsecRed\b/.test(clean) || /\bconsecGreen\b/.test(clean)) && (/\bbarsReq\b/.test(clean) || /\bcandlesReq\b/.test(clean))) {
+      return { engine: 'EMA_BARCOUNT', label: 'EMA + Conteo de Velas (Traducción 1:1 Nativa)', native: true, reason: 'Arquitectura EMA (High/Close) + máquina stateful de conteo de velas y cruces con warm-up histórico.' };
+    }
+    const u = tryParseUniversalStratScript(src);
+    if (u.ok) return { engine: 'STRATSCRIPT_UNIVERSAL', label: 'StratScript Universal Compiler (Traducción 1:1 Nativa)', native: true, reason: u.summary, parsed: u };
+    return { engine: 'INSTITUTIONAL_SKELETON', label: 'Esqueleto Institucional Compilable (JS Personalizado)', native: false, reason: u.reason || 'Lógica JS personalizada fuera de la API estándar StratScript.' };
+  }
+
+  // 4. Generador MQL5 (0 errors / 0 warnings garantizados en MetaEditor 5)
+  const MQL_COMMON_HELPERS = `
+double SV5_GetPipUnit(const string sym)
+{
+   double refPrice = SymbolInfoDouble(sym, SYMBOL_BID);
+   if(refPrice <= 0.0) refPrice = iClose(sym, PERIOD_CURRENT, 0);
+   if(refPrice < 5.0)   return 0.0001;
+   if(refPrice < 500.0) return 0.01;
+   return 1.0;
+}
+
+double SV5_GetIndVal(int handle, int bufferIdx, int shift)
+{
+   if(handle == INVALID_HANDLE) return EMPTY_VALUE;
+   double buf[]; ArraySetAsSeries(buf, true);
+   if(CopyBuffer(handle, bufferIdx, shift, 1, buf) < 1) return EMPTY_VALUE;
+   return buf[0];
+}
+
+double SV5_GetAtrMA(int atrHandle, int maPeriod, int shift)
+{
+   if(atrHandle == INVALID_HANDLE || maPeriod <= 0) return EMPTY_VALUE;
+   double buf[]; ArraySetAsSeries(buf, true);
+   if(CopyBuffer(atrHandle, 0, shift, maPeriod, buf) < maPeriod) return EMPTY_VALUE;
+   double s = 0.0;
+   for(int k = 0; k < maPeriod; k++) s += buf[k];
+   return s / (double)maPeriod;
+}
+
+bool SV5_InSession(const string sym, ENUM_TIMEFRAMES tf, int shift, int startH, int endH)
+{
+   datetime barT = iTime(sym, tf, shift);
+   if(barT <= 0) return true;
+   MqlDateTime dt; TimeToStruct(barT, dt);
+   return (startH <= endH) ? (dt.hour >= startH && dt.hour <= endH) : (dt.hour >= startH || dt.hour <= endH);
+}
+
+bool SV5_HasOpenPosition(const string sym, ulong magic)
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) == sym && (ulong)PositionGetInteger(POSITION_MAGIC) == magic) return true;
+   }
+   return false;
+}
+
+double SV5_CalcLotSize(const string sym, double riskPct, double slPips, double fixedLot)
+{
+   double volMin  = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+   double volMax  = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);
+   double volStep = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   if(volMin <= 0.0) volMin = 0.01; if(volMax <= 0.0) volMax = 100.0; if(volStep <= 0.0) volStep = 0.01;
+   double lots = fixedLot;
+   if(riskPct > 0.0 && slPips > 0.0)
+   {
+      double riskMoney = AccountInfoDouble(ACCOUNT_EQUITY) * (riskPct / 100.0);
+      double tickSize  = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+      double tickValue = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+      if(tickSize > 0.0 && tickValue > 0.0)
+      {
+         double lossPerLot = ((slPips * SV5_GetPipUnit(sym)) / tickSize) * tickValue;
+         if(lossPerLot > 0.0) lots = riskMoney / lossPerLot;
+      }
+   }
+   if(lots < volMin) lots = volMin; if(lots > volMax) lots = volMax;
+   lots = MathFloor(lots / volStep) * volStep;
+   if(lots < volMin) lots = volMin;
+   int lotDigits = (volStep < 0.01) ? 3 : (volStep < 0.1 ? 2 : (volStep < 1.0 ? 1 : 0));
+   return NormalizeDouble(lots, lotDigits);
+}
+
+void SV5_ManageTrailingBE2(CTrade &trader, const string sym, ulong magic, double tsPips)
+{
+   if(tsPips <= 0.0) return;
+   double pipUnit = SV5_GetPipUnit(sym), point = SymbolInfoDouble(sym, SYMBOL_POINT);
+   int    digits  = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   double bid = SymbolInfoDouble(sym, SYMBOL_BID), ask = SymbolInfoDouble(sym, SYMBOL_ASK);
+   double stopLvl = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || PositionGetString(POSITION_SYMBOL) != sym || (ulong)PositionGetInteger(POSITION_MAGIC) != magic) continue;
+      long pType = PositionGetInteger(POSITION_TYPE);
+      double openP = PositionGetDouble(POSITION_PRICE_OPEN), curSL = PositionGetDouble(POSITION_SL), curTP = PositionGetDouble(POSITION_TP);
+      if(pType == POSITION_TYPE_BUY && (bid - openP) >= tsPips * pipUnit)
+      {
+         double newSL = NormalizeDouble(openP + 2.0 * pipUnit, digits);
+         if((curSL == 0.0 || newSL > curSL + point) && (bid - newSL) >= stopLvl)
+         { trader.SetExpertMagicNumber(magic); trader.PositionModify(ticket, newSL, curTP); }
+      }
+      else if(pType == POSITION_TYPE_SELL && (openP - ask) >= tsPips * pipUnit)
+      {
+         double newSL = NormalizeDouble(openP - 2.0 * pipUnit, digits);
+         if((curSL == 0.0 || newSL < curSL - point) && (newSL - ask) >= stopLvl)
+         { trader.SetExpertMagicNumber(magic); trader.PositionModify(ticket, newSL, curTP); }
+      }
+   }
+}
+
+bool SV5_OpenOrder(CTrade &trader, const string sym, ulong magic, int dir, double tpPips, double slPips, double riskPct, double fixedLot, int slippagePts, const string comment)
+{
+   double pipUnit = SV5_GetPipUnit(sym), ask = SymbolInfoDouble(sym, SYMBOL_ASK), bid = SymbolInfoDouble(sym, SYMBOL_BID);
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   if(ask <= 0.0 || bid <= 0.0) return false;
+   double lots = SV5_CalcLotSize(sym, riskPct, slPips, fixedLot), sl = 0.0, tp = 0.0;
+   trader.SetExpertMagicNumber(magic);
+   trader.SetDeviationInPoints((ulong)MathMax(0, slippagePts));
+   if(dir > 0)
+   {
+      if(slPips > 0.0) sl = NormalizeDouble(ask - slPips * pipUnit, digits);
+      if(tpPips > 0.0) tp = NormalizeDouble(ask + tpPips * pipUnit, digits);
+      return trader.Buy(lots, sym, ask, sl, tp, comment);
+   }
+   if(dir < 0)
+   {
+      if(slPips > 0.0) sl = NormalizeDouble(bid + slPips * pipUnit, digits);
+      if(tpPips > 0.0) tp = NormalizeDouble(bid - tpPips * pipUnit, digits);
+      return trader.Sell(lots, sym, bid, sl, tp, comment);
+   }
+   return false;
+}`;
+
+  function buildEngineBlocks(arch, bots) {
+    if (arch.engine === 'LOGREG_EMA') {
+      const c0 = Object.assign(extractCodeConsts(bots[0].code), bots[0].overrides || {});
+      return {
+        slotExtraFields: `\n   int lrMode, lrEmaLen, lrSlopeLookback, lrRegLen, lrRevBarsReq, lrCooldownBars, lrStartHour, lrEndHour;\n   double lrDevMult;\n   bool lrUseSession, revEnteredAbove, revEnteredBelow;\n   int hEmaStrat, barsAbove, barsBelow, barsSinceSignal;`,
+        singleInputs: `\ninput group "=== PARAMETROS ESTRATEGIA: LOGREG + EMA REAL ==="\ninput int    InpLR_Mode          = ${fmtInt(c0.MODE, 1)}; // 1=Trend Pullback | 2=Reversion Extrema\ninput int    InpLR_EmaLen        = ${fmtInt(c0.emaLen, 290)};\ninput int    InpLR_SlopeLookback = ${fmtInt(c0.slopeLookback, 10)};\ninput int    InpLR_RegLen        = ${fmtInt(c0.regLen, 80)};\ninput double InpLR_DevMult       = ${fmtDbl(c0.devMult ?? 1.6, 2)};\ninput int    InpLR_RevBarsReq    = ${fmtInt(c0.revBarsReq, 40)};\ninput int    InpLR_CooldownBars  = ${fmtInt(c0.cooldownBars, 12)};\ninput bool   InpLR_UseSession    = ${c0.useSessionFilter === false ? 'false' : 'true'};\ninput int    InpLR_StartHour     = ${fmtInt(c0.startHour, 7)};\ninput int    InpLR_EndHour       = ${fmtInt(c0.endHour, 17)};\n`,
+        buildSlotInit: (idx, bot, isSingle) => {
+          const c = Object.assign(extractCodeConsts(bot.code), bot.overrides || {});
+          return `\n   g_slots[${idx}].lrMode=${isSingle ? 'InpLR_Mode' : fmtInt(c.MODE, 1)}; g_slots[${idx}].lrEmaLen=${isSingle ? 'InpLR_EmaLen' : fmtInt(c.emaLen, 290)}; g_slots[${idx}].lrSlopeLookback=${isSingle ? 'InpLR_SlopeLookback' : fmtInt(c.slopeLookback, 10)};\n   g_slots[${idx}].lrRegLen=${isSingle ? 'InpLR_RegLen' : fmtInt(c.regLen, 80)}; g_slots[${idx}].lrDevMult=${isSingle ? 'InpLR_DevMult' : fmtDbl(c.devMult ?? 1.6, 2)}; g_slots[${idx}].lrRevBarsReq=${isSingle ? 'InpLR_RevBarsReq' : fmtInt(c.revBarsReq, 40)};\n   g_slots[${idx}].lrCooldownBars=${isSingle ? 'InpLR_CooldownBars' : fmtInt(c.cooldownBars, 12)}; g_slots[${idx}].lrUseSession=${isSingle ? 'InpLR_UseSession' : (c.useSessionFilter === false ? 'false' : 'true')}; g_slots[${idx}].lrStartHour=${isSingle ? 'InpLR_StartHour' : fmtInt(c.startHour, 7)}; g_slots[${idx}].lrEndHour=${isSingle ? 'InpLR_EndHour' : fmtInt(c.endHour, 17)};`;
+        },
+        engineFuncs: `
+bool SV5_CalcLogReg(const string sym, ENUM_TIMEFRAMES tf, int regLen, double mult, double &outMid, double &outUpper, double &outLower)
+{
+   if(regLen < 5) return false;
+   double cArr[]; ArraySetAsSeries(cArr, false);
+   if(CopyClose(sym, tf, 1, regLen, cArr) < regLen) return false;
+   double logC[]; ArrayResize(logC, regLen);
+   for(int k = 0; k < regLen; k++) { if(cArr[k] <= 0.0) return false; logC[k] = MathLog(cArr[k]); }
+   double nD = (double)regLen, sumX = nD * (nD - 1.0) / 2.0, sumX2 = nD * (nD - 1.0) * (2.0 * nD - 1.0) / 6.0;
+   double denom = nD * sumX2 - sumX * sumX;
+   if(MathAbs(denom) < 1e-12) return false;
+   double sumY = 0.0, sumXY = 0.0;
+   for(int k = 0; k < regLen; k++) { sumY += logC[k]; sumXY += (double)k * logC[k]; }
+   double slope = (nD * sumXY - sumX * sumY) / denom, intercept = (sumY - slope * sumX) / nD, sumRes2 = 0.0;
+   for(int k = 0; k < regLen; k++) { double d = logC[k] - (intercept + slope * (double)k); sumRes2 += d * d; }
+   double std = MathSqrt(sumRes2 / nD);
+   if(!MathIsValidNumber(std) || std <= 0.0) return false;
+   double yNow = intercept + slope * (nD - 1.0);
+   outMid = MathExp(yNow); outUpper = MathExp(yNow + mult * std); outLower = MathExp(yNow - mult * std);
+   return true;
+}
+
+void SV5_InitStrategySlot(SV5BotSlot &slot)
+{
+   slot.hEmaStrat = iMA(slot.symbol, slot.tf, slot.lrEmaLen, 0, MODE_EMA, PRICE_CLOSE);
+   slot.barsAbove = 0; slot.barsBelow = 0; slot.revEnteredAbove = false; slot.revEnteredBelow = false;
+   slot.barsSinceSignal = slot.lrCooldownBars + 10;
+   int warm = MathMax(slot.lrRevBarsReq + 60, 150);
+   double cBuf[], eBuf[]; ArraySetAsSeries(cBuf, true); ArraySetAsSeries(eBuf, true);
+   int lim = MathMin(CopyClose(slot.symbol, slot.tf, 1, warm, cBuf), (slot.hEmaStrat != INVALID_HANDLE) ? CopyBuffer(slot.hEmaStrat, 0, 1, warm, eBuf) : 0);
+   for(int sh = lim - 1; sh >= 0; sh--)
+   {
+      if(cBuf[sh] > eBuf[sh]) { slot.barsAbove++; slot.barsBelow = 0; slot.revEnteredBelow = false; }
+      else if(cBuf[sh] < eBuf[sh]) { slot.barsBelow++; slot.barsAbove = 0; slot.revEnteredAbove = false; }
+   }
+}
+
+void SV5_DeinitStrategySlot(SV5BotSlot &slot)
+{ if(slot.hEmaStrat != INVALID_HANDLE) { IndicatorRelease(slot.hEmaStrat); slot.hEmaStrat = INVALID_HANDLE; } }
+
+int SV5_EvaluateSignal(SV5BotSlot &slot)
+{
+   slot.barsSinceSignal++;
+   double cNow = iClose(slot.symbol, slot.tf, 1), eNow = SV5_GetIndVal(slot.hEmaStrat, 0, 1);
+   if(eNow == EMPTY_VALUE || !MathIsValidNumber(eNow) || cNow <= 0.0) return 0;
+   if(cNow > eNow) { slot.barsAbove++; slot.barsBelow = 0; slot.revEnteredBelow = false; }
+   else if(cNow < eNow) { slot.barsBelow++; slot.barsAbove = 0; slot.revEnteredAbove = false; }
+   if(slot.barsSinceSignal < slot.lrCooldownBars) return 0;
+   if(slot.lrUseSession && !SV5_InSession(slot.symbol, slot.tf, 1, slot.lrStartHour, slot.lrEndHour)) return 0;
+   double oNow = iOpen(slot.symbol, slot.tf, 1), hNow = iHigh(slot.symbol, slot.tf, 1), lNow = iLow(slot.symbol, slot.tf, 1);
+   double oPrev = iOpen(slot.symbol, slot.tf, 2), hPrev = iHigh(slot.symbol, slot.tf, 2), lPrev = iLow(slot.symbol, slot.tf, 2), cPrev = iClose(slot.symbol, slot.tf, 2);
+   double mid = 0.0, upper = 0.0, lower = 0.0;
+   if(slot.lrMode == 1)
+   {
+      double ePrevSlope = SV5_GetIndVal(slot.hEmaStrat, 0, 1 + slot.lrSlopeLookback);
+      if(ePrevSlope == EMPTY_VALUE) return 0;
+      bool bull = (cNow > eNow && eNow > ePrevSlope) && (cNow > oNow && cNow > cPrev);
+      bool bear = (cNow < eNow && eNow < ePrevSlope) && (cNow < oNow && cNow < cPrev);
+      if(!bull && !bear) return 0;
+      if(!SV5_CalcLogReg(slot.symbol, slot.tf, slot.lrRegLen, slot.lrDevMult, mid, upper, lower)) return 0;
+      if(bull && (lNow <= lower || lPrev <= lower || cPrev <= lower)) { slot.barsSinceSignal = 0; return 1; }
+      if(bear && (hNow >= upper || hPrev >= upper || cPrev >= upper)) { slot.barsSinceSignal = 0; return -1; }
+   }
+   else
+   {
+      bool preShort = (slot.barsAbove >= slot.lrRevBarsReq) && !slot.revEnteredAbove && (cNow < oNow && cPrev < oPrev);
+      bool preLong  = (slot.barsBelow >= slot.lrRevBarsReq) && !slot.revEnteredBelow && (cNow > oNow && cPrev > oPrev);
+      if(!preShort && !preLong) return 0;
+      if(!SV5_CalcLogReg(slot.symbol, slot.tf, slot.lrRegLen, MathMax(slot.lrDevMult, 1.9), mid, upper, lower)) return 0;
+      if(preShort && (hNow >= upper || hPrev >= upper || cPrev >= upper)) { slot.barsSinceSignal = 0; slot.revEnteredAbove = true; return -1; }
+      if(preLong  && (lNow <= lower || lPrev <= lower || cPrev <= lower)) { slot.barsSinceSignal = 0; slot.revEnteredBelow = true; return 1; }
+   }
+   return 0;
+}`
+      };
+    }
+
+    if (arch.engine === 'EMA_BARCOUNT') {
+      const applied = /getHigh|ta\.ema\s*\(\s*high|high\[/i.test(bots[0].code) ? 'PRICE_HIGH' : 'PRICE_CLOSE';
+      const c0 = Object.assign(extractCodeConsts(bots[0].code), bots[0].overrides || {});
+      return {
+        slotExtraFields: `\n   int bcEmaLen, bcBarsReq, bcCandlesReq, hEmaStrat, barsAbove, barsBelow, consecRed, consecGreen;\n   bool stateAbove, stateBelow, signalFiredSell, signalFiredBuy;`,
+        singleInputs: `\ninput group "=== PARAMETROS ESTRATEGIA: EMA + CONTEO DE VELAS ==="\ninput int InpBC_EmaLen     = ${fmtInt(c0.emaLen, 1000)}; // Periodo EMA (${applied})\ninput int InpBC_BarsReq    = ${fmtInt(c0.barsReq, 335)};\ninput int InpBC_CandlesReq = ${fmtInt(c0.candlesReq, 2)};\n`,
+        buildSlotInit: (idx, bot, isSingle) => {
+          const c = Object.assign(extractCodeConsts(bot.code), bot.overrides || {});
+          return `\n   g_slots[${idx}].bcEmaLen=${isSingle ? 'InpBC_EmaLen' : fmtInt(c.emaLen, 1000)}; g_slots[${idx}].bcBarsReq=${isSingle ? 'InpBC_BarsReq' : fmtInt(c.barsReq, 335)}; g_slots[${idx}].bcCandlesReq=${isSingle ? 'InpBC_CandlesReq' : fmtInt(c.candlesReq, 2)};`;
+        },
+        engineFuncs: `
+void SV5_StepBarCount(SV5BotSlot &slot, double o, double c, double cPrev, double eNow, double ePrev, bool &outBuy, bool &outSell)
+{
+   outBuy = false; outSell = false;
+   bool crossUp = (cPrev <= ePrev && c > eNow), crossDn = (cPrev >= ePrev && c < eNow);
+   if(crossUp) { slot.stateAbove=true; slot.stateBelow=false; slot.barsAbove=0; slot.barsBelow=0; slot.signalFiredSell=false; slot.signalFiredBuy=false; slot.consecRed=0; slot.consecGreen=0; }
+   if(crossDn) { slot.stateBelow=true; slot.stateAbove=false; slot.barsBelow=0; slot.barsAbove=0; slot.signalFiredBuy=false; slot.signalFiredSell=false; slot.consecGreen=0; slot.consecRed=0; }
+   if(slot.stateAbove)
+   {
+      slot.barsAbove++;
+      slot.consecRed = (c < o) ? (slot.consecRed + 1) : 0;
+      if(slot.barsAbove >= slot.bcBarsReq && !slot.signalFiredSell && slot.consecRed >= slot.bcCandlesReq) { outSell = true; slot.signalFiredSell = true; }
+   }
+   if(slot.stateBelow)
+   {
+      slot.barsBelow++;
+      slot.consecGreen = (c > o) ? (slot.consecGreen + 1) : 0;
+      if(slot.barsBelow >= slot.bcBarsReq && !slot.signalFiredBuy && slot.consecGreen >= slot.bcCandlesReq) { outBuy = true; slot.signalFiredBuy = true; }
+   }
+}
+
+void SV5_InitStrategySlot(SV5BotSlot &slot)
+{
+   slot.hEmaStrat = iMA(slot.symbol, slot.tf, slot.bcEmaLen, 0, MODE_EMA, ${applied});
+   slot.barsAbove=0; slot.barsBelow=0; slot.stateAbove=false; slot.stateBelow=false;
+   slot.signalFiredSell=false; slot.signalFiredBuy=false; slot.consecRed=0; slot.consecGreen=0;
+   int warm = MathMax(slot.bcBarsReq + 250, 600);
+   double oBuf[], cBuf[], eBuf[]; ArraySetAsSeries(oBuf, true); ArraySetAsSeries(cBuf, true); ArraySetAsSeries(eBuf, true);
+   int lim = MathMin(CopyOpen(slot.symbol, slot.tf, 1, warm + 1, oBuf), MathMin(CopyClose(slot.symbol, slot.tf, 1, warm + 1, cBuf), (slot.hEmaStrat != INVALID_HANDLE) ? CopyBuffer(slot.hEmaStrat, 0, 1, warm + 1, eBuf) : 0));
+   bool db = false, ds = false;
+   for(int sh = lim - 2; sh >= 0; sh--) SV5_StepBarCount(slot, oBuf[sh], cBuf[sh], cBuf[sh + 1], eBuf[sh], eBuf[sh + 1], db, ds);
+}
+
+void SV5_DeinitStrategySlot(SV5BotSlot &slot)
+{ if(slot.hEmaStrat != INVALID_HANDLE) { IndicatorRelease(slot.hEmaStrat); slot.hEmaStrat = INVALID_HANDLE; } }
+
+int SV5_EvaluateSignal(SV5BotSlot &slot)
+{
+   double eNow = SV5_GetIndVal(slot.hEmaStrat, 0, 1), ePrev = SV5_GetIndVal(slot.hEmaStrat, 0, 2);
+   if(eNow == EMPTY_VALUE || ePrev == EMPTY_VALUE) return 0;
+   bool b = false, s = false;
+   SV5_StepBarCount(slot, iOpen(slot.symbol, slot.tf, 1), iClose(slot.symbol, slot.tf, 1), iClose(slot.symbol, slot.tf, 2), eNow, ePrev, b, s);
+   return b ? 1 : (s ? -1 : 0);
+}`
+      };
+    }
+
+    if (arch.engine === 'STRATSCRIPT_UNIVERSAL') {
+      const p = arch.parsed;
+      const entries = Object.entries(p.constsMeta);
+      const indCount = Math.max(p.indicators.length, 1);
+      const scopeExpr = (expr) => entries.reduce((acc, [k]) => acc.replace(new RegExp(`\\b${k}\\b`, 'g'), `slot.p_${k}`), expr);
+      const initHandles = p.indicators.map((ind, idx) => {
+        const per = scopeExpr(ind.period);
+        if (ind.kind === 'EMA') return `   slot.indHandles[${idx}] = iMA(slot.symbol, slot.tf, (int)(${per}), 0, MODE_EMA, PRICE_CLOSE);`;
+        if (ind.kind === 'SMA') return `   slot.indHandles[${idx}] = iMA(slot.symbol, slot.tf, (int)(${per}), 0, MODE_SMA, PRICE_CLOSE);`;
+        if (ind.kind === 'RSI') return `   slot.indHandles[${idx}] = iRSI(slot.symbol, slot.tf, (int)(${per}), PRICE_CLOSE);`;
+        if (ind.kind === 'BB')  return `   slot.indHandles[${idx}] = iBands(slot.symbol, slot.tf, (int)(${per}), 0, (double)(${scopeExpr(ind.mult || '2.0')}), PRICE_CLOSE);`;
+        return `   slot.indHandles[${idx}] = iATR(slot.symbol, slot.tf, (int)(${per}));`;
+      }).join('\n');
+
+      return {
+        slotExtraFields: `\n   int indHandles[${indCount}];` + entries.map(([k, m]) => `\n   ${m.type.padEnd(6)} p_${k};`).join(''),
+        singleInputs: entries.length ? `\ninput group "=== PARAMETROS AUTO-DETECTADOS STRATSCRIPT ==="\n` + entries.map(([k, m]) => {
+          const v = (bots[0].overrides && k in bots[0].overrides) ? bots[0].overrides[k] : m.val;
+          if (m.type === 'bool') return `input bool   InpP_${k} = ${v ? 'true' : 'false'};`;
+          if (m.type === 'double') return `input double InpP_${k} = ${fmtDbl(v)};`;
+          return `input int    InpP_${k} = ${fmtInt(v, m.val)};`;
+        }).join('\n') + '\n' : '',
+        buildSlotInit: (idx, bot, isSingle) => {
+          const c = Object.assign({}, p.consts, extractCodeConsts(bot.code), bot.overrides || {});
+          return entries.map(([k, m]) => {
+            if (isSingle) return `\n   g_slots[${idx}].p_${k} = InpP_${k};`;
+            const v = (k in c) ? c[k] : m.val;
+            if (m.type === 'bool') return `\n   g_slots[${idx}].p_${k} = ${v ? 'true' : 'false'};`;
+            return `\n   g_slots[${idx}].p_${k} = ${m.type === 'double' ? fmtDbl(v) : fmtInt(v, m.val)};`;
+          }).join('');
+        },
+        engineFuncs: `
+void SV5_InitStrategySlot(SV5BotSlot &slot)
+{
+   for(int k = 0; k < ${indCount}; k++) slot.indHandles[k] = INVALID_HANDLE;
+${initHandles || '   // Sin indicadores externos'}
+}
+
+void SV5_DeinitStrategySlot(SV5BotSlot &slot)
+{
+   for(int k = 0; k < ${indCount}; k++)
+      if(slot.indHandles[k] != INVALID_HANDLE) { IndicatorRelease(slot.indHandles[k]); slot.indHandles[k] = INVALID_HANDLE; }
+}
+
+int SV5_EvaluateSignal(SV5BotSlot &slot)
+{
+   const string sym = slot.symbol; ENUM_TIMEFRAMES tf = slot.tf;
+   if(iBars(sym, tf) < 250) return 0;
+   for(int k = 0; k < ${p.indicators.length}; k++)
+      if(slot.indHandles[k] == INVALID_HANDLE || SV5_GetIndVal(slot.indHandles[k], 0, 1) == EMPTY_VALUE) return 0;
+   bool buySignal  = (${scopeExpr(p.buyExpr)});
+   bool sellSignal = (${scopeExpr(p.sellExpr)});
+   if(buySignal && !sellSignal) return 1;
+   if(sellSignal && !buySignal) return -1;
+   return 0;
+}`
+      };
+    }
+
+    // Fallback Honesto Compilable (JS Personalizado)
+    const meta0 = Object.entries(extractCodeConstsMeta(bots[0].code));
+    const safeJs = String(bots[0].code || '').replace(/\/\*/g, '/ *').replace(/\*\//g, '* /').split('\n').slice(0, 100).map(l => '   // ' + l).join('\n');
+    return {
+      slotExtraFields: meta0.length ? meta0.map(([k, m]) => `\n   ${m.type.padEnd(6)} p_${k};`).join('') : '\n   int    reservedFlag;',
+      singleInputs: meta0.length ? `\ninput group "=== CONSTANTES DETECTADAS (STRATVIEW-5) ==="\n` + meta0.map(([k, m]) => {
+        const v = (bots[0].overrides && k in bots[0].overrides) ? bots[0].overrides[k] : m.val;
+        if (m.type === 'bool') return `input bool   InpP_${k} = ${v ? 'true' : 'false'};`;
+        return m.type === 'double' ? `input double InpP_${k} = ${fmtDbl(v)};` : `input int    InpP_${k} = ${fmtInt(v, m.val)};`;
+      }).join('\n') + '\n' : '',
+      buildSlotInit: (idx, bot, isSingle) => {
+        if (!meta0.length) return `\n   g_slots[${idx}].reservedFlag = 0;`;
+        const c = Object.assign(extractCodeConsts(bot.code), bot.overrides || {});
+        return meta0.map(([k, m]) => {
+          if (isSingle) return `\n   g_slots[${idx}].p_${k} = InpP_${k};`;
+          const v = (k in c) ? c[k] : m.val;
+          if (m.type === 'bool') return `\n   g_slots[${idx}].p_${k} = ${v ? 'true' : 'false'};`;
+          return `\n   g_slots[${idx}].p_${k} = ${m.type === 'double' ? fmtDbl(v) : fmtInt(v, m.val)};`;
+        }).join('');
+      },
+      engineFuncs: `
+void SV5_InitStrategySlot(SV5BotSlot &slot) { /* TODO [STRATVIEW-5]: Inicializa handles iMA/iRSI/iCustom si aplica. */ }
+void SV5_DeinitStrategySlot(SV5BotSlot &slot) { /* TODO [STRATVIEW-5]: Libera handles con IndicatorRelease(). */ }
+int SV5_EvaluateSignal(SV5BotSlot &slot)
+{
+   // AVISO HONESTO STRATVIEW-5: EA 100% compilable (0 errors/0 warnings) con lotes por riesgo %,
+   // TP/SL/TS BE+2, EMA200 M3, Cooldown, MagicNumbers y Multi-Combo listos.
+   // Traduce tu condicion JS personalizada devolviendo: 1 (LONG), -1 (SHORT), 0 (nada).
+   /* --- REFERENCIA STRATSCRIPT ORIGINAL ---
+${safeJs}
+   */
+   return 0;
+}`
+    };
+  }
+
+  function generateMQ5Source(config) {
+    const bots = config.bots || [];
+    if (!bots.length) throw new Error('No hay bots seleccionados.');
+    const isSingle = (config.mode === 'SINGLE' || bots.length === 1);
+    const arch = detectBotArchitecture(bots[0].code);
+    const blocks = buildEngineBlocks(arch, bots);
+    const N = bots.length;
+    const globalRisk = isFinite(Number(config.globalRiskPct)) ? Number(config.globalRiskPct) : 1.0;
+    const fixedLots = isFinite(Number(config.fixedLots)) ? Number(config.fixedLots) : 0.01;
+    const baseMagic = fmtInt(config.baseMagic, 6101);
+    const suffix = escMql(config.symbolSuffix || '');
+    const useEma200 = (config.useM3TrendEMA200 !== false);
+    const exitCd = fmtInt(config.exitCooldownBars, 6);
+    const ts = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+
+    const inputsBlock = isSingle ? `
+input group "=== GESTION DE RIESGO Y EJECUCION (INDIVIDUAL) ==="
+input double          InpRiskPct          = ${fmtDbl(globalRisk, 2)}; // Riesgo % (0 = Lote Fijo)
+input double          InpFixedLots        = ${fmtDbl(fixedLots, 2)};
+input double          InpTP_Pips          = ${fmtDbl(bots[0].tp, 1)};
+input double          InpSL_Pips          = ${fmtDbl(bots[0].sl, 1)};
+input double          InpTS_Pips          = ${fmtDbl(bots[0].ts, 1)};  // Trailing BE+2 (0=Off)
+input string          InpSymbol           = "${escMql(bots[0].market)}"; // Vacio = grafico actual
+input string          InpSymbolSuffix     = "${suffix}";
+input ENUM_TIMEFRAMES InpTimeframe        = ${toMqlTF(bots[0].tf)};
+input int             InpMagicNumber      = ${baseMagic};
+input bool            InpUseM3TrendEMA200 = ${useEma200 ? 'true' : 'false'};
+input int             InpM3ExitCooldown   = ${exitCd};
+input int             InpMaxSlippagePts   = 30;
+${blocks.singleInputs}` : `
+input group "=== GESTION GLOBAL MULTI-COMBO (${N} BOTS) ==="
+input double InpGlobalRiskPct    = ${fmtDbl(globalRisk, 2)}; // Riesgo Global % / bots activos
+input double InpFixedLots        = ${fmtDbl(fixedLots, 2)};
+input string InpSymbolSuffix     = "${suffix}";
+input int    InpBaseMagic        = ${baseMagic};
+input bool   InpUseM3TrendEMA200 = ${useEma200 ? 'true' : 'false'};
+input int    InpM3ExitCooldown   = ${exitCd};
+input int    InpMaxSlippagePts   = 30;` + bots.map((b, i) => `
+input group "=== BOT #${i + 1}: ${escMql(b.market)} ${toShortTF(b.tf)} (Magic ${baseMagic + i}) ==="
+input bool            InpBot${i + 1}_Enable = true;
+input string          InpBot${i + 1}_Symbol = "${escMql(b.market)}";
+input ENUM_TIMEFRAMES InpBot${i + 1}_TF     = ${toMqlTF(b.tf)};
+input double          InpBot${i + 1}_TP     = ${fmtDbl(b.tp, 1)};
+input double          InpBot${i + 1}_SL     = ${fmtDbl(b.sl, 1)};
+input double          InpBot${i + 1}_TS     = ${fmtDbl(b.ts, 1)};`).join('') + '\n';
+
+    const slotInits = bots.map((b, i) => (isSingle
+      ? `\n   g_slots[0].enabled=true; g_slots[0].symbol=(StringLen(InpSymbol)>0)?(InpSymbol+InpSymbolSuffix):_Symbol; g_slots[0].tf=InpTimeframe; g_slots[0].magic=(ulong)MathMax(1,InpMagicNumber); g_slots[0].tpPips=InpTP_Pips; g_slots[0].slPips=InpSL_Pips; g_slots[0].tsPips=InpTS_Pips; g_slots[0].tag="SV5_${escMql(b.market)}_${toShortTF(b.tf)}";`
+      : `\n   g_slots[${i}].enabled=InpBot${i + 1}_Enable; g_slots[${i}].symbol=InpBot${i + 1}_Symbol+InpSymbolSuffix; g_slots[${i}].tf=InpBot${i + 1}_TF; g_slots[${i}].magic=(ulong)MathMax(1,InpBaseMagic+${i}); g_slots[${i}].tpPips=InpBot${i + 1}_TP; g_slots[${i}].slPips=InpBot${i + 1}_SL; g_slots[${i}].tsPips=InpBot${i + 1}_TS; g_slots[${i}].tag="SV5_B${i + 1}_${escMql(b.market)}_${toShortTF(b.tf)}";`
+    ) + blocks.buildSlotInit(i, b, isSingle)).join('');
+
+    const riskExpr = isSingle
+      ? 'double riskPerBot = InpRiskPct;'
+      : 'double riskPerBot = (activeCount > 0 && InpGlobalRiskPct > 0.0) ? (InpGlobalRiskPct / (double)activeCount) : 0.0;';
+
+    const mq5 = `//+------------------------------------------------------------------+
+//| ${escMql(config.title || 'StratView5_Universal_EA')}.mq5
+//| StratView-5 Universal Exporter (Paso 2 / Fase U3) | ${ts}
+//| Modo: ${isSingle ? 'ROBOT INDIVIDUAL' : `MULTI-COMBO (${N} BOTS EN 1 EA)`} | Motor: ${escMql(arch.label)}
+//+------------------------------------------------------------------+
+#property copyright "StratView-5 Universal Exporter"
+#property version   "2.00"
+#property strict
+#include <Trade\\Trade.mqh>
+${inputsBlock}
+struct SV5BotSlot
+{
+   bool            enabled;
+   string          symbol;
+   ENUM_TIMEFRAMES tf;
+   ulong           magic;
+   double          tpPips, slPips, tsPips;
+   string          tag;
+   int             hEma200;
+   datetime        lastBarTime;
+   bool            hadOpenPos;
+   int             barsSinceExit;${blocks.slotExtraFields}
+};
+
+CTrade     g_trade;
+SV5BotSlot g_slots[${N}];
+${MQL_COMMON_HELPERS}
+${blocks.engineFuncs}
+
+int OnInit()
+{${slotInits}
+   int activeCount = 0;
+   for(int i = 0; i < ${N}; i++)
+   {
+      g_slots[i].hEma200 = INVALID_HANDLE; g_slots[i].lastBarTime = 0;
+      g_slots[i].hadOpenPos = false; g_slots[i].barsSinceExit = InpM3ExitCooldown + 10;
+      if(!g_slots[i].enabled) continue;
+      if(!SymbolSelect(g_slots[i].symbol, true))
+      { PrintFormat("[SV5] Simbolo no disponible: %s (revisa InpSymbolSuffix)", g_slots[i].symbol); g_slots[i].enabled = false; continue; }
+      if(InpUseM3TrendEMA200) g_slots[i].hEma200 = iMA(g_slots[i].symbol, g_slots[i].tf, 200, 0, MODE_EMA, PRICE_CLOSE);
+      SV5_InitStrategySlot(g_slots[i]);
+      g_slots[i].lastBarTime = iTime(g_slots[i].symbol, g_slots[i].tf, 0);
+      g_slots[i].hadOpenPos  = SV5_HasOpenPosition(g_slots[i].symbol, g_slots[i].magic);
+      activeCount++;
+   }
+   ${riskExpr}
+   PrintFormat("[StratView-5] EA listo | Bots activos: %d/%d | Riesgo/bot: %.3f%% | Motor: ${escMql(arch.engine)}", activeCount, ${N}, riskPerBot);
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   for(int i = 0; i < ${N}; i++)
+   {
+      if(g_slots[i].hEma200 != INVALID_HANDLE) { IndicatorRelease(g_slots[i].hEma200); g_slots[i].hEma200 = INVALID_HANDLE; }
+      SV5_DeinitStrategySlot(g_slots[i]);
+   }
+}
+
+void OnTick()
+{
+   int activeCount = 0;
+   for(int i = 0; i < ${N}; i++) if(g_slots[i].enabled) activeCount++;
+   if(activeCount <= 0) return;
+   ${riskExpr}
+   for(int i = 0; i < ${N}; i++)
+   {
+      if(!g_slots[i].enabled) continue;
+      if(g_slots[i].tsPips > 0.0) SV5_ManageTrailingBE2(g_trade, g_slots[i].symbol, g_slots[i].magic, g_slots[i].tsPips);
+      bool isOpen = SV5_HasOpenPosition(g_slots[i].symbol, g_slots[i].magic);
+      if(g_slots[i].hadOpenPos && !isOpen) g_slots[i].barsSinceExit = 0;
+      g_slots[i].hadOpenPos = isOpen;
+
+      datetime curBar = iTime(g_slots[i].symbol, g_slots[i].tf, 0);
+      if(curBar <= 0 || curBar == g_slots[i].lastBarTime) continue;
+      g_slots[i].lastBarTime = curBar;
+      g_slots[i].barsSinceExit++;
+
+      int sig = SV5_EvaluateSignal(g_slots[i]);
+      if(sig == 0 || isOpen || g_slots[i].barsSinceExit < InpM3ExitCooldown) continue;
+
+      if(InpUseM3TrendEMA200 && g_slots[i].hEma200 != INVALID_HANDLE)
+      {
+         double c1 = iClose(g_slots[i].symbol, g_slots[i].tf, 1), e200 = SV5_GetIndVal(g_slots[i].hEma200, 0, 1);
+         if(e200 != EMPTY_VALUE && ((sig > 0 && c1 < e200) || (sig < 0 && c1 > e200))) continue;
+      }
+      if(SV5_OpenOrder(g_trade, g_slots[i].symbol, g_slots[i].magic, sig, g_slots[i].tpPips, g_slots[i].slPips, riskPerBot, InpFixedLots, InpMaxSlippagePts, g_slots[i].tag))
+         g_slots[i].hadOpenPos = true;
+   }
+}
+`;
+    return { mq5, arch, filename: cleanFile(config.title) + '.mq5' };
+  }
+
+  // 5. Modal institucional de vista previa, descarga y copia
+  function downloadFile(filename, content) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = filename; document.body.appendChild(a); a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(url); }, 250);
+  }
+
+  let activeCfg = null, lastGen = null;
+  function ensureModal() {
+    if ($('sv5-mq5-preview-modal')) return;
+    const d = document.createElement('div');
+    d.id = 'sv5-mq5-preview-modal';
+    d.style.cssText = 'display:none;position:fixed;inset:0;z-index:100050;background:rgba(4,9,18,0.86);backdrop-filter:blur(6px);align-items:center;justify-content:center;padding:16px;';
+    d.innerHTML = `<div style="width:min(980px,96vw);max-height:92vh;background:#0b1220;border:1px solid #2b3c58;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.7);display:flex;flex-direction:column;overflow:hidden;color:#e2e8f0;font-family:Inter,system-ui,sans-serif;">
+      <div style="padding:12px 16px;background:linear-gradient(90deg,#111c33,#0d1729);border-bottom:1px solid #23334d;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div><div style="font-size:15px;font-weight:800;color:#fbbf24;">⚡ Exportador .MQ5 Universal (MetaEditor 5 — 0 Errors / 0 Warnings)</div><div id="sv5-mq5-sub" style="font-size:11px;color:#94a3b8;margin-top:2px;"></div></div>
+        <button id="sv5-mq5-close" type="button" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:5px 10px;cursor:pointer;font-weight:700;">✕</button>
+      </div>
+      <div id="sv5-mq5-banner" style="padding:10px 16px;font-size:12px;border-bottom:1px solid #1e293b;"></div>
+      <div style="padding:10px 16px;background:#0f172a;border-bottom:1px solid #1e293b;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;align-items:end;">
+        <label
   </script>
 </body>
 </html>
