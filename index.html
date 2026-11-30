@@ -19205,6 +19205,8 @@ void OnTick()
   }
 
   let activeCfg = null, lastGen = null;
+const escHtml = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
   function ensureModal() {
     if ($('sv5-mq5-preview-modal')) return;
     const d = document.createElement('div');
@@ -19216,8 +19218,351 @@ void OnTick()
         <button id="sv5-mq5-close" type="button" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:5px 10px;cursor:pointer;font-weight:700;">✕</button>
       </div>
       <div id="sv5-mq5-banner" style="padding:10px 16px;font-size:12px;border-bottom:1px solid #1e293b;"></div>
-      <div style="padding:10px 16px;background:#0f172a;border-bottom:1px solid #1e293b;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;align-items:end;">
-        <label
+      <div style="padding:10px 16px;background:#0f172a;border-bottom:1px solid #1e293b;display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;align-items:end;">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8;">Nombre del EA
+          <input id="sv5-mq5-title" type="text" style="background:#020617;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:5px 8px;font-size:12px;">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8;"><span id="sv5-mq5-risk-lbl">Riesgo % (0=Lote Fijo)</span>
+          <input id="sv5-mq5-risk" type="number" step="0.05" min="0" max="20" style="background:#020617;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:5px 8px;font-size:12px;">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8;">Lote Fijo (Fallback)
+          <input id="sv5-mq5-lots" type="number" step="0.01" min="0.01" max="100" style="background:#020617;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:5px 8px;font-size:12px;">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8;">Magic Base
+          <input id="sv5-mq5-magic" type="number" step="1" min="1" style="background:#020617;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:5px 8px;font-size:12px;">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8;">Sufijo Broker (ej: .r)
+          <input id="sv5-mq5-suffix" type="text" placeholder="Vacío o .r / m" style="background:#020617;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:5px 8px;font-size:12px;">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:11px;color:#94a3b8;">Cooldown Salida (velas)
+          <input id="sv5-mq5-cooldown" type="number" step="1" min="0" max="200" style="background:#020617;border:1px solid #334155;color:#f8fafc;border-radius:6px;padding:5px 8px;font-size:12px;">
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#cbd5e1;padding:6px 4px;cursor:pointer;">
+          <input id="sv5-mq5-ema200" type="checkbox" checked> Filtro EMA200 M3
+        </label>
+      </div>
+      <div id="sv5-mq5-bots-bar" style="padding:8px 16px;background:#09101d;border-bottom:1px solid #1e293b;display:flex;flex-wrap:wrap;gap:6px;max-height:92px;overflow-y:auto;"></div>
+      <div style="flex:1;min-height:240px;display:flex;flex-direction:column;padding:10px 16px;background:#050b14;overflow:hidden;">
+        <textarea id="sv5-mq5-code" readonly spellcheck="false" style="flex:1;width:100%;min-height:260px;background:#020617;color:#a5f3fc;border:1px solid #1e293b;border-radius:8px;padding:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.45;resize:none;"></textarea>
+      </div>
+      <div style="padding:10px 16px;background:#0f172a;border-top:1px solid #23334d;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <div id="sv5-mq5-meta" style="font-size:11px;color:#94a3b8;"></div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button id="sv5-mq5-copy" type="button" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">📋 Copiar Código</button>
+          <button id="sv5-mq5-download" type="button" style="background:linear-gradient(90deg,#059669,#10b981);border:none;color:#022c22;border-radius:8px;padding:7px 16px;font-size:12px;font-weight:800;cursor:pointer;">⬇ Descargar .mq5</button>
+        </div>
+      </div>
+    </div>`;
+    document.body.appendChild(d);
+
+    const close = () => { d.style.display = 'none'; };
+    $('sv5-mq5-close').addEventListener('click', close);
+    d.addEventListener('click', (e) => { if (e.target === d) close(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && d.style.display !== 'none') close(); });
+
+    const regen = () => {
+      if (!activeCfg) return;
+      activeCfg.title = ($('sv5-mq5-title').value || '').trim() || activeCfg.title;
+      activeCfg.globalRiskPct = Math.max(0, parseFloat($('sv5-mq5-risk').value) || 0);
+      activeCfg.fixedLots = Math.max(0.01, parseFloat($('sv5-mq5-lots').value) || 0.01);
+      activeCfg.baseMagic = Math.max(1, parseInt($('sv5-mq5-magic').value, 10) || 6101);
+      activeCfg.symbolSuffix = $('sv5-mq5-suffix').value || '';
+      activeCfg.exitCooldownBars = Math.max(0, parseInt($('sv5-mq5-cooldown').value, 10) || 0);
+      activeCfg.useM3TrendEMA200 = !!$('sv5-mq5-ema200').checked;
+      renderModalPreview();
+    };
+    ['sv5-mq5-title', 'sv5-mq5-risk', 'sv5-mq5-lots', 'sv5-mq5-magic', 'sv5-mq5-suffix', 'sv5-mq5-cooldown', 'sv5-mq5-ema200']
+      .forEach((id) => $(id).addEventListener(id === 'sv5-mq5-ema200' ? 'change' : 'input', regen));
+
+    $('sv5-mq5-copy').addEventListener('click', async () => {
+      if (!lastGen) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(lastGen.mq5);
+        else { const ta = $('sv5-mq5-code'); ta.focus(); ta.select(); document.execCommand('copy'); }
+        const btn = $('sv5-mq5-copy'); btn.textContent = '✅ Copiado';
+        setTimeout(() => { btn.textContent = '📋 Copiar Código'; }, 1600);
+      } catch (_) {}
+    });
+    $('sv5-mq5-download').addEventListener('click', () => {
+      if (!lastGen) return;
+      downloadFile(lastGen.filename, lastGen.mq5);
+      const btn = $('sv5-mq5-download'); btn.textContent = '✅ Descargado';
+      setTimeout(() => { btn.textContent = '⬇ Descargar .mq5'; }, 1800);
+    });
+  }
+
+  function renderModalPreview() {
+    if (!activeCfg) return;
+    try { lastGen = generateMQ5Source(activeCfg); }
+    catch (err) { alert('Error generando .mq5: ' + (err?.message || err)); return; }
+
+    const bots = activeCfg.bots || [];
+    const isSingle = (activeCfg.mode === 'SINGLE' || bots.length === 1);
+    const riskPerBot = isSingle ? activeCfg.globalRiskPct : (bots.length ? activeCfg.globalRiskPct / bots.length : 0);
+
+    $('sv5-mq5-sub').textContent = isSingle
+      ? `Modo: Robot Individual (${bots[0].market} ${toShortTF(bots[0].tf)}) | Archivo: ${lastGen.filename}`
+      : `Modo: Multi-Combo (${bots.length} Bots en 1 solo EA) | Riesgo/Bot: ${riskPerBot.toFixed(3)}% | Archivo: ${lastGen.filename}`;
+    $('sv5-mq5-risk-lbl').textContent = isSingle ? 'Riesgo % (0=Lote Fijo)' : `Riesgo Global % (÷${bots.length})`;
+
+    const banner = $('sv5-mq5-banner');
+    if (lastGen.arch.native) {
+      banner.style.background = 'rgba(16,185,129,0.12)';
+      banner.style.color = '#6ee7b7';
+      banner.innerHTML = `<strong>✅ ${escHtml(lastGen.arch.label)}</strong> — ${escHtml(lastGen.arch.reason)}`;
+    } else {
+      banner.style.background = 'rgba(245,158,11,0.14)';
+      banner.style.color = '#fcd34d';
+      banner.innerHTML = `<strong>⚠️ ${escHtml(lastGen.arch.label)}</strong> — ${escHtml(lastGen.arch.reason)} Se entrega el EA institucional compilable completo (lotes %, TP/SL/TS BE+2, EMA200, Cooldown y Multi-Combo) con la referencia JS dentro de <code>SV5_EvaluateSignal()</code>.`;
+    }
+
+    $('sv5-mq5-bots-bar').innerHTML = bots.map((b, i) => {
+      const magic = (activeCfg.baseMagic || 6101) + i;
+      const ovKeys = b.overrides ? Object.keys(b.overrides) : [];
+      const ovTxt = ovKeys.length ? ` | Capa2: ${ovKeys.slice(0, 3).map(k => `${k}=${b.overrides[k]}`).join(', ')}${ovKeys.length > 3 ? '…' : ''}` : '';
+      return `<span style="background:#111c33;border:1px solid #263959;border-radius:6px;padding:3px 8px;font-size:11px;color:#cbd5e1;">
+        <b style="color:#38bdf8;">#${i + 1}</b> ${escHtml(b.market)} ${escHtml(toShortTF(b.tf))} · TP:${b.tp} SL:${b.sl} TS:${b.ts} · Magic:${magic}${escHtml(ovTxt)}
+      </span>`;
+    }).join('');
+
+    $('sv5-mq5-code').value = lastGen.mq5;
+    const lineCnt = lastGen.mq5.split('\n').length;
+    $('sv5-mq5-meta').textContent = `📄 ${lastGen.filename} · ${lineCnt} líneas MQL5 · Motor: ${lastGen.arch.engine} · ${bots.length} bot(s)`;
+  }
+
+  function openExportModal(cfg) {
+    ensureModal();
+    activeCfg = Object.assign({
+      mode: (cfg.bots && cfg.bots.length > 1) ? 'COMBO' : 'SINGLE',
+      title: 'StratView5_Universal_EA',
+      globalRiskPct: parseM3RiskPct(),
+      fixedLots: parseFloat($('inp-lots')?.value) || 0.01,
+      baseMagic: (cfg.bots && cfg.bots.length > 1) ? 6201 : 6101,
+      symbolSuffix: '',
+      useM3TrendEMA200: true,
+      exitCooldownBars: 6
+    }, cfg);
+
+    $('sv5-mq5-title').value = activeCfg.title;
+    $('sv5-mq5-risk').value = Number(activeCfg.globalRiskPct).toFixed(2);
+    $('sv5-mq5-lots').value = Number(activeCfg.fixedLots).toFixed(2);
+    $('sv5-mq5-magic').value = activeCfg.baseMagic;
+    $('sv5-mq5-suffix').value = activeCfg.symbolSuffix;
+    $('sv5-mq5-cooldown').value = activeCfg.exitCooldownBars;
+    $('sv5-mq5-ema200').checked = activeCfg.useM3TrendEMA200;
+
+    renderModalPreview();
+    $('sv5-mq5-preview-modal').style.display = 'flex';
+  }
+
+  // 6. Acciones de exportación (M3 Individual, Tab 1 Optimizador, Tab 2 Escáner & Multi-Combo)
+  function getUOptState() {
+    try { return window.SV5UniversalOpt?.getState?.() || {}; } catch (_) { return {}; }
+  }
+
+  function resolveCodeWithOverrides(baseCode, r) {
+    if (r?.code && String(r.code).trim()) return r.code;
+    if (r?.overrides && window.SV5UniversalOpt?.applyParamOverridesToCode) {
+      try { return window.SV5UniversalOpt.applyParamOverridesToCode(baseCode, r.overrides); } catch (_) {}
+    }
+    return baseCode;
+  }
+
+  function exportM3Active() {
+    const ctx = getActiveM3Context();
+    if (!ctx.code.trim()) { alert('El editor StratScript de M3 está vacío. Carga o pega una estrategia primero.'); return; }
+    openExportModal({
+      mode: 'SINGLE',
+      title: `SV5_${ctx.market}_${ctx.tf}_Individual`,
+      globalRiskPct: ctx.riskPct,
+      fixedLots: ctx.lots,
+      baseMagic: 6101,
+      bots: [{ market: ctx.market, tf: ctx.tf, tp: ctx.tp, sl: ctx.sl, ts: ctx.ts, code: ctx.code, overrides: {} }]
+    });
+  }
+
+  function exportOptRow(oidx) {
+    const st = getUOptState();
+    const list = st.optResults?.length ? st.optResults : (window.SV5UniversalOpt?.lastOptResults || []);
+    const r = list[oidx] || (oidx === 0 ? window.SV5UniversalOpt?.selectedWinner : null);
+    if (!r) { alert('No hay resultados optimizados en Tab 1 todavía. Ejecuta el Optimizador primero.'); return; }
+    const ctx = getActiveM3Context();
+    const market = cleanSym(st.activeMarket || ctx.market);
+    const tf = toShortTF(st.activeTF || ctx.tf);
+    openExportModal({
+      mode: 'SINGLE',
+      title: `SV5_${market}_${tf}_Opt${oidx + 1}`,
+      globalRiskPct: ctx.riskPct,
+      fixedLots: ctx.lots,
+      baseMagic: 6101 + oidx,
+      bots: [{ market, tf, tp: r.tp, sl: r.sl, ts: r.ts, overrides: r.overrides || {}, code: resolveCodeWithOverrides(ctx.code, r) }]
+    });
+  }
+
+  function exportScanRow(sidx) {
+    const st = getUOptState();
+    const list = st.scanResults?.length ? st.scanResults : (window.SV5UniversalOpt?.lastScanResults || []);
+    const row = list[sidx];
+    if (!row || !row.best) { alert('No se encontró la configuración optimizada de esa fila en el Escáner.'); return; }
+    const ctx = getActiveM3Context();
+    const market = cleanSym(row.market || ctx.market);
+    const tf = toShortTF(row.tf || ctx.tf);
+    const b = row.best;
+    openExportModal({
+      mode: 'SINGLE',
+      title: `SV5_${market}_${tf}_Scan`,
+      globalRiskPct: ctx.riskPct,
+      fixedLots: ctx.lots,
+      baseMagic: 6151 + sidx,
+      bots: [{ market, tf, tp: b.tp, sl: b.sl, ts: b.ts, overrides: b.overrides || {}, code: resolveCodeWithOverrides(ctx.code, b) }]
+    });
+  }
+
+  function exportMultiCombo() {
+    const st = getUOptState();
+    const list = st.scanResults?.length ? st.scanResults : (window.SV5UniversalOpt?.lastScanResults || []);
+    const checked = Array.from(document.querySelectorAll('#sv5-uopt-scan-tbody .sv5-uopt-combo-chk:checked'));
+    if (!checked.length) {
+      alert('Marca al menos 1 bot en la tabla del Escáner (o pulsa "APTOS") antes de exportar el Multi-Combo .mq5.');
+      return;
+    }
+    const ctx = getActiveM3Context();
+    const byKey = new Map(list.map((row) => [String(row.key), row]));
+    const bots = [];
+    checked.forEach((chk) => {
+      let row = byKey.get(String(chk.dataset.rkey || ''));
+      if (!row) {
+        const sidx = parseInt(chk.closest('tr')?.querySelector('.sv5-uopt-load-m3')?.dataset?.sidx, 10);
+        if (isFinite(sidx)) row = list[sidx];
+      }
+      if (!row || !row.best) return;
+      const b = row.best;
+      bots.push({
+        market: cleanSym(row.market || ctx.market),
+        tf: toShortTF(row.tf || ctx.tf),
+        tp: b.tp, sl: b.sl, ts: b.ts,
+        overrides: b.overrides || {},
+        code: resolveCodeWithOverrides(ctx.code, b)
+      });
+    });
+    if (!bots.length) { alert('No se pudieron recuperar los datos de los bots marcados.'); return; }
+    const comboRisk = parseFloat($('sv5-uopt-combo-risk')?.value);
+    const uniqMkts = Array.from(new Set(bots.map(b => b.market)));
+    const tagMkt = uniqMkts.length === 1 ? `${uniqMkts[0]}_MultiTF` : `MultiActivo_${uniqMkts.length}Mkts`;
+    openExportModal({
+      mode: bots.length > 1 ? 'COMBO' : 'SINGLE',
+      title: `SV5_${tagMkt}_${bots.length}Bots_EA`,
+      globalRiskPct: (isFinite(comboRisk) && comboRisk > 0) ? comboRisk : 2.0,
+      fixedLots: ctx.lots,
+      baseMagic: 6201,
+      bots
+    });
+  }
+
+  // 7. Inyección no destructiva de botones en M3, Tab 1 y Tab 2
+  let _injecting = false, _injectTimer = null;
+  function injectButtons() {
+    if (_injecting) return;
+    _injecting = true;
+    try {
+      const launchBar = $('sv5-uopt-launch-bar');
+      if (launchBar && !$('sv5-mq5-btn-m3')) {
+        const b = document.createElement('button');
+        b.id = 'sv5-mq5-btn-m3'; b.type = 'button';
+        b.textContent = '⚡ Exportar .mq5 (M3)';
+        b.title = 'Exportar el bot actualmente cargado en M3 a MetaTrader 5 (.mq5)';
+        b.style.cssText = 'background:linear-gradient(90deg,#b45309,#f59e0b);color:#090d16;border:none;border-radius:7px;padding:6px 11px;font-size:11.5px;font-weight:800;cursor:pointer;white-space:nowrap;';
+        b.addEventListener('click', exportM3Active);
+        launchBar.appendChild(b);
+      }
+
+      const runOptBtn = $('sv5-uopt-btn-run-opt');
+      if (runOptBtn?.parentElement && !$('sv5-mq5-btn-opt-winner')) {
+        const b = document.createElement('button');
+        b.id = 'sv5-mq5-btn-opt-winner'; b.type = 'button';
+        b.textContent = '⚡ Exportar #1 Ganador (.mq5)';
+        b.style.cssText = 'background:linear-gradient(90deg,#059669,#10b981);color:#022c22;border:none;border-radius:7px;padding:6px 11px;font-size:11.5px;font-weight:800;cursor:pointer;white-space:nowrap;';
+        b.addEventListener('click', () => exportOptRow(0));
+        runOptBtn.parentElement.appendChild(b);
+      }
+
+      const simComboBtn = $('sv5-uopt-btn-sim-combo');
+      if (simComboBtn?.parentElement && !$('sv5-mq5-btn-export-combo')) {
+        const b = document.createElement('button');
+        b.id = 'sv5-mq5-btn-export-combo'; b.type = 'button';
+        b.textContent = '⚡ Exportar Multi-Combo (.mq5)';
+        b.title = 'Descargar 1 solo EA .mq5 con todos los bots marcados en el Escáner';
+        b.style.cssText = 'background:linear-gradient(90deg,#d97706,#fbbf24);color:#090d16;border:none;border-radius:7px;padding:6px 12px;font-size:11.5px;font-weight:800;cursor:pointer;white-space:nowrap;';
+        b.addEventListener('click', exportMultiCombo);
+        simComboBtn.parentElement.appendChild(b);
+      }
+
+      const optBody = $('sv5-uopt-opt-tbody');
+      if (optBody) {
+        optBody.querySelectorAll('.sv5-uopt-apply-opt[data-oidx]').forEach((applyBtn) => {
+          const cell = applyBtn.parentElement;
+          if (!cell || cell.querySelector('.sv5-mq5-exp-opt')) return;
+          const idx = parseInt(applyBtn.dataset.oidx, 10);
+          const eb = document.createElement('button');
+          eb.type = 'button'; eb.className = 'sv5-mq5-exp-opt'; eb.dataset.oidx = String(idx);
+          eb.textContent = '⬇ .mq5';
+          eb.title = 'Exportar esta opción individual a .mq5';
+          eb.style.cssText = 'margin-left:4px;background:#0f766e;color:#ecfeff;border:1px solid #14b8a6;border-radius:5px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;';
+          eb.addEventListener('click', (ev) => { ev.stopPropagation(); exportOptRow(idx); });
+          cell.appendChild(eb);
+        });
+      }
+
+      const scanBody = $('sv5-uopt-scan-tbody');
+      if (scanBody) {
+        scanBody.querySelectorAll('.sv5-uopt-load-m3[data-sidx]').forEach((loadBtn) => {
+          const cell = loadBtn.parentElement;
+          if (!cell || cell.querySelector('.sv5-mq5-exp-scan')) return;
+          const idx = parseInt(loadBtn.dataset.sidx, 10);
+          const eb = document.createElement('button');
+          eb.type = 'button'; eb.className = 'sv5-mq5-exp-scan'; eb.dataset.sidx = String(idx);
+          eb.textContent = '⬇ .mq5';
+          eb.title = 'Exportar este bot individual del Escáner a .mq5';
+          eb.style.cssText = 'margin-left:4px;background:#0f766e;color:#ecfeff;border:1px solid #14b8a6;border-radius:5px;padding:3px 7px;font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;';
+          eb.addEventListener('click', (ev) => { ev.stopPropagation(); exportScanRow(idx); });
+          cell.appendChild(eb);
+        });
+      }
+    } finally {
+      _injecting = false;
+    }
+  }
+
+  function scheduleInject() {
+    if (_injectTimer) return;
+    _injectTimer = setTimeout(() => { _injectTimer = null; injectButtons(); }, 90);
+  }
+
+  function mountExporter() {
+    injectButtons();
+    const obs = new MutationObserver((muts) => {
+      if (_injecting) return;
+      for (const m of muts) { if (m.addedNodes && m.addedNodes.length) { scheduleInject(); break; } }
+    });
+    if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+    setTimeout(injectButtons, 600);
+    setTimeout(injectButtons, 1800);
+  }
+
+  window.SV5MQ5Exporter = {
+    openModal: openExportModal,
+    exportM3Active,
+    exportOptRow,
+    exportScanRow,
+    exportMultiCombo,
+    generateMQ5Source,
+    detectBotArchitecture,
+    refreshButtons: injectButtons
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountExporter);
+  else mountExporter();
+})();
   </script>
 </body>
 </html>
