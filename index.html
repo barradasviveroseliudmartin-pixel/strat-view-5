@@ -18395,7 +18395,7 @@ $('sv5-uopt-sel-robust')?.addEventListener('click', () => {
   const toShortTF = (raw) => toMqlTF(raw).replace('PERIOD_', '');
   const cleanSym = (raw) => {
     const m = String(raw || 'EURUSD').trim().match(/([A-Za-z0-9._#+-]{3,20})/);
-    return (m ? m[1] : 'EURUSD').replace(/[^A-Za-z0-9._#+-]/g, '') || 'EURUSD';
+return (m ? m[1] : 'EURUSD').replace(/[^A-Za-z0-9._#+-]/g, '').replace(/[_-]?(?:MN1|M30|M15|M5|M1|H4|H1|D1|W1)(?:[_-]\d{6,})?$/i, '') || 'EURUSD';
   };
   const cleanFile = (s) => String(s || 'StratView5_EA').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 72) || 'StratView5_EA';
   const escMql = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
