@@ -12785,64 +12785,35 @@ const indCache = {};
                 logToIdeConsole(`❌ Error en ejecución: ${err.message}`, "error"); return;
             }
 
-            const markers = [], closedTrades = [], equityBicolorData = [], equityAreaData = [];
+const markers = [], closedTrades = [], equityBicolorData = [], equityAreaData = [];
             let balance = initialCapital, peakEquity = initialCapital, maxDrawdownUSD = 0, pos = null;
             let countLongs = 0, countShorts = 0, countExits = 0, lastExitBar = -999;
             const hasExplicitSLTP = StopLoss > 0 || TakeProfit > 0 || TrailingStop > 0;
             const visibleMinTime = allCandles.length > 0 ? allCandles[0].time : 0;
+            const defaultSpreadPips = refPrice >= 500 ? 0.35 : 1.2;
+            const simSpread = ((typeof window.SV5_SIM_SPREAD_PIPS === 'number' && window.SV5_SIM_SPREAD_PIPS >= 0) ? window.SV5_SIM_SPREAD_PIPS : defaultSpreadPips) * pipUnit;
 
             for (let i = 0; i < len; i++) {
-                if (pos) {
-                    let exitPrice = null, exitReason = "";
-if (pos.dir === 'LONG') {
-                if (pos.slPrice > 0 && low[i] <= pos.slPrice) { exitPrice = pos.slPrice; exitReason = pos.isTrailingActive ? "🛡️ TS" : "❌ SL"; }
-                else if (pos.tpPrice > 0 && high[i] >= pos.tpPrice) { exitPrice = pos.tpPrice; exitReason = "★ TP"; }
-                else if (pos.trailDist > 0 && (high[i] - pos.entryPrice) >= pos.trailDist) {
-                    const candidateSL = pos.entryPrice + (2 * pipUnit);
-                    const trailSL = Math.max(candidateSL, high[i] - pos.trailDist);
-                    if (trailSL > pos.slPrice) { pos.slPrice = trailSL; pos.isTrailingActive = true; }
-                }
-            } else {
-                if (pos.slPrice > 0 && high[i] >= pos.slPrice) { exitPrice = pos.slPrice; exitReason = pos.isTrailingActive ? "🛡️ TS" : "❌ SL"; }
-                else if (pos.tpPrice > 0 && low[i] <= pos.tpPrice) { exitPrice = pos.tpPrice; exitReason = "★ TP"; }
-                else if (pos.trailDist > 0 && (pos.entryPrice - low[i]) >= pos.trailDist) {
-                    const candidateSL = pos.entryPrice - (2 * pipUnit);
-                    const trailSL = Math.min(candidateSL, low[i] + pos.trailDist);
-                    if (pos.slPrice === 0 || trailSL < pos.slPrice) { pos.slPrice = trailSL; pos.isTrailingActive = true; }
-                }
-            }
-                    if (exitPrice !== null) {
-                        const pnl = pos.dir === 'LONG' ? (exitPrice - pos.entryPrice) * pos.size : (pos.entryPrice - exitPrice) * pos.size;
-                        balance += pnl;
-                        countExits++;
-                        lastExitBar = i;
-                        closedTrades.push({ dir: pos.dir, entryTime: pos.entryTime, exitTime: time[i], pnl, reason: exitReason });
-                        if (time[i] >= visibleMinTime) {
-                            markers.push({ time: time[i], position: pos.dir === 'LONG' ? 'aboveBar' : 'belowBar', color: pnl >= 0 ? '#38bdf8' : '#f59e0b', shape: 'circle', text: exitReason });
-                        }
-                        pos = null;
-                    }
-                }
-
-                if (rawOrders.has(i)) {
-                    const sig = rawOrders.get(i);
+                if (i > 0 && rawOrders.has(i - 1)) {
+                    const sigIdx = i - 1;
+                    const sig = rawOrders.get(sigIdx);
                     if (pos && pos.dir !== sig.dir && !hasExplicitSLTP) {
-                        const exitPrice = close[i];
+                        const exitPrice = pos.dir === 'LONG' ? open[i] : (open[i] + simSpread);
                         const pnl = pos.dir === 'LONG' ? (exitPrice - pos.entryPrice) * pos.size : (pos.entryPrice - exitPrice) * pos.size;
                         balance += pnl;
                         closedTrades.push({ dir: pos.dir, entryTime: pos.entryTime, exitTime: time[i], pnl, reason: "🔄 REV" });
                         pos = null;
                         lastExitBar = i;
                     }
-                    const trendAligned = isNaN(trendEMA200[i]) || (sig.dir === 'LONG' ? close[i] >= trendEMA200[i] : close[i] <= trendEMA200[i]);
-                    if (!pos && (i - lastExitBar) >= 6 && trendAligned && (sig.dir === 'LONG' || sig.dir === 'SHORT')) {
-                        const entryPrice = close[i];
+                    const trendAligned = isNaN(trendEMA200[sigIdx]) || (sig.dir === 'LONG' ? close[sigIdx] >= trendEMA200[sigIdx] : close[sigIdx] <= trendEMA200[sigIdx]);
+                    if (!pos && (sigIdx - lastExitBar) >= 6 && trendAligned && (sig.dir === 'LONG' || sig.dir === 'SHORT')) {
+                        const entryPrice = sig.dir === 'LONG' ? (open[i] + simSpread) : open[i];
                         const slDist = StopLoss > 0 ? StopLoss * pipUnit : 60 * pipUnit;
                         const tpDist = TakeProfit > 0 ? TakeProfit * pipUnit : 0;
                         const trailDist = TrailingStop > 0 ? TrailingStop * pipUnit : 0;
                         let unitSize = (Lots * (initialCapital / 100)) / (refPrice || 1);
-const riskPct = riskMode === 'pct' ? 0.015 : (riskMode && riskMode.startsWith('pct_') ? (parseFloat(riskMode.slice(4)) / 100 || 0.01) : 0);
-            if (riskPct > 0 && slDist > 0) unitSize = (balance * riskPct) / slDist;
+                        const riskPct = riskMode === 'pct' ? 0.015 : (riskMode && riskMode.startsWith('pct_') ? (parseFloat(riskMode.slice(4)) / 100 || 0.01) : 0);
+                        if (riskPct > 0 && slDist > 0) unitSize = (balance * riskPct) / slDist;
 
                         if (sig.dir === 'LONG') {
                             countLongs++;
@@ -12856,9 +12827,43 @@ const riskPct = riskMode === 'pct' ? 0.015 : (riskMode && riskMode.startsWith('p
                     }
                 }
 
+                if (pos) {
+                    let exitPrice = null, exitReason = "";
+                    if (pos.dir === 'LONG') {
+                        if (pos.slPrice > 0 && low[i] <= pos.slPrice) { exitPrice = pos.slPrice; exitReason = pos.isTrailingActive ? "🛡️ TS" : "❌ SL"; }
+                        else if (pos.tpPrice > 0 && high[i] >= pos.tpPrice) { exitPrice = pos.tpPrice; exitReason = "★ TP"; }
+                        else if (pos.trailDist > 0 && (high[i] - pos.entryPrice) >= pos.trailDist) {
+                            const candidateSL = pos.entryPrice + (2 * pipUnit);
+                            const trailSL = Math.max(candidateSL, high[i] - pos.trailDist);
+                            if (trailSL > pos.slPrice) { pos.slPrice = trailSL; pos.isTrailingActive = true; }
+                        }
+                    } else {
+                        const askHigh = high[i] + simSpread;
+                        const askLow  = low[i] + simSpread;
+                        if (pos.slPrice > 0 && askHigh >= pos.slPrice) { exitPrice = pos.slPrice; exitReason = pos.isTrailingActive ? "🛡️ TS" : "❌ SL"; }
+                        else if (pos.tpPrice > 0 && askLow <= pos.tpPrice) { exitPrice = pos.tpPrice; exitReason = "★ TP"; }
+                        else if (pos.trailDist > 0 && (pos.entryPrice - askLow) >= pos.trailDist) {
+                            const candidateSL = pos.entryPrice - (2 * pipUnit);
+                            const trailSL = Math.min(candidateSL, askLow + pos.trailDist);
+                            if (pos.slPrice === 0 || trailSL < pos.slPrice) { pos.slPrice = trailSL; pos.isTrailingActive = true; }
+                        }
+                    }
+                    if (exitPrice !== null) {
+                        const pnl = pos.dir === 'LONG' ? (exitPrice - pos.entryPrice) * pos.size : (pos.entryPrice - exitPrice) * pos.size;
+                        balance += pnl;
+                        countExits++;
+                        lastExitBar = i;
+                        closedTrades.push({ dir: pos.dir, entryTime: pos.entryTime, exitTime: time[i], pnl, reason: exitReason });
+                        if (time[i] >= visibleMinTime) {
+                            markers.push({ time: time[i], position: pos.dir === 'LONG' ? 'aboveBar' : 'belowBar', color: pnl >= 0 ? '#38bdf8' : '#f59e0b', shape: 'circle', text: exitReason });
+                        }
+                        pos = null;
+                    }
+                }
+
                 let floatingPnl = 0;
                 if (pos) {
-                    floatingPnl = pos.dir === 'LONG' ? (close[i] - pos.entryPrice) * pos.size : (pos.entryPrice - close[i]) * pos.size;
+                    floatingPnl = pos.dir === 'LONG' ? (close[i] - pos.entryPrice) * pos.size : (pos.entryPrice - (close[i] + simSpread)) * pos.size;
                 }
 const liveEquity = balance + floatingPnl;
             if (liveEquity > peakEquity) peakEquity = liveEquity;
@@ -19171,17 +19176,18 @@ void OnTick()
    {
       if(!g_slots[i].enabled) continue;
       if(g_slots[i].tsPips > 0.0) SV5_ManageTrailingBE2(g_trade, g_slots[i].symbol, g_slots[i].magic, g_slots[i].tsPips);
-      bool isOpen = SV5_HasOpenPosition(g_slots[i].symbol, g_slots[i].magic);
-      if(g_slots[i].hadOpenPos && !isOpen) g_slots[i].barsSinceExit = 0;
+bool isOpen = SV5_HasOpenPosition(g_slots[i].symbol, g_slots[i].magic);
+      bool closedNow = (g_slots[i].hadOpenPos && !isOpen);
+      if(closedNow) g_slots[i].barsSinceExit = 0;
       g_slots[i].hadOpenPos = isOpen;
 
       datetime curBar = iTime(g_slots[i].symbol, g_slots[i].tf, 0);
       if(curBar <= 0 || curBar == g_slots[i].lastBarTime) continue;
       g_slots[i].lastBarTime = curBar;
-      g_slots[i].barsSinceExit++;
+      if(!closedNow) g_slots[i].barsSinceExit++;
 
       int sig = SV5_EvaluateSignal(g_slots[i]);
-      if(sig == 0 || isOpen || g_slots[i].barsSinceExit < InpM3ExitCooldown) continue;
+      if(sig == 0 || isOpen || (InpM3ExitCooldown > 0 && g_slots[i].barsSinceExit <= InpM3ExitCooldown)) continue;
 
       if(InpUseM3TrendEMA200 && g_slots[i].hEma200 != INVALID_HANDLE)
       {
