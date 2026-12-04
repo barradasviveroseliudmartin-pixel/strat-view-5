@@ -4558,15 +4558,18 @@ function isActiveMarketClosedNow() {
 }
 
 function updateAllCandleCountdowns() {
-    const now = Math.floor(Date.now() / 1000);
-    const closedNow = isActiveMarketClosedNow();
+const now = Math.floor(Date.now() / 1000);
+    const selEl = document.getElementById('symbolSelect');
+    const isStaticMT5 = !!(selEl && selEl.value && selEl.value.startsWith('mt5_id_'));
+    const closedNow = isStaticMT5 || isActiveMarketClosedNow();
+    const statusLabel = isStaticMT5 ? 'ESTÁTICO' : 'CERRADO';
     [1, 2, 3, 4].forEach(w => {
         const badge = document.getElementById(`tv-countdown-p${w}`);
         if (closedNow) {
-            if (badge) badge.innerText = 'CERRADO';
+            if (badge) badge.innerText = statusLabel;
             if (w === 1) {
                 const cdEl = document.getElementById('countdown-timer');
-                if (cdEl) cdEl.innerText = 'CERRADO';
+                if (cdEl) cdEl.innerText = statusLabel;
             }
             lastBucketByWindow[w] = 0;
             return;
@@ -4605,7 +4608,9 @@ setInterval(updateAllCandleCountdowns, 250);
 // Movimiento de la vela en vivo desde su apertura hasta su cierre en las 4 ventanas sincronizadas
 setInterval(() => {
     if (isReplayActive || isCutModeActive || allCandles.length === 0) return;
-    if (isActiveMarketClosedNow()) {
+const selEl = document.getElementById('symbolSelect');
+    const isStaticMT5 = !!(selEl && selEl.value && selEl.value.startsWith('mt5_id_'));
+    if (isStaticMT5 || isActiveMarketClosedNow()) {
         const lastClosed = allCandles[allCandles.length - 1];
         const priceEl = document.getElementById('price-display');
         if (priceEl && lastClosed) {
@@ -12034,7 +12039,7 @@ const labelEl = document.getElementById('active-sym-label');
                     document.getElementById('timeframeSelect').value = tf;
 
                     const labelEl = document.getElementById('active-sym-label');
-                    if (labelEl) labelEl.innerText = `${detected.asset} • LIVE`;
+ if (labelEl) labelEl.innerText = `${detected.asset} • MT5 ESTÁTICO`;
 
                     // 1. Pintar de inmediato y luego sincronizar en vivo con la nube
                     rawMT5Candles = rawDataset.candles;
