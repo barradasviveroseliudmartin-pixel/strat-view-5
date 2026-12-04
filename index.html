@@ -11939,9 +11939,9 @@ if (!isSaneCandle(dc) || (dc.time > nov6Cutoff && isForexMarketClosed(dc.time, i
           return { dataset, info, livePrice: finalPrice };
         }
 
-        function startLivePersistentEngine(dataset, info) {
-          if (liveMT5SyncTimer) clearInterval(liveMT5SyncTimer);
-          activePersistentDatasetId = dataset.id;
+function startLivePersistentEngine(dataset, info) {
+        if (liveMT5SyncTimer) { clearInterval(liveMT5SyncTimer); liveMT5SyncTimer = null; }
+        return; // Blindaje SV5: datasets MT5 100% estáticos (desactivada sobrescritura en vivo 24/7)
 
 const labelEl = document.getElementById('active-sym-label');
     const syncMarketStatusBadge = () => {
@@ -12044,25 +12044,16 @@ const labelEl = document.getElementById('active-sym-label');
                     displayCandlesOnChart(allCandles);
                     refreshSecondaryWindows();
 
-                    const verdictEl = document.getElementById('agent-verdict');
-                    if (verdictEl) verdictEl.innerText = `🔄 Sincronizando "${rawDataset.name}" con el mercado real en vivo...`;
-
-                    const synced = await catchUpAndPersistDataset(rawDataset, tf);
-                    if (synced && synced.dataset) {
-                        rawMT5Candles = synced.dataset.candles;
-                        originalFullCandles = aggregateCandlesToTimeframe(rawMT5Candles, tf, Infinity);
-                        allCandles = originalFullCandles.slice(Math.max(0, originalFullCandles.length - MAX_CHART_BUFFER));
-                        winCandles[1] = allCandles;
-                        displayCandlesOnChart(allCandles);
-                        refreshSecondaryWindows();
-
-                        const lastClose = allCandles[allCandles.length - 1].close;
-                        if (verdictEl) {
-                            verdictEl.innerText = `🟢 CONECTADO EN VIVO 24/7: "${rawDataset.name}" (${tf}) — ${rawMT5Candles.length.toLocaleString()} velas sincronizadas al presente (${formatPrice(lastClose)}) y guardando automáticamente.`;
-                        }
-                        startLivePersistentEngine(synced.dataset, synced.info);
-                    }
-                    return;
+if (typeof liveMT5SyncTimer !== 'undefined' && liveMT5SyncTimer) {
+            clearInterval(liveMT5SyncTimer);
+            liveMT5SyncTimer = null;
+        }
+        const lastClose = allCandles.length > 0 ? allCandles[allCandles.length - 1].close : 0;
+        const verdictEl = document.getElementById('agent-verdict');
+        if (verdictEl) {
+            verdictEl.innerText = `📦 HISTÓRICO MT5 ESTÁTICO: "${rawDataset.name}" (${tf}) — ${rawMT5Candles.length.toLocaleString()} velas puras (último cierre: ${formatPrice(lastClose)}) · Modo Backtesting Protegido.`;
+        }
+        return;
                 }
             }
 
