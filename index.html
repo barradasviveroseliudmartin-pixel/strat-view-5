@@ -18719,7 +18719,7 @@ bool SV5_InSession(const string sym, ENUM_TIMEFRAMES tf, int shift, int startH, 
    datetime barT = iTime(sym, tf, shift);
    if(barT <= 0) return true;
    MqlDateTime dt; TimeToStruct(barT, dt);
-   return (startH <= endH) ? (dt.hour >= startH && dt.hour <= endH) : (dt.hour >= startH || dt.hour <= endH);
+return (startH <= endH) ? (dt.hour >= startH && dt.hour < endH) : (dt.hour >= startH || dt.hour < endH);
 }
 
 bool SV5_HasOpenPosition(const string sym, ulong magic)
@@ -19338,7 +19338,7 @@ const escHtml = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt
       mode: (cfg.bots && cfg.bots.length > 1) ? 'COMBO' : 'SINGLE',
       title: 'StratView5_Universal_EA',
       globalRiskPct: parseM3RiskPct(),
-      fixedLots: parseFloat($('inp-lots')?.value) || 0.01,
+fixedLots: 0.01,
       baseMagic: (cfg.bots && cfg.bots.length > 1) ? 6201 : 6101,
       symbolSuffix: '',
       useM3TrendEMA200: true,
