@@ -12595,26 +12595,104 @@ for (let i = 205; i < bars.length; i++) {
       }
     }
 
+let _ideLastLineCount = 0;
+    let _ideLastValLen = -1;
+
     function handleEditorInput() {
       updateIdeLineNumbers();
+      syncEditorScroll();
       clearTimeout(syntaxTimeout);
       syntaxTimeout = setTimeout(validateSyntaxRealtime, 180);
     }
 
+    function updateIdeCursorPos() {
+      const editor = document.getElementById('stratscript-editor');
+      const posEl = document.getElementById('ide-cursor-pos');
+      if (!editor || !posEl) return;
+      const val = editor.value || '';
+      const pos = Math.min(editor.selectionStart || 0, val.length);
+      let curr = 1, lastNl = -1;
+      for (let i = 0; i < pos; i++) {
+        if (val.charCodeAt(i) === 10) { curr++; lastNl = i; }
+      }
+      let total = curr;
+      for (let i = pos; i < val.length; i++) {
+        if (val.charCodeAt(i) === 10) total++;
+      }
+      const col = pos - lastNl;
+      posEl.textContent = `Línea ${curr} de ${total} · Col ${col}`;
+    }
+
     function updateIdeLineNumbers() {
       const editor = document.getElementById('stratscript-editor');
-      if (!editor) return;
-      const lines = editor.value.split('\n').length;
-      let html = '';
-      for (let i = 1; i <= lines; i++) html += i + '<br>';
-      document.getElementById('ide-line-numbers').innerHTML = html;
-      const curr = editor.value.substring(0, editor.selectionStart).split('\n').length;
-      document.getElementById('ide-cursor-pos').innerText = `Línea ${curr} de ${lines}`;
+      const gutter = document.getElementById('ide-line-numbers');
+      if (!editor || !gutter) return;
+      const val = editor.value || '';
+      _ideLastValLen = val.length;
+      let lines = 1;
+      for (let i = 0; i < val.length; i++) {
+        if (val.charCodeAt(i) === 10) lines++;
+      }
+      if (lines !== _ideLastLineCount || gutter.childElementCount > 0) {
+        _ideLastLineCount = lines;
+        const nums = new Array(lines);
+        for (let i = 0; i < lines; i++) nums[i] = i + 1;
+        gutter.style.whiteSpace = 'pre';
+        gutter.style.flexShrink = '0';
+        gutter.style.height = '100%';
+        gutter.style.paddingBottom = '28px';
+        const digits = String(lines).length;
+        gutter.style.width = Math.max(40, digits * 9 + 18) + 'px';
+        gutter.textContent = nums.join('\n') + '\n';
+      }
+      updateIdeCursorPos();
     }
 
     function syncEditorScroll() {
-      document.getElementById('ide-line-numbers').scrollTop = document.getElementById('stratscript-editor').scrollTop;
+      const editor = document.getElementById('stratscript-editor');
+      const gutter = document.getElementById('ide-line-numbers');
+      if (!editor || !gutter) return;
+      if ((editor.value || '').length !== _ideLastValLen) updateIdeLineNumbers();
+      gutter.scrollTop = editor.scrollTop;
     }
+
+    function bindIdeEditorEnhancements() {
+      const editor = document.getElementById('stratscript-editor');
+      const gutter = document.getElementById('ide-line-numbers');
+      if (!editor || editor.dataset.sv5IdeBound === '1') return;
+      editor.dataset.sv5IdeBound = '1';
+      try {
+        const protoDesc = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+        if (protoDesc && protoDesc.get && protoDesc.set) {
+          Object.defineProperty(editor, 'value', {
+            configurable: true,
+            get() { return protoDesc.get.call(this); },
+            set(v) {
+              protoDesc.set.call(this, v);
+              if (document.activeElement !== this) {
+                try { this.selectionStart = 0; this.selectionEnd = 0; this.scrollTop = 0; } catch (_) {}
+              }
+              updateIdeLineNumbers();
+              syncEditorScroll();
+            }
+          });
+        }
+      } catch (_) {}
+      ['keyup', 'click', 'mouseup', 'select'].forEach((ev) => editor.addEventListener(ev, updateIdeCursorPos));
+      editor.addEventListener('keydown', () => requestAnimationFrame(updateIdeCursorPos));
+      editor.addEventListener('focus', () => { updateIdeLineNumbers(); syncEditorScroll(); });
+      if (gutter) {
+        gutter.addEventListener('wheel', (e) => {
+          editor.scrollTop += e.deltaY;
+          syncEditorScroll();
+          e.preventDefault();
+        }, { passive: false });
+      }
+      updateIdeLineNumbers();
+      syncEditorScroll();
+    }
+    bindIdeEditorEnhancements();
+    window.addEventListener('load', () => { bindIdeEditorEnhancements(); updateIdeLineNumbers(); syncEditorScroll(); });
 
     function loadStrategyPreset(presetKey) {
       if (STRATEGY_PRESETS[presetKey]) {
