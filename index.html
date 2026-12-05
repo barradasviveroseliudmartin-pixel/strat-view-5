@@ -19377,7 +19377,7 @@ fixedLots: 0.01,
       mode: 'SINGLE',
       title: `SV5_${ctx.market}_${ctx.tf}_Individual`,
       globalRiskPct: ctx.riskPct,
-      fixedLots: ctx.lots,
+fixedLots: 0.01,
       baseMagic: 6101,
       bots: [{ market: ctx.market, tf: ctx.tf, tp: ctx.tp, sl: ctx.sl, ts: ctx.ts, code: ctx.code, overrides: {} }]
     });
@@ -19395,7 +19395,7 @@ fixedLots: 0.01,
       mode: 'SINGLE',
       title: `SV5_${market}_${tf}_Opt${oidx + 1}`,
       globalRiskPct: ctx.riskPct,
-      fixedLots: ctx.lots,
+fixedLots: 0.01,
       baseMagic: 6101 + oidx,
       bots: [{ market, tf, tp: r.tp, sl: r.sl, ts: r.ts, overrides: r.overrides || {}, code: resolveCodeWithOverrides(ctx.code, r) }]
     });
@@ -19414,7 +19414,7 @@ fixedLots: 0.01,
       mode: 'SINGLE',
       title: `SV5_${market}_${tf}_Scan`,
       globalRiskPct: ctx.riskPct,
-      fixedLots: ctx.lots,
+fixedLots: 0.01,
       baseMagic: 6151 + sidx,
       bots: [{ market, tf, tp: b.tp, sl: b.sl, ts: b.ts, overrides: b.overrides || {}, code: resolveCodeWithOverrides(ctx.code, b) }]
     });
@@ -19455,7 +19455,7 @@ fixedLots: 0.01,
       mode: bots.length > 1 ? 'COMBO' : 'SINGLE',
       title: `SV5_${tagMkt}_${bots.length}Bots_EA`,
       globalRiskPct: (isFinite(comboRisk) && comboRisk > 0) ? comboRisk : 2.0,
-      fixedLots: ctx.lots,
+fixedLots: 0.01,
       baseMagic: 6201,
       bots
     });
