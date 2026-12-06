@@ -220,6 +220,9 @@
         <span>📲</span> <span>Instalar App</span>
         <span class="bg-cyan-500/30 text-cyan-200 text-[9px] px-1 rounded font-mono">M20</span>
       </button>
+      <button type="button" id="sv5-camera-btn" onclick="toggleSV5CameraMenu(event)" class="bg-[#1e222d] hover:bg-[#2a2e39] border border-gray-600 text-gray-200 hover:text-emerald-400 px-2 py-1.5 rounded transition flex items-center justify-center shadow shrink-0" title="Tomar captura de pantalla (Alt+S)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+            </button>
     </div>
   </header>
 
@@ -14844,7 +14847,281 @@ for (let i = 30; i < bars.length; i++) {
     }
 
     window.renderModule15YearlyAndMonthlyCharts = renderModule15MultiYearMonthlyBreakdown;
+// =========================================================================
+    // SV5 CÁMARA PROFESIONAL ESTILO TRADINGVIEW (PANTALLA COMPLETA + GRÁFICO HD)
+    // =========================================================================
+    (function initSV5TradingViewCamera() {
+        if (window.__sv5CameraInit) return;
+        window.__sv5CameraInit = true;
 
+        function getCleanFileBase(prefix) {
+            const sel = document.getElementById('symbolSelect');
+            const raw = (sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex])
+                ? sel.options[sel.selectedIndex].text
+                : (sel ? sel.value : 'StratView5');
+            const cleanSym = String(raw || 'StratView5')
+                .replace(/[^a-zA-Z0-9_-]+/g, '_')
+                .replace(/^_+|_+$/g, '')
+                .slice(0, 32) || 'StratView5';
+            const d = new Date();
+            const pad = (n) => String(n).padStart(2, '0');
+            const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+            return `${prefix}_${cleanSym}_${stamp}.png`;
+        }
+
+        function flashCameraShutter() {
+            const flash = document.createElement('div');
+            flash.style.cssText = 'position:fixed;inset:0;background:#ffffff;opacity:0.4;z-index:2147483647;pointer-events:none;transition:opacity 240ms ease-out;';
+            document.body.appendChild(flash);
+            requestAnimationFrame(() => { flash.style.opacity = '0'; });
+            setTimeout(() => { if (flash.parentNode) flash.parentNode.removeChild(flash); }, 280);
+        }
+
+        function notifyCamera(msg) {
+            let toast = document.getElementById('sv5-cam-toast');
+            if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
+            toast = document.createElement('div');
+            toast.id = 'sv5-cam-toast';
+            toast.textContent = msg;
+            toast.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483646;background:#131722;color:#34d399;border:1px solid #10b981;border-radius:8px;padding:9px 14px;font-size:12px;font-weight:700;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,0.6);transition:opacity 300ms ease;';
+            document.body.appendChild(toast);
+            setTimeout(() => { toast.style.opacity = '0'; }, 2800);
+            setTimeout(() => { if (toast.parentNode) toast.parentNode.removeChild(toast); }, 3200);
+        }
+
+        function downloadCanvasPNG(canvas, filename) {
+            const url = canvas.toDataURL('image/png');
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        async function copyCanvasOrDownload(canvas, fallbackFilename, okMsg) {
+            try {
+                window.focus();
+                if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+                    throw new Error('ClipboardItem no soportado');
+                }
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+                if (!blob) throw new Error('No se pudo generar PNG');
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                flashCameraShutter();
+                notifyCamera(okMsg);
+            } catch (err) {
+                downloadCanvasPNG(canvas, fallbackFilename);
+                flashCameraShutter();
+                notifyCamera(`📸 Descargada como ${fallbackFilename}`);
+            }
+        }
+
+        function buildChartCompositeCanvas() {
+            if (typeof chart1 === 'undefined' || !chart1 || typeof chart1.takeScreenshot !== 'function') {
+                throw new Error('El gráfico principal aún no está listo.');
+            }
+            const baseCvs = chart1.takeScreenshot();
+            const out = document.createElement('canvas');
+            out.width = baseCvs.width;
+            out.height = baseCvs.height;
+            const ctx = out.getContext('2d');
+            ctx.drawImage(baseCvs, 0, 0);
+
+            const overlay = document.getElementById('canvas-overlay');
+            if (overlay && overlay.width > 0 && overlay.height > 0) {
+                try { ctx.drawImage(overlay, 0, 0, out.width, out.height); } catch (e) {}
+            }
+
+            const sel = document.getElementById('symbolSelect');
+            const label = (sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex])
+                ? sel.options[sel.selectedIndex].text.replace(/[^\x20-\x7EÁÉÍÓÚáéíóúÑñ•\-_.()\/ ]+/g, '').trim()
+                : 'StratView-5';
+            const tf = (typeof winTimeframes !== 'undefined' && winTimeframes[1]) ? winTimeframes[1] : '';
+            const wm = `StratView-5 • ${label}${tf ? ' (' + tf + ')' : ''} • ${new Date().toLocaleString()}`;
+            ctx.save();
+            ctx.font = 'bold 12px Consolas, monospace';
+            const tw = ctx.measureText(wm).width;
+            ctx.fillStyle = 'rgba(9, 13, 22, 0.72)';
+            ctx.fillRect(10, out.height - 30, tw + 16, 22);
+            ctx.fillStyle = '#34d399';
+            ctx.fillText(wm, 18, out.height - 15);
+            ctx.restore();
+            return out;
+        }
+
+        async function captureRealFullScreenCanvas() {
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+                throw new Error('Tu navegador no soporta captura directa de pestaña. Usa Chrome o Edge.');
+            }
+            window.closeSV5CameraMenu();
+            await new Promise((r) => setTimeout(r, 120));
+
+            let stream = null;
+            try {
+                stream = await navigator.mediaDevices.getDisplayMedia({
+                    video: { displaySurface: 'browser' },
+                    audio: false,
+                    preferCurrentTab: true,
+                    selfBrowserSurface: 'include'
+                });
+                const video = document.createElement('video');
+                video.srcObject = stream;
+                video.muted = true;
+                video.playsInline = true;
+
+                await new Promise((resolve, reject) => {
+                    video.onloadedmetadata = () => {
+                        video.play().then(resolve).catch(reject);
+                    };
+                    video.onerror = reject;
+                });
+
+                await new Promise((r) => setTimeout(r, 200));
+
+                const cvs = document.createElement('canvas');
+                cvs.width = video.videoWidth || window.innerWidth;
+                cvs.height = video.videoHeight || window.innerHeight;
+                const ctx = cvs.getContext('2d');
+                ctx.drawImage(video, 0, 0, cvs.width, cvs.height);
+                return cvs;
+            } finally {
+                if (stream) {
+                    stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+                }
+            }
+        }
+
+        window.sv5CaptureFullScreenDownload = async function () {
+            try {
+                const cvs = await captureRealFullScreenCanvas();
+                const fname = getCleanFileBase('StratView5_PantallaCompleta');
+                downloadCanvasPNG(cvs, fname);
+                flashCameraShutter();
+                notifyCamera(`📸 Captura completa guardada: ${fname}`);
+            } catch (e) {
+                if (e && e.name === 'NotAllowedError') return;
+                alert('No se pudo tomar la captura completa: ' + (e && e.message ? e.message : e));
+            }
+        };
+
+        window.sv5CaptureFullScreenCopy = async function () {
+            try {
+                const cvs = await captureRealFullScreenCanvas();
+                const fname = getCleanFileBase('StratView5_PantallaCompleta');
+                await copyCanvasOrDownload(cvs, fname, '📋 Captura completa copiada al portapapeles (Ctrl+V)');
+            } catch (e) {
+                if (e && e.name === 'NotAllowedError') return;
+                alert('No se pudo copiar la captura completa: ' + (e && e.message ? e.message : e));
+            }
+        };
+
+        window.sv5CaptureChartDownload = function () {
+            window.closeSV5CameraMenu();
+            try {
+                const cvs = buildChartCompositeCanvas();
+                const fname = getCleanFileBase('StratView5_Grafico');
+                downloadCanvasPNG(cvs, fname);
+                flashCameraShutter();
+                notifyCamera(`📈 Imagen del gráfico guardada: ${fname}`);
+            } catch (e) {
+                alert('No se pudo capturar el gráfico: ' + (e && e.message ? e.message : e));
+            }
+        };
+
+        window.sv5CaptureChartCopy = async function () {
+            window.closeSV5CameraMenu();
+            try {
+                const cvs = buildChartCompositeCanvas();
+                const fname = getCleanFileBase('StratView5_Grafico');
+                await copyCanvasOrDownload(cvs, fname, '📋 Imagen del gráfico copiada al portapapeles (Ctrl+V)');
+            } catch (e) {
+                alert('No se pudo copiar el gráfico: ' + (e && e.message ? e.message : e));
+            }
+        };
+
+        window.closeSV5CameraMenu = function () {
+            const m = document.getElementById('sv5-camera-menu');
+            if (m) m.style.display = 'none';
+        };
+
+        function ensureSV5CameraMenu() {
+            let menu = document.getElementById('sv5-camera-menu');
+            if (menu) return menu;
+            menu = document.createElement('div');
+            menu.id = 'sv5-camera-menu';
+            menu.style.cssText = 'display:none;position:fixed;z-index:999999;min-width:275px;background:#131722;border:1px solid #374151;border-radius:10px;box-shadow:0 16px 40px rgba(0,0,0,0.65);padding:6px;font-family:system-ui,-apple-system,sans-serif;';
+            menu.innerHTML = `
+                <div style="padding:6px 10px 7px;border-bottom:1px solid #1f2937;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;">
+                    <span style="font-size:11px;font-weight:800;color:#34d399;letter-spacing:0.4px;">📷 CAPTURA STRATVIEW-5</span>
+                    <span style="font-size:10px;color:#6b7280;font-family:monospace;">Alt+S</span>
+                </div>
+                <button type="button" onclick="sv5CaptureFullScreenDownload()" style="width:100%;text-align:left;padding:8px 10px;border-radius:7px;background:transparent;color:#e5e7eb;font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:none;" onmouseover="this.style.background='#1f2937'" onmouseout="this.style.background='transparent'">
+                    <span>🖥️ Capturar Pantalla Completa</span>
+                    <span style="font-size:10px;color:#38bdf8;font-family:monospace;">PNG</span>
+                </button>
+                <button type="button" onclick="sv5CaptureFullScreenCopy()" style="width:100%;text-align:left;padding:8px 10px;border-radius:7px;background:transparent;color:#e5e7eb;font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:none;" onmouseover="this.style.background='#1f2937'" onmouseout="this.style.background='transparent'">
+                    <span>📋 Copiar Pantalla Completa</span>
+                    <span style="font-size:10px;color:#34d399;font-family:monospace;">Ctrl+V</span>
+                </button>
+                <div style="height:1px;background:#1f2937;margin:5px 4px;"></div>
+                <button type="button" onclick="sv5CaptureChartDownload()" style="width:100%;text-align:left;padding:8px 10px;border-radius:7px;background:transparent;color:#e5e7eb;font-size:12px;font-weight:500;display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:none;" onmouseover="this.style.background='#1f2937'" onmouseout="this.style.background='transparent'">
+                    <span>📈 Descargar imagen del gráfico</span>
+                    <span style="font-size:10px;color:#9ca3af;font-family:monospace;">1 clic</span>
+                </button>
+                <button type="button" onclick="sv5CaptureChartCopy()" style="width:100%;text-align:left;padding:8px 10px;border-radius:7px;background:transparent;color:#e5e7eb;font-size:12px;font-weight:500;display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:none;" onmouseover="this.style.background='#1f2937'" onmouseout="this.style.background='transparent'">
+                    <span>🖼️ Copiar imagen del gráfico</span>
+                    <span style="font-size:10px;color:#9ca3af;font-family:monospace;">Alt+S</span>
+                </button>
+                <button type="button" onclick="closeSV5CameraMenu(); if(typeof captureFullPlatformScreenshotHD==='function') captureFullPlatformScreenshotHD();" style="width:100%;text-align:left;padding:8px 10px;border-radius:7px;background:transparent;color:#9ca3af;font-size:11px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:none;" onmouseover="this.style.background='#1f2937'" onmouseout="this.style.background='transparent'">
+                    <span>📊 Tarjeta Auditoría HD (Gráfico + Equidad)</span>
+                    <span style="font-size:10px;color:#6b7280;font-family:monospace;">M17</span>
+                </button>
+            `;
+            document.body.appendChild(menu);
+            return menu;
+        }
+
+        window.toggleSV5CameraMenu = function (ev) {
+            if (ev) ev.stopPropagation();
+            const btn = document.getElementById('sv5-camera-btn');
+            const menu = ensureSV5CameraMenu();
+            if (menu.style.display === 'block') {
+                menu.style.display = 'none';
+                return;
+            }
+            menu.style.display = 'block';
+            if (btn) {
+                const r = btn.getBoundingClientRect();
+                const mw = menu.offsetWidth || 275;
+                const left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw));
+                menu.style.top = (r.bottom + 6) + 'px';
+                menu.style.left = left + 'px';
+            }
+        };
+
+        document.addEventListener('click', (e) => {
+            const menu = document.getElementById('sv5-camera-menu');
+            const btn = document.getElementById('sv5-camera-btn');
+            if (!menu || menu.style.display !== 'block') return;
+            if (!menu.contains(e.target) && (!btn || !btn.contains(e.target))) {
+                menu.style.display = 'none';
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                window.closeSV5CameraMenu();
+                return;
+            }
+            if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
+                const tag = (document.activeElement && document.activeElement.tagName || '').toUpperCase();
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || (document.activeElement && document.activeElement.isContentEditable)) return;
+                e.preventDefault();
+                window.sv5CaptureChartCopy();
+            }
+        });
+    })();
 // =========================================================================
     // MÓDULO 20: MOTOR DE APLICACIÓN NATIVA DE ESCRITORIO Y MÓVIL (PWA + LAUNCHER
     // DEDICADO WINDOWS ESTILO TRADINGVIEW Y METATRADER 5 DESDE EL MISMO INDEX.HTML)
