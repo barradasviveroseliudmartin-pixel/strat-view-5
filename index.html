@@ -12185,22 +12185,209 @@ async function handleMT5CSV(event) {
                         }
                     }
 
-                    const datasetId = `mt5_id_${Date.now()}`;
-                    const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/_/g, " ");
-                    await saveDatasetToDB({
-                        id: datasetId,
-                        name: cleanName,
-                        candlesCount: uniqueCandles.length,
-                        savedAt: new Date().toLocaleDateString(),
-                        candles: uniqueCandles
-                    });
-                    await refreshSavedDatasetsDropdown(datasetId);
+   const cleanName = file.name.replace(/\.[^/.]+$/, "").replace(/_/g, " ");
+                    const escTxt = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const fmtUTC = (sec) => {
+                        const d = new Date(sec * 1000);
+                        const p = (n) => String(n).padStart(2, '0');
+                        return `${d.getUTCFullYear()}.${p(d.getUTCMonth() + 1)}.${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+                    };
+                    const fmtCompactUTC = (sec) => {
+                        const d = new Date(sec * 1000);
+                        const p = (n) => String(n).padStart(2, '0');
+                        return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}`;
+                    };
+                    const detectTF = (name, arr) => {
+                        const m = String(name || '').match(/(?:^|[\s_\-.])(M1|M5|M15|M30|H1|H4|D1|W1|MN1|1M|5M|15M|30M|1H|4H|1D|1W)(?:$|[\s_\-.])/i);
+                        if (m) {
+                            const raw = m[1].toUpperCase();
+                            const norm = { '1M':'M1','5M':'M5','15M':'M15','30M':'M30','1H':'H1','4H':'H4','1D':'D1','1W':'W1' };
+                            return norm[raw] || raw;
+                        }
+                        if (Array.isArray(arr) && arr.length >= 3) {
+                            const deltas = [];
+                            const lim = Math.min(arr.length - 1, 200);
+                            for (let idx = 1; idx <= lim; idx++) {
+                                const dt = arr[idx].time - arr[idx - 1].time;
+                                if (dt > 0) deltas.push(dt);
+                            }
+                            if (deltas.length) {
+                                deltas.sort((a, b) => a - b);
+                                const med = deltas[Math.floor(deltas.length / 2)];
+                                if (med <= 90) return 'M1';
+                                if (med <= 450) return 'M5';
+                                if (med <= 1200) return 'M15';
+                                if (med <= 2400) return 'M30';
+                                if (med <= 5400) return 'H1';
+                                if (med <= 21600) return 'H4';
+                                if (med <= 129600) return 'D1';
+                                return 'W1';
+                            }
+                        }
+                        return '';
+                    };
+                    const detectSym = (name) => {
+                        const tok = String(name || '').trim().split(/[\s_\-]+/)[0] || '';
+                        return tok.split('.')[0].toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    };
 
-                    rawMT5Candles = uniqueCandles;
-                    if (/M15|15M/i.test(file.name)) winTimeframes[1] = '15m';
-                    else if (/M5|5M/i.test(file.name)) winTimeframes[1] = '5m';
-                    else if (/H1|1H/i.test(file.name)) winTimeframes[1] = '1h';
-                    else if (/H4|4H/i.test(file.name)) winTimeframes[1] = '4h';
+                    const newSym = detectSym(cleanName);
+                    const newTF = detectTF(cleanName, uniqueCandles);
+
+                    let matchedExisting = null;
+                    try {
+                        const db = await openMT5DB();
+                        const allSaved = await new Promise((resolve, reject) => {
+                            const tx = db.transaction(STORE_NAME, "readonly");
+                            const req = tx.objectStore(STORE_NAME).getAll();
+                            req.onsuccess = () => resolve(req.result || []);
+                            req.onerror = (ev) => reject(ev);
+                        });
+                        const matches = allSaved.filter((ds) => {
+                            if (!ds || !Array.isArray(ds.candles) || ds.candles.length === 0) return false;
+                            const dsSym = detectSym(ds.name);
+                            const dsTF = detectTF(ds.name, ds.candles);
+                            return Boolean(newSym && newTF && dsSym === newSym && dsTF === newTF);
+                        });
+                        if (matches.length > 0) {
+                            matches.sort((a, b) => (b.candles.length || 0) - (a.candles.length || 0));
+                            matchedExisting = matches[0];
+                        }
+                    } catch (err) {
+                        console.warn("No se pudo inspeccionar datasets existentes para fusión:", err);
+                    }
+
+                    let action = 'NEW';
+                    let mergeStats = null;
+
+                    if (matchedExisting) {
+                        const exCandles = matchedExisting.candles;
+                        const oldMin = exCandles[0].time;
+                        const oldMax = exCandles[exCandles.length - 1].time;
+                        const newMin = uniqueCandles[0].time;
+                        const newMax = uniqueCandles[uniqueCandles.length - 1].time;
+
+                        const exSet = new Set();
+                        for (let k = 0; k < exCandles.length; k++) exSet.add(exCandles[k].time);
+                        let overlapCount = 0, addedCount = 0;
+                        for (let k = 0; k < uniqueCandles.length; k++) {
+                            if (exSet.has(uniqueCandles[k].time)) overlapCount++;
+                            else addedCount++;
+                        }
+                        const totalAfter = exCandles.length + addedCount;
+                        let gapDays = 0;
+                        if (newMin > oldMax) gapDays = (newMin - oldMax) / 86400;
+                        else if (oldMin > newMax) gapDays = (oldMin - newMax) / 86400;
+                        mergeStats = { oldMin, oldMax, newMin, newMax, overlapCount, addedCount, totalAfter, gapDays };
+
+                        action = await new Promise((resolve) => {
+                            const prevModal = document.getElementById('sv5-csv-merge-modal');
+                            if (prevModal) prevModal.remove();
+                            const modal = document.createElement('div');
+                            modal.id = 'sv5-csv-merge-modal';
+                            modal.style.cssText = 'position:fixed;inset:0;z-index:100080;background:rgba(4,9,18,0.85);backdrop-filter:blur(5px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:Inter,system-ui,sans-serif;';
+                            const gapHtml = gapDays > 4
+                                ? `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);color:#fcd34d;font-size:11.5px;">⚠️ <b>Posible hueco detectado (${gapDays.toFixed(1)} días sin traslape)</b> entre ambos archivos. Para continuidad perfecta sin vacíos, exporta desde MT5 con algunos días de traslape.</div>`
+                                : `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);color:#6ee7b7;font-size:11.5px;">✅ <b>Continuidad limpia:</b> ${overlapCount.toLocaleString()} velas en traslape (sin duplicados; última vela actualizada) + <b>${addedCount.toLocaleString()}</b> velas nuevas → <b>${totalAfter.toLocaleString()}</b> velas totales (100% MT5 Estático).</div>`;
+                            modal.innerHTML = `
+                                <div style="width:min(560px,95vw);background:#0b1220;border:1px solid #2b3c58;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,0.7);overflow:hidden;color:#e2e8f0;">
+                                    <div style="padding:13px 16px;background:linear-gradient(90deg,#111c33,#0d1729);border-bottom:1px solid #23334d;display:flex;align-items:center;justify-content:space-between;">
+                                        <div>
+                                            <div style="font-size:14px;font-weight:800;color:#fbbf24;">🔗 Histórico Existente Detectado: ${escTxt(newSym)} ${escTxt(newTF)}</div>
+                                            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Elige si deseas expandir tu histórico sin duplicados o guardarlo aparte</div>
+                                        </div>
+                                        <button type="button" data-act="CANCEL" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:4px 9px;font-weight:700;cursor:pointer;">✕</button>
+                                    </div>
+                                    <div style="padding:14px 16px;font-size:12px;">
+                                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                                            <div style="background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:10px;">
+                                                <div style="font-size:10px;color:#94a3b8;font-weight:700;text-transform:uppercase;">📦 Guardado Actual</div>
+                                                <div style="font-weight:700;color:#f8fafc;margin-top:3px;word-break:break-word;">${escTxt(matchedExisting.name)}</div>
+                                                <div style="font-family:monospace;font-size:11px;color:#38bdf8;margin-top:5px;">${exCandles.length.toLocaleString()} velas</div>
+                                                <div style="font-family:monospace;font-size:10.5px;color:#cbd5e1;margin-top:3px;">${fmtUTC(oldMin)}<br>→ ${fmtUTC(oldMax)}</div>
+                                            </div>
+                                            <div style="background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:10px;">
+                                                <div style="font-size:10px;color:#94a3b8;font-weight:700;text-transform:uppercase;">📥 CSV Recién Subido</div>
+                                                <div style="font-weight:700;color:#f8fafc;margin-top:3px;word-break:break-word;">${escTxt(cleanName)}</div>
+                                                <div style="font-family:monospace;font-size:11px;color:#34d399;margin-top:5px;">${uniqueCandles.length.toLocaleString()} velas</div>
+                                                <div style="font-family:monospace;font-size:10.5px;color:#cbd5e1;margin-top:3px;">${fmtUTC(newMin)}<br>→ ${fmtUTC(newMax)}</div>
+                                            </div>
+                                        </div>
+                                        ${gapHtml}
+                                        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;justify-content:flex-end;">
+                                            <button type="button" data-act="CANCEL" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">Cancelar</button>
+                                            <button type="button" data-act="NEW" style="background:#1e293b;border:1px solid #475569;color:#e2e8f0;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">📄 Guardar Aparte</button>
+                                            <button type="button" data-act="REPLACE" style="background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.55);color:#fcd34d;border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;">♻️ Reemplazar</button>
+                                            <button type="button" data-act="MERGE" style="background:linear-gradient(90deg,#059669,#10b981);border:none;color:#022c22;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:800;cursor:pointer;">🔗 Fusionar y Expandir</button>
+                                        </div>
+                                    </div>
+                                </div>`;
+                            const onEsc = (ev) => { if (ev.key === 'Escape') done('CANCEL'); };
+                            const done = (choice) => { document.removeEventListener('keydown', onEsc); modal.remove(); resolve(choice); };
+                            document.addEventListener('keydown', onEsc);
+                            modal.querySelectorAll('button[data-act]').forEach((btn) => {
+                                btn.addEventListener('click', () => done(btn.dataset.act));
+                            });
+                            document.body.appendChild(modal);
+                        });
+                    }
+
+                    if (action === 'CANCEL') {
+                        if (verdictEl) verdictEl.innerText = `ℹ️ Carga cancelada para "${cleanName}". Histórico existente sin cambios.`;
+                        if (event.target && event.target.value !== undefined) event.target.value = "";
+                        return;
+                    }
+
+                    let finalId = `mt5_id_${Date.now()}`;
+                    let finalName = cleanName;
+                    let finalCandles = uniqueCandles;
+                    let statusTag = '💾 GUARDADO PERMANENTE';
+
+                    if (action === 'MERGE' && matchedExisting) {
+                        const exCandles = matchedExisting.candles;
+                        const newIsMoreRecent = uniqueCandles[uniqueCandles.length - 1].time >= exCandles[exCandles.length - 1].time;
+                        const firstArr = newIsMoreRecent ? exCandles : uniqueCandles;
+                        const secondArr = newIsMoreRecent ? uniqueCandles : exCandles;
+                        const mergedMap = new Map();
+                        for (let k = 0; k < firstArr.length; k++) mergedMap.set(firstArr[k].time, firstArr[k]);
+                        for (let k = 0; k < secondArr.length; k++) mergedMap.set(secondArr[k].time, secondArr[k]);
+                        finalCandles = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+                        finalId = matchedExisting.id;
+                        finalName = `${newSym} ${newTF} ${fmtCompactUTC(finalCandles[0].time)} ${fmtCompactUTC(finalCandles[finalCandles.length - 1].time)}`;
+                        statusTag = `🔗 FUSIONADO Y EXPANDIDO (+${mergeStats.addedCount.toLocaleString()} nuevas, ${mergeStats.overlapCount.toLocaleString()} actualizadas)`;
+                    } else if (action === 'REPLACE' && matchedExisting) {
+                        finalId = matchedExisting.id;
+                        finalName = cleanName;
+                        finalCandles = uniqueCandles;
+                        statusTag = '♻️ HISTÓRICO REEMPLAZADO';
+                    }
+
+                    const recordToSave = {
+                        id: finalId,
+                        name: finalName,
+                        candlesCount: finalCandles.length,
+                        savedAt: new Date().toLocaleDateString(),
+                        candles: finalCandles
+                    };
+
+                    if (action === 'MERGE' || action === 'REPLACE') {
+                        const db = await openMT5DB();
+                        await new Promise((resolve, reject) => {
+                            const tx = db.transaction(STORE_NAME, "readwrite");
+                            tx.objectStore(STORE_NAME).put(recordToSave);
+                            tx.oncomplete = () => resolve();
+                            tx.onerror = (ev) => reject(ev);
+                        });
+                    } else {
+                        await saveDatasetToDB(recordToSave);
+                    }
+                    await refreshSavedDatasetsDropdown(finalId);
+
+                    rawMT5Candles = finalCandles;
+                    if (/M15|15M/i.test(finalName)) winTimeframes[1] = '15m';
+                    else if (/M5|5M/i.test(finalName)) winTimeframes[1] = '5m';
+                    else if (/H1|1H/i.test(finalName)) winTimeframes[1] = '1h';
+                    else if (/H4|4H/i.test(finalName)) winTimeframes[1] = '4h';
 
                     const tf = winTimeframes[1];
                     originalFullCandles = aggregateCandlesToTimeframe(rawMT5Candles, tf, Infinity);
@@ -12210,9 +12397,9 @@ async function handleMT5CSV(event) {
                     displayCandlesOnChart(allCandles);
                     refreshSecondaryWindows();
 
-                    const lastC = uniqueCandles[uniqueCandles.length - 1];
+                    const lastC = finalCandles[finalCandles.length - 1];
                     if (verdictEl) {
-                        verdictEl.innerText = `💾 GUARDADO PERMANENTE: "${cleanName}" (${uniqueCandles.length.toLocaleString()} velas | Último Cierre: ${lastC.close})`;
+                        verdictEl.innerText = `${statusTag}: "${finalName}" (${finalCandles.length.toLocaleString()} velas | Último Cierre: ${lastC.close})`;
                     }
                 } else {
                     alert("No se pudieron extraer velas válidas del archivo. Verifica que sea un CSV de MT5.");
