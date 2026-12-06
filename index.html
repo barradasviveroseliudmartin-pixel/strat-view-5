@@ -220,9 +220,7 @@
         <span>📲</span> <span>Instalar App</span>
         <span class="bg-cyan-500/30 text-cyan-200 text-[9px] px-1 rounded font-mono">M20</span>
       </button>
-      <button type="button" id="sv5-camera-btn" onclick="toggleSV5CameraMenu(event)" class="bg-[#1e222d] hover:bg-[#2a2e39] border border-gray-600 text-gray-200 hover:text-emerald-400 px-2 py-1.5 rounded transition flex items-center justify-center shadow shrink-0" title="Tomar captura de pantalla (Alt+S)">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-            </button>
+
     </div>
   </header>
 
@@ -276,6 +274,9 @@
               <button type="button" onclick="setWindowSize('chart-box-1', 'mid')" title="Tamaño Medio / Restaurar" class="hover:text-sky-400 px-1 font-bold">❐</button>
               <button type="button" onclick="setWindowSize('chart-box-1', 'max')" title="Pantalla Completa" class="hover:text-emerald-400 px-1 font-bold">⛶</button>
             </div>
+            <button type="button" id="sv5-camera-btn" onclick="toggleSV5CameraMenu(event)" class="bg-[#131722]/95 hover:bg-[#1e222d] border border-emerald-500/70 text-emerald-400 hover:text-white px-2 py-0.5 rounded transition flex items-center gap-1 shadow text-[10px] font-bold cursor-pointer" title="Tomar captura de pantalla (Alt+S)">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+            </button>
           </div>
           <canvas id="canvas-overlay" class="drawing-canvas w-full h-full"></canvas>
           <div id="chart-c1" class="w-full h-full"></div>
