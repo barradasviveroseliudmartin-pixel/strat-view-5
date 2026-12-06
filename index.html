@@ -17921,6 +17921,239 @@ function m31LogSovereign(type, msg) {
     mountVaultBar();
   }
 })();
+    // =========================================================================
+    // SV5 BOT VAULT PRO DROPDOWN: BOTECITO 🗑️ INDIVIDUAL A LA IZQUIERDA (AUTO)
+    // =========================================================================
+    (function initSV5VaultTrashDropdown() {
+        if (window.__sv5VaultTrashDropdownInit) return;
+        window.__sv5VaultTrashDropdownInit = true;
+
+        function mountCustomVaultDropdown() {
+            const sel = document.getElementById('sv5-vault-select');
+            if (!sel || document.getElementById('sv5-vault-custom-trigger')) return Boolean(sel);
+
+            // Ocultamos el <select> nativo pero lo mantenemos 100% vivo y sincronizado
+            sel.style.display = 'none';
+
+            const trigger = document.createElement('button');
+            trigger.type = 'button';
+            trigger.id = 'sv5-vault-custom-trigger';
+            trigger.className = sel.className || 'bg-[#090d16] border border-gray-600 text-emerald-300 text-xs font-mono rounded px-2.5 py-1';
+            trigger.style.cssText = 'display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:250px;max-width:360px;cursor:pointer;text-align:left;vertical-align:middle;';
+
+            const labelSpan = document.createElement('span');
+            labelSpan.id = 'sv5-vault-custom-label';
+            labelSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
+
+            const arrowSpan = document.createElement('span');
+            arrowSpan.textContent = '▾';
+            arrowSpan.style.cssText = 'font-size:11px;opacity:0.85;flex-shrink:0;';
+
+            trigger.appendChild(labelSpan);
+            trigger.appendChild(arrowSpan);
+            sel.parentNode.insertBefore(trigger, sel.nextSibling);
+
+            let menu = document.getElementById('sv5-vault-custom-menu');
+            if (!menu) {
+                menu = document.createElement('div');
+                menu.id = 'sv5-vault-custom-menu';
+                menu.style.cssText = 'display:none;position:fixed;z-index:999998;min-width:290px;max-width:440px;max-height:360px;overflow-y:auto;background:#0d121c;border:1px solid #374151;border-radius:8px;box-shadow:0 16px 40px rgba(0,0,0,0.75);padding:4px;font-family:Consolas,monospace;';
+                document.body.appendChild(menu);
+            }
+
+            let filterText = '';
+
+            function getSelectedOption() {
+                if (sel.selectedIndex >= 0 && sel.options[sel.selectedIndex]) {
+                    return sel.options[sel.selectedIndex];
+                }
+                return sel.querySelector('option[selected]') || sel.options[0] || null;
+            }
+
+            function syncTriggerLabel() {
+                const opt = getSelectedOption();
+                labelSpan.textContent = opt ? opt.textContent : '-- Plantilla Base / Sin Bot Guardado --';
+            }
+
+            function positionMenu() {
+                const r = trigger.getBoundingClientRect();
+                const mw = Math.max(r.width, 300);
+                menu.style.width = Math.min(mw, 440) + 'px';
+                const left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left));
+                const spaceBelow = window.innerHeight - r.bottom - 10;
+                if (spaceBelow < 180 && r.top > spaceBelow) {
+                    menu.style.maxHeight = Math.min(360, r.top - 12) + 'px';
+                    menu.style.top = 'auto';
+                    menu.style.bottom = (window.innerHeight - r.top + 4) + 'px';
+                } else {
+                    menu.style.maxHeight = Math.min(360, Math.max(180, spaceBelow)) + 'px';
+                    menu.style.bottom = 'auto';
+                    menu.style.top = (r.bottom + 4) + 'px';
+                }
+                menu.style.left = left + 'px';
+            }
+
+            function rebuildMenuRows() {
+                const opts = Array.from(sel.options || []);
+                const activeVal = sel.value || '';
+                const botCount = opts.filter((o) => o.value !== '').length;
+
+                menu.innerHTML = '';
+
+                // Si la lista crece a 10+ bots, aparece buscador automático arriba
+                if (botCount >= 10) {
+                    const searchWrap = document.createElement('div');
+                    searchWrap.style.cssText = 'padding:4px 4px 6px;border-bottom:1px solid #1f2937;margin-bottom:4px;position:sticky;top:0;background:#0d121c;z-index:2;';
+                    const inp = document.createElement('input');
+                    inp.type = 'text';
+                    inp.value = filterText;
+                    inp.placeholder = `Buscar entre ${botCount} bots...`;
+                    inp.style.cssText = 'width:100%;background:#131722;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:5px 8px;font-size:11px;outline:none;';
+                    inp.addEventListener('click', (e) => e.stopPropagation());
+                    inp.addEventListener('input', (e) => {
+                        filterText = e.target.value || '';
+                        renderFilteredList(listBox, opts, activeVal);
+                    });
+                    searchWrap.appendChild(inp);
+                    menu.appendChild(searchWrap);
+                } else {
+                    filterText = '';
+                }
+
+                const listBox = document.createElement('div');
+                menu.appendChild(listBox);
+                renderFilteredList(listBox, opts, activeVal);
+            }
+
+            function renderFilteredList(container, opts, activeVal) {
+                container.innerHTML = '';
+                const q = filterText.trim().toLowerCase();
+
+                opts.forEach((opt) => {
+                    const val = opt.value;
+                    const txt = opt.textContent || '';
+                    const isBase = val === '';
+                    if (!isBase && q && txt.toLowerCase().indexOf(q) === -1) return;
+
+                    const isSelected = val === activeVal;
+                    const row = document.createElement('div');
+                    row.style.cssText = `display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:12px;transition:background 120ms;${isSelected ? 'background:#1e3a5f;color:#ffffff;font-weight:700;' : 'background:transparent;color:#a7f3d0;'}`;
+
+                    row.addEventListener('mouseenter', () => {
+                        if (!isSelected) row.style.background = '#1f2937';
+                    });
+                    row.addEventListener('mouseleave', () => {
+                        if (!isSelected) row.style.background = 'transparent';
+                    });
+
+                    // Botecito 🗑️ justo al principio (izquierda) de CADA bot guardado (automático)
+                    if (!isBase) {
+                        const delBtn = document.createElement('button');
+                        delBtn.type = 'button';
+                        delBtn.title = `Eliminar ${txt}`;
+                        delBtn.setAttribute('aria-label', `Eliminar ${txt}`);
+                        delBtn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;flex-shrink:0;border-radius:5px;border:1px solid rgba(239,68,68,0.35);background:rgba(127,29,29,0.28);color:#fca5a5;cursor:pointer;padding:0;transition:all 120ms;';
+                        delBtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+
+                        delBtn.addEventListener('mouseenter', () => {
+                            delBtn.style.background = '#dc2626';
+                            delBtn.style.borderColor = '#ef4444';
+                            delBtn.style.color = '#ffffff';
+                        });
+                        delBtn.addEventListener('mouseleave', () => {
+                            delBtn.style.background = 'rgba(127,29,29,0.28)';
+                            delBtn.style.borderColor = 'rgba(239,68,68,0.35)';
+                            delBtn.style.color = '#fca5a5';
+                        });
+                        delBtn.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            if (window.SV5BotVault && typeof window.SV5BotVault.deleteBot === 'function') {
+                                window.SV5BotVault.deleteBot(val);
+                            }
+                        });
+                        row.appendChild(delBtn);
+                    }
+
+                    const textSpan = document.createElement('span');
+                    textSpan.textContent = txt;
+                    textSpan.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+                    row.appendChild(textSpan);
+
+                    row.addEventListener('click', () => {
+                        sel.value = val;
+                        sel.dispatchEvent(new Event('change', { bubbles: true }));
+                        syncTriggerLabel();
+                        menu.style.display = 'none';
+                    });
+
+                    container.appendChild(row);
+                });
+            }
+
+            trigger.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (menu.style.display === 'block') {
+                    menu.style.display = 'none';
+                    return;
+                }
+                rebuildMenuRows();
+                menu.style.display = 'block';
+                positionMenu();
+            });
+
+            document.addEventListener('click', (e) => {
+                if (menu.style.display !== 'block') return;
+                if (!menu.contains(e.target) && !trigger.contains(e.target)) {
+                    menu.style.display = 'none';
+                }
+            });
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && menu.style.display === 'block') {
+                    menu.style.display = 'none';
+                }
+            });
+
+            window.addEventListener('resize', () => {
+                if (menu.style.display === 'block') positionMenu();
+            });
+
+            // Observador automático: cada vez que guardas, creas, renombras o eliminas un bot
+            // el Bot Vault actualiza #sv5-vault-select y esto regenera la lista con 🗑️ al instante
+            const obs = new MutationObserver(() => {
+                syncTriggerLabel();
+                if (menu.style.display === 'block') {
+                    rebuildMenuRows();
+                    positionMenu();
+                }
+            });
+            obs.observe(sel, { childList: true, subtree: true, attributes: true });
+
+            sel.addEventListener('change', () => {
+                syncTriggerLabel();
+                if (menu.style.display === 'block') rebuildMenuRows();
+            });
+
+            syncTriggerLabel();
+            return true;
+        }
+
+        function boot() {
+            if (mountCustomVaultDropdown()) return;
+            let tries = 0;
+            const iv = setInterval(() => {
+                tries++;
+                if (mountCustomVaultDropdown() || tries > 40) clearInterval(iv);
+            }, 150);
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', boot);
+        } else {
+            boot();
+        }
+    })();
 // =========================================================================
   // MÓDULO 3 EXPANSIÓN (PASO 1): SV5 UNIVERSAL OPTIMIZER & ESCÁNER INFINITO
   // Fase U1 (Optimizador Capa 1+2 IS/OOS) + Fase U2 (Escáner 3 Modos + Multi-Combo)
