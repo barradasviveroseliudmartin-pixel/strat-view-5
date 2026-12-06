@@ -21185,6 +21185,1805 @@ fixedLots: 0.01,
     setTimeout(injectFolderButtonsInIDEBar, 500);
     setTimeout(injectFolderButtonsInIDEBar, 1500);
   })();
+    // ============================================================================
+  // [PASO 2] SV5 MOTOR ILIMITADO DE INDICADORES ESTILO TRADINGVIEW (1:1)
+  // Compilador + Librería TA Completa + Lightweight Charts v4 + Canvas HD 2D
+  // ============================================================================
+  (function initSV5IndicatorEngine() {
+    if (window.__SV5_IND_ENGINE_INIT__) return;
+    window.__SV5_IND_ENGINE_INIT__ = true;
+
+    const MOUNTED_STORAGE_KEY = 'sv5_tv_mounted_ind_ids_v1';
+    const mounted = new Map(); // id -> entry
+    let _canvasEl = null;
+    let _ctx = null;
+    let _rafId = null;
+    let _lastCandleSig = '';
+    let _restoredOnce = false;
+    let _draggingChart = false;
+
+    // --------------------------------------------------------------------------
+    // 1. ACCESO SEGURO A VELAS ACTIVAS Y GRÁFICO PRINCIPAL (100% COMPATIBLE MT5)
+    // --------------------------------------------------------------------------
+    function getChartCandles() {
+      if (typeof allCandles !== 'undefined' && Array.isArray(allCandles) && allCandles.length > 0) {
+        return allCandles;
+      }
+      if (typeof originalFullCandles !== 'undefined' && Array.isArray(originalFullCandles) && originalFullCandles.length > 0) {
+        return originalFullCandles;
+      }
+      if (typeof rawMT5Candles !== 'undefined' && Array.isArray(rawMT5Candles) && rawMT5Candles.length > 0) {
+        return rawMT5Candles;
+      }
+      return [];
+    }
+
+    function getCandleSignature(bars) {
+      if (!bars || !bars.length) return '0';
+      const first = bars[0], last = bars[bars.length - 1];
+      return `${bars.length}_${first.time}_${last.time}_${last.close}`;
+    }
+
+    function getPriceFormatForBars(bars) {
+      const ref = (bars && bars.length) ? bars[bars.length - 1].close : 1.08;
+      if (typeof getDynamicPriceFormat === 'function') {
+        try { return getDynamicPriceFormat(ref); } catch (_) {}
+      }
+      if (ref > 0 && ref < 10) return { type: 'price', precision: 5, minMove: 0.00001 };
+      if (ref >= 10 && ref < 500) return { type: 'price', precision: 3, minMove: 0.001 };
+      return { type: 'price', precision: 2, minMove: 0.01 };
+    }
+
+    function showToast(msg, type) {
+      let toast = document.getElementById('sv5-tvf-toast');
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'sv5-tvf-toast';
+        document.body.appendChild(toast);
+      }
+      const map = {
+        ok: { bg: '#064e3b', b: '#10b981', c: '#ecfdf5' },
+        info: { bg: '#0c4a6e', b: '#38bdf8', c: '#f0f9ff' },
+        warn: { bg: '#78350f', b: '#f59e0b', c: '#fffbeb' },
+        err: { bg: '#7f1d1d', b: '#f43f5e', c: '#fff1f2' }
+      };
+      const k = map[type] || map.info;
+      toast.style.background = k.bg;
+      toast.style.borderColor = k.b;
+      toast.style.color = k.c;
+      toast.textContent = msg;
+      toast.classList.add('sv5-tvf-show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => toast.classList.remove('sv5-tvf-show'), 3600);
+    }
+
+    function escHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    // --------------------------------------------------------------------------
+    // 2. LIBRERÍA MATEMÁTICA TA COMPLETA (COMPATIBLE CON PINE SCRIPT & STRATSCRIPT)
+    // --------------------------------------------------------------------------
+    function createTALibrary(OHLC) {
+      const { open, high, low, close, volume, len } = OHLC;
+      const cache = Object.create(null);
+
+      function resolveSrcLen(a, b, defLen) {
+        if (typeof a === 'number') return { src: close, period: Math.max(1, Math.floor(a)) };
+        return { src: a || close, period: Math.max(1, Math.floor(b == null ? (defLen || 14) : b)) };
+      }
+
+      function nz(v, rep) {
+        return (v == null || Number.isNaN(v)) ? (rep == null ? 0 : rep) : v;
+      }
+
+      function na(v) {
+        return v == null || Number.isNaN(v);
+      }
+
+      function sma(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        let sum = 0, valid = 0;
+        for (let i = 0; i < len; i++) {
+          const v = src[i];
+          if (!Number.isNaN(v)) { sum += v; valid++; }
+          if (i >= period) {
+            const old = src[i - period];
+            if (!Number.isNaN(old)) { sum -= old; valid--; }
+          }
+          if (i >= period - 1 && valid === period) out[i] = sum / period;
+        }
+        return out;
+      }
+
+      function ema(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        const k = 2 / (period + 1);
+        let prev = NaN, seedSum = 0, seedCnt = 0;
+        for (let i = 0; i < len; i++) {
+          const v = src[i];
+          if (Number.isNaN(v)) continue;
+          if (Number.isNaN(prev)) {
+            seedSum += v;
+            seedCnt++;
+            if (seedCnt === period) {
+              prev = seedSum / period;
+              out[i] = prev;
+            }
+          } else {
+            prev = (v - prev) * k + prev;
+            out[i] = prev;
+          }
+        }
+        return out;
+      }
+
+      function rma(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        const alpha = 1 / period;
+        let prev = NaN, seedSum = 0, seedCnt = 0;
+        for (let i = 0; i < len; i++) {
+          const v = src[i];
+          if (Number.isNaN(v)) continue;
+          if (Number.isNaN(prev)) {
+            seedSum += v;
+            seedCnt++;
+            if (seedCnt === period) {
+              prev = seedSum / period;
+              out[i] = prev;
+            }
+          } else {
+            prev = alpha * v + (1 - alpha) * prev;
+            out[i] = prev;
+          }
+        }
+        return out;
+      }
+
+      function wma(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        const denom = (period * (period + 1)) / 2;
+        for (let i = period - 1; i < len; i++) {
+          let sum = 0, ok = true;
+          for (let j = 0; j < period; j++) {
+            const v = src[i - j];
+            if (Number.isNaN(v)) { ok = false; break; }
+            sum += v * (period - j);
+          }
+          if (ok) out[i] = sum / denom;
+        }
+        return out;
+      }
+
+      function hma(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const half = Math.max(1, Math.floor(period / 2));
+        const sq = Math.max(1, Math.round(Math.sqrt(period)));
+        const w1 = wma(src, half);
+        const w2 = wma(src, period);
+        const diff = new Float64Array(len);
+        for (let i = 0; i < len; i++) diff[i] = 2 * w1[i] - w2[i];
+        return wma(diff, sq);
+      }
+
+      function vwma(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        let sumPV = 0, sumV = 0;
+        for (let i = 0; i < len; i++) {
+          const v = Math.max(volume[i] || 1, 1e-9);
+          const p = src[i];
+          sumPV += (Number.isNaN(p) ? 0 : p * v);
+          sumV += v;
+          if (i >= period) {
+            const ov = Math.max(volume[i - period] || 1, 1e-9);
+            const op = src[i - period];
+            sumPV -= (Number.isNaN(op) ? 0 : op * ov);
+            sumV -= ov;
+          }
+          if (i >= period - 1 && sumV > 0) out[i] = sumPV / sumV;
+        }
+        return out;
+      }
+
+      function dema(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const e1 = ema(src, period);
+        const e2 = ema(e1, period);
+        const out = new Float64Array(len);
+        for (let i = 0; i < len; i++) out[i] = 2 * e1[i] - e2[i];
+        return out;
+      }
+
+      function tema(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const e1 = ema(src, period);
+        const e2 = ema(e1, period);
+        const e3 = ema(e2, period);
+        const out = new Float64Array(len);
+        for (let i = 0; i < len; i++) out[i] = 3 * e1[i] - 3 * e2[i] + e3[i];
+        return out;
+      }
+
+      function tr(handleNa) {
+        const out = new Float64Array(len);
+        for (let i = 0; i < len; i++) {
+          const hl = high[i] - low[i];
+          if (i === 0) {
+            out[i] = handleNa ? hl : hl;
+          } else {
+            const hc = Math.abs(high[i] - close[i - 1]);
+            const lc = Math.abs(low[i] - close[i - 1]);
+            out[i] = Math.max(hl, hc, lc);
+          }
+        }
+        return out;
+      }
+
+      function atr(period = 14) {
+        const p = Math.max(1, Math.floor(period));
+        const key = 'atr_' + p;
+        if (cache[key]) return cache[key];
+        cache[key] = rma(tr(true), p);
+        return cache[key];
+      }
+
+      function rsi(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const gains = new Float64Array(len);
+        const losses = new Float64Array(len);
+        gains.fill(NaN); losses.fill(NaN);
+        for (let i = 1; i < len; i++) {
+          const d = src[i] - src[i - 1];
+          if (!Number.isNaN(d)) {
+            gains[i] = d > 0 ? d : 0;
+            losses[i] = d < 0 ? -d : 0;
+          }
+        }
+        const avgG = rma(gains, period);
+        const avgL = rma(losses, period);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = 0; i < len; i++) {
+          if (Number.isNaN(avgG[i]) || Number.isNaN(avgL[i])) continue;
+          if (avgL[i] === 0) out[i] = avgG[i] === 0 ? 50 : 100;
+          else out[i] = 100 - (100 / (1 + avgG[i] / avgL[i]));
+        }
+        return out;
+      }
+
+      function stdev(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 20);
+        const mean = sma(src, period);
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = period - 1; i < len; i++) {
+          const m = mean[i];
+          if (Number.isNaN(m)) continue;
+          let s2 = 0;
+          for (let j = 0; j < period; j++) {
+            const d = src[i - j] - m;
+            s2 += d * d;
+          }
+          out[i] = Math.sqrt(s2 / period);
+        }
+        return out;
+      }
+
+      function bb(a, b, c) {
+        let src = close, period = 20, mult = 2.0;
+        if (typeof a === 'number') { period = Math.max(1, Math.floor(a)); mult = b == null ? 2.0 : b; }
+        else { src = a || close; period = Math.max(1, Math.floor(b == null ? 20 : b)); mult = c == null ? 2.0 : c; }
+        const basis = sma(src, period);
+        const dev = stdev(src, period);
+        const upper = new Float64Array(len);
+        const lower = new Float64Array(len);
+        upper.fill(NaN); lower.fill(NaN);
+        for (let i = 0; i < len; i++) {
+          if (!Number.isNaN(basis[i]) && !Number.isNaN(dev[i])) {
+            upper[i] = basis[i] + mult * dev[i];
+            lower[i] = basis[i] - mult * dev[i];
+          }
+        }
+        return { basis, middle: basis, upper, lower };
+      }
+
+      function macd(a, b, c, d) {
+        let src = close, fast = 12, slow = 26, sig = 9;
+        if (typeof a === 'number') { fast = a; slow = b == null ? 26 : b; sig = c == null ? 9 : c; }
+        else { src = a || close; fast = b == null ? 12 : b; slow = c == null ? 26 : c; sig = d == null ? 9 : d; }
+        const ef = ema(src, fast);
+        const es = ema(src, slow);
+        const line = new Float64Array(len);
+        line.fill(NaN);
+        for (let i = 0; i < len; i++) line[i] = ef[i] - es[i];
+        const signal = ema(line, sig);
+        const hist = new Float64Array(len);
+        hist.fill(NaN);
+        for (let i = 0; i < len; i++) hist[i] = line[i] - signal[i];
+        return { macd: line, line, signal, hist };
+      }
+
+      function highest(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const s = typeof a === 'number' ? high : src;
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = period - 1; i < len; i++) {
+          let mx = -Infinity;
+          for (let j = 0; j < period; j++) { const v = s[i - j]; if (v > mx) mx = v; }
+          out[i] = mx === -Infinity ? NaN : mx;
+        }
+        return out;
+      }
+
+      function lowest(a, b) {
+        const { src, period } = resolveSrcLen(a, b, 14);
+        const s = typeof a === 'number' ? low : src;
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = period - 1; i < len; i++) {
+          let mn = Infinity;
+          for (let j = 0; j < period; j++) { const v = s[i - j]; if (v < mn) mn = v; }
+          out[i] = mn === Infinity ? NaN : mn;
+        }
+        return out;
+      }
+
+      function linreg(a, b, c) {
+        let src = close, period = 20, offset = 0;
+        if (typeof a === 'number') { period = Math.max(2, Math.floor(a)); offset = b || 0; }
+        else { src = a || close; period = Math.max(2, Math.floor(b == null ? 20 : b)); offset = c || 0; }
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        const sumX = (period * (period - 1)) / 2;
+        const sumX2 = ((period - 1) * period * (2 * period - 1)) / 6;
+        const denom = period * sumX2 - sumX * sumX;
+        if (denom === 0) return out;
+        for (let i = period - 1; i < len; i++) {
+          let sumY = 0, sumXY = 0, ok = true;
+          for (let x = 0; x < period; x++) {
+            const y = src[i - (period - 1) + x];
+            if (Number.isNaN(y)) { ok = false; break; }
+            sumY += y;
+            sumXY += x * y;
+          }
+          if (!ok) continue;
+          const slope = (period * sumXY - sumX * sumY) / denom;
+          const intercept = (sumY - slope * sumX) / period;
+          out[i] = intercept + slope * (period - 1 - offset);
+        }
+        return out;
+      }
+
+      function supertrend(factor = 3.0, atrPeriod = 10) {
+        const a = atr(atrPeriod);
+        const st = new Float64Array(len);
+        const dir = new Int8Array(len); // 1 = bull (below price), -1 = bear (above price)
+        st.fill(NaN);
+        let prevUp = NaN, prevDn = NaN, prevDir = 1;
+        for (let i = 0; i < len; i++) {
+          if (Number.isNaN(a[i])) continue;
+          const hl2 = (high[i] + low[i]) * 0.5;
+          let up = hl2 - factor * a[i];
+          let dn = hl2 + factor * a[i];
+          if (!Number.isNaN(prevUp)) {
+            if (close[i - 1] > prevUp) up = Math.max(up, prevUp);
+            if (close[i - 1] < prevDn) dn = Math.min(dn, prevDn);
+          }
+          let curDir = prevDir;
+          if (prevDir === -1 && close[i] > prevDn) curDir = 1;
+          else if (prevDir === 1 && close[i] < prevUp) curDir = -1;
+          st[i] = curDir === 1 ? up : dn;
+          dir[i] = curDir;
+          prevUp = up; prevDn = dn; prevDir = curDir;
+        }
+        return { supertrend: st, value: st, direction: dir };
+      }
+
+      function donchian(period = 20) {
+        const upper = highest(high, period);
+        const lower = lowest(low, period);
+        const middle = new Float64Array(len);
+        middle.fill(NaN);
+        for (let i = 0; i < len; i++) middle[i] = (upper[i] + lower[i]) * 0.5;
+        return { upper, lower, middle, basis: middle };
+      }
+
+      function keltner(period = 20, mult = 1.5, atrLen = 10) {
+        const basis = ema(close, period);
+        const a = atr(atrLen);
+        const upper = new Float64Array(len), lower = new Float64Array(len);
+        upper.fill(NaN); lower.fill(NaN);
+        for (let i = 0; i < len; i++) {
+          upper[i] = basis[i] + mult * a[i];
+          lower[i] = basis[i] - mult * a[i];
+        }
+        return { basis, middle: basis, upper, lower };
+      }
+
+      function stoch(kLen = 14, smoothK = 3, dLen = 3) {
+        const hh = highest(high, kLen);
+        const ll = lowest(low, kLen);
+        const rawK = new Float64Array(len);
+        rawK.fill(NaN);
+        for (let i = 0; i < len; i++) {
+          const rng = hh[i] - ll[i];
+          rawK[i] = rng > 0 ? ((close[i] - ll[i]) / rng) * 100 : 50;
+        }
+        const k = smoothK > 1 ? sma(rawK, smoothK) : rawK;
+        const d = sma(k, dLen);
+        return { k, d, rawK };
+      }
+
+      function pivothigh(a, b, c) {
+        let src = high, left = 5, right = 5;
+        if (typeof a === 'number') { left = a; right = b == null ? a : b; }
+        else { src = a || high; left = b == null ? 5 : b; right = c == null ? left : c; }
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = left; i < len - right; i++) {
+          const val = src[i];
+          if (Number.isNaN(val)) continue;
+          let ok = true;
+          for (let j = 1; j <= left; j++) if (src[i - j] >= val) { ok = false; break; }
+          if (!ok) continue;
+          for (let j = 1; j <= right; j++) if (src[i + j] > val) { ok = false; break; }
+          if (ok) out[i + right] = val; // Confirmado en barra i + right (sin repaint, 1:1 Pine)
+        }
+        return out;
+      }
+
+      function pivotlow(a, b, c) {
+        let src = low, left = 5, right = 5;
+        if (typeof a === 'number') { left = a; right = b == null ? a : b; }
+        else { src = a || low; left = b == null ? 5 : b; right = c == null ? left : c; }
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = left; i < len - right; i++) {
+          const val = src[i];
+          if (Number.isNaN(val)) continue;
+          let ok = true;
+          for (let j = 1; j <= left; j++) if (src[i - j] <= val) { ok = false; break; }
+          if (!ok) continue;
+          for (let j = 1; j <= right; j++) if (src[i + j] < val) { ok = false; break; }
+          if (ok) out[i + right] = val;
+        }
+        return out;
+      }
+
+      function change(src, step = 1) {
+        const s = typeof src === 'number' ? close : (src || close);
+        const n = typeof src === 'number' ? src : step;
+        const out = new Float64Array(len);
+        out.fill(NaN);
+        for (let i = n; i < len; i++) out[i] = s[i] - s[i - n];
+        return out;
+      }
+
+      function crossover(s1, s2, idx) {
+        const get = (s, i) => (typeof s === 'number' ? s : s[i]);
+        if (typeof idx === 'number') {
+          if (idx < 1) return false;
+          return get(s1, idx - 1) <= get(s2, idx - 1) && get(s1, idx) > get(s2, idx);
+        }
+        const out = new Uint8Array(len);
+        for (let i = 1; i < len; i++) {
+          if (get(s1, i - 1) <= get(s2, i - 1) && get(s1, i) > get(s2, i)) out[i] = 1;
+        }
+        return out;
+      }
+
+      function crossunder(s1, s2, idx) {
+        const get = (s, i) => (typeof s === 'number' ? s : s[i]);
+        if (typeof idx === 'number') {
+          if (idx < 1) return false;
+          return get(s1, idx - 1) >= get(s2, idx - 1) && get(s1, idx) < get(s2, idx);
+        }
+        const out = new Uint8Array(len);
+        for (let i = 1; i < len; i++) {
+          if (get(s1, i - 1) >= get(s2, i - 1) && get(s1, i) < get(s2, i)) out[i] = 1;
+        }
+        return out;
+      }
+
+      return {
+        sma, ema, rma, wma, hma, vwma, dema, tema, tr, atr, rsi, stdev,
+        bb, macd, highest, lowest, linreg, supertrend, donchian, keltner,
+        stoch, pivothigh, pivotlow, change, crossover, crossunder, nz, na
+      };
+    }
+
+    // --------------------------------------------------------------------------
+    // 3. CAPA CANVAS 2D HD SINCRONIZADA CON CHART1 (FILLS / BOXES / LABELS / SHAPES)
+    // --------------------------------------------------------------------------
+    function ensureOverlayCanvas() {
+      if (typeof c1 === 'undefined' || !c1) return false;
+      if (_canvasEl && _canvasEl.isConnected) return true;
+
+      if (getComputedStyle(c1).position === 'static') c1.style.position = 'relative';
+
+      _canvasEl = document.createElement('canvas');
+      _canvasEl.id = 'sv5-ind-canvas';
+      _canvasEl.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4;';
+      c1.appendChild(_canvasEl);
+      _ctx = _canvasEl.getContext('2d');
+
+      const syncResize = () => {
+        if (!_canvasEl || !c1) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = c1.clientWidth || 800;
+        const h = c1.clientHeight || 500;
+        if (_canvasEl.width !== Math.round(w * dpr) || _canvasEl.height !== Math.round(h * dpr)) {
+          _canvasEl.width = Math.round(w * dpr);
+          _canvasEl.height = Math.round(h * dpr);
+        }
+        scheduleCanvasRedraw();
+      };
+
+      syncResize();
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(syncResize).observe(c1);
+      }
+      window.addEventListener('resize', syncResize);
+
+      if (typeof chart1 !== 'undefined' && chart1 && chart1.timeScale) {
+        chart1.timeScale().subscribeVisibleLogicalRangeChange(scheduleCanvasRedraw);
+      }
+
+      // Redibujo instantáneo también al arrastrar escala vertical de precios o hacer zoom
+      c1.addEventListener('pointerdown', () => { _draggingChart = true; }, { passive: true });
+      window.addEventListener('pointerup', () => { if (_draggingChart) { _draggingChart = false; scheduleCanvasRedraw(); } }, { passive: true });
+      c1.addEventListener('pointermove', (ev) => { if (_draggingChart || ev.buttons === 1) scheduleCanvasRedraw(); }, { passive: true });
+      c1.addEventListener('wheel', scheduleCanvasRedraw, { passive: true });
+
+      return true;
+    }
+
+    function scheduleCanvasRedraw() {
+      if (_rafId) return;
+      _rafId = requestAnimationFrame(() => {
+        _rafId = null;
+        redrawCanvasOverlay();
+      });
+    }
+
+    function barToX(idx, bars) {
+      try {
+        if (typeof chart1.timeScale().logicalToCoordinate === 'function') {
+          const x = chart1.timeScale().logicalToCoordinate(idx);
+          if (x !== null && !Number.isNaN(x)) return x;
+        }
+      } catch (_) {}
+      if (idx >= 0 && idx < bars.length) {
+        try { return chart1.timeScale().timeToCoordinate(bars[idx].time); } catch (_) {}
+      }
+      return null;
+    }
+
+    function priceToY(price) {
+      if (price == null || Number.isNaN(price)) return null;
+      try { return candleSeries1.priceToCoordinate(price); } catch (_) { return null; }
+    }
+
+    function redrawCanvasOverlay() {
+      if (!_canvasEl || !_ctx || typeof chart1 === 'undefined' || typeof candleSeries1 === 'undefined') return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = c1.clientWidth || 800;
+      const cssH = c1.clientHeight || 500;
+      if (_canvasEl.width !== Math.round(cssW * dpr) || _canvasEl.height !== Math.round(cssH * dpr)) {
+        _canvasEl.width = Math.round(cssW * dpr);
+        _canvasEl.height = Math.round(cssH * dpr);
+      }
+
+      _ctx.save();
+      _ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      _ctx.clearRect(0, 0, cssW, cssH);
+
+      if (mounted.size === 0) { _ctx.restore(); return; }
+
+      const bars = getChartCandles();
+      if (!bars.length) { _ctx.restore(); return; }
+
+      const visRange = chart1.timeScale().getVisibleLogicalRange();
+      if (!visRange) { _ctx.restore(); return; }
+
+      const fromIdx = Math.max(0, Math.floor(visRange.from) - 3);
+      const toIdx = Math.min(bars.length - 1, Math.ceil(visRange.to) + 3);
+
+      // Recortar estrictamente al área de velas (sin invadir escala derecha ni barra de tiempo)
+      let rightScaleW = 72;
+      try {
+        const ps = chart1.priceScale('right');
+        if (ps && typeof ps.width === 'function') rightScaleW = Math.max(ps.width(), 56);
+      } catch (_) {}
+      const plotW = Math.max(10, cssW - rightScaleW);
+      const plotH = Math.max(10, cssH - 26);
+
+      _ctx.beginPath();
+      _ctx.rect(0, 0, plotW, plotH);
+      _ctx.clip();
+
+      const xSampleA = barToX(Math.min(fromIdx + 1, bars.length - 1), bars);
+      const xSampleB = barToX(Math.min(fromIdx + 2, bars.length - 1), bars);
+      const barSpacing = (xSampleA !== null && xSampleB !== null) ? Math.max(2, Math.abs(xSampleB - xSampleA)) : 8;
+
+      for (const entry of mounted.values()) {
+        if (!entry.visible || !entry.canvasOps || !entry.canvasOps.length) continue;
+
+        for (const op of entry.canvasOps) {
+          if (op.type === 'bg') {
+            drawBgOp(_ctx, op, fromIdx, toIdx, bars, plotH, barSpacing);
+          } else if (op.type === 'fill') {
+            drawFillOp(_ctx, op, fromIdx, toIdx, bars);
+          } else if (op.type === 'box') {
+            drawBoxOp(_ctx, op, visRange, bars, plotW);
+          } else if (op.type === 'line') {
+            drawLineOp(_ctx, op, visRange, bars, plotW);
+          } else if (op.type === 'shape') {
+            drawShapeOp(_ctx, op, fromIdx, toIdx, bars);
+          } else if (op.type === 'label') {
+            drawLabelOp(_ctx, op, visRange, bars);
+          }
+        }
+      }
+
+      _ctx.restore();
+    }
+
+    function drawBgOp(ctx, op, fromIdx, toIdx, bars, plotH, barW) {
+      const half = barW * 0.5;
+      for (let i = fromIdx; i <= toIdx; i++) {
+        const col = op.colors[i];
+        if (!col) continue;
+        const x = barToX(i, bars);
+        if (x === null) continue;
+        ctx.fillStyle = col;
+        ctx.fillRect(x - half, 0, barW + 0.6, plotH);
+      }
+    }
+
+    function drawFillOp(ctx, op, fromIdx, toIdx, bars) {
+      const a = op.seriesA, b = op.seriesB;
+      let segColor = null;
+      let ptsTop = [], ptsBot = [];
+
+      const flush = () => {
+        if (ptsTop.length >= 2 && segColor) {
+          ctx.beginPath();
+          ctx.moveTo(ptsTop[0].x, ptsTop[0].y);
+          for (let k = 1; k < ptsTop.length; k++) ctx.lineTo(ptsTop[k].x, ptsTop[k].y);
+          for (let k = ptsBot.length - 1; k >= 0; k--) ctx.lineTo(ptsBot[k].x, ptsBot[k].y);
+          ctx.closePath();
+          ctx.fillStyle = segColor;
+          ctx.fill();
+        }
+        ptsTop = []; ptsBot = [];
+      };
+
+      for (let i = fromIdx; i <= toIdx; i++) {
+        const va = a[i], vb = b[i];
+        if (va == null || vb == null || Number.isNaN(va) || Number.isNaN(vb)) {
+          flush(); segColor = null; continue;
+        }
+        const x = barToX(i, bars);
+        const ya = priceToY(va);
+        const yb = priceToY(vb);
+        if (x === null || ya === null || yb === null) { flush(); segColor = null; continue; }
+
+        let col = op.color;
+        if (Array.isArray(op.color)) col = op.color[i];
+        else if (op.bullColor && op.bearColor) col = va >= vb ? op.bullColor : op.bearColor;
+
+        if (!col) { flush(); segColor = null; continue; }
+        if (segColor !== null && col !== segColor) {
+          ptsTop.push({ x, y: ya });
+          ptsBot.push({ x, y: yb });
+          flush();
+        }
+        segColor = col;
+        ptsTop.push({ x, y: ya });
+        ptsBot.push({ x, y: yb });
+      }
+      flush();
+    }
+
+    function drawBoxOp(ctx, op, visRange, bars, plotW) {
+      if (op.endIdx < visRange.from - 5 && !op.extendRight) return;
+      if (op.startIdx > visRange.to + 5) return;
+      const x1 = barToX(op.startIdx, bars);
+      const x2 = op.extendRight ? plotW : barToX(op.endIdx, bars);
+      const y1 = priceToY(op.top);
+      const y2 = priceToY(op.bottom);
+      if (x1 === null || x2 === null || y1 === null || y2 === null) return;
+
+      const rx = Math.min(x1, x2), ry = Math.min(y1, y2);
+      const rw = Math.max(2, Math.abs(x2 - x1)), rh = Math.max(2, Math.abs(y2 - y1));
+
+      if (op.bgColor) {
+        ctx.fillStyle = op.bgColor;
+        ctx.fillRect(rx, ry, rw, rh);
+      }
+      if (op.borderColor && op.borderWidth > 0) {
+        ctx.save();
+        ctx.strokeStyle = op.borderColor;
+        ctx.lineWidth = op.borderWidth;
+        if (op.borderStyle === 'dashed') ctx.setLineDash([5, 4]);
+        else if (op.borderStyle === 'dotted') ctx.setLineDash([2, 3]);
+        ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+        ctx.restore();
+      }
+      if (op.text) {
+        ctx.save();
+        ctx.font = `600 ${op.textSize || 11}px ui-sans-serif, system-ui, sans-serif`;
+        ctx.fillStyle = op.textColor || '#e2e8f0';
+        ctx.textAlign = op.textAlign || 'center';
+        ctx.textBaseline = 'middle';
+        const tx = op.textAlign === 'left' ? rx + 6 : (op.textAlign === 'right' ? rx + rw - 6 : rx + rw / 2);
+        ctx.fillText(op.text, tx, ry + rh / 2);
+        ctx.restore();
+      }
+    }
+
+    function drawLineOp(ctx, op, visRange, bars, plotW) {
+      if (!op.extendRight && Math.max(op.x1, op.x2) < visRange.from - 5) return;
+      if (!op.extendLeft && Math.min(op.x1, op.x2) > visRange.to + 5) return;
+      let px1 = barToX(op.x1, bars), px2 = barToX(op.x2, bars);
+      let py1 = priceToY(op.y1), py2 = priceToY(op.y2);
+      if (px1 === null || px2 === null || py1 === null || py2 === null) return;
+
+      if (op.extendRight && px2 !== px1) {
+        const slope = (py2 - py1) / (px2 - px1);
+        py2 = py1 + slope * (plotW - px1);
+        px2 = plotW;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.strokeStyle = op.color || '#38bdf8';
+      ctx.lineWidth = op.width || 1.5;
+      if (op.style === 'dashed') ctx.setLineDash([6, 4]);
+      else if (op.style === 'dotted') ctx.setLineDash([2, 3]);
+      ctx.moveTo(px1, py1);
+      ctx.lineTo(px2, py2);
+      ctx.stroke();
+      if (op.text) {
+        ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+        ctx.fillStyle = op.textColor || op.color || '#e2e8f0';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(op.text, Math.min(px2 - 4, plotW - 6), py2 - 3);
+      }
+      ctx.restore();
+    }
+
+    function drawShapeOp(ctx, op, fromIdx, toIdx, bars) {
+      const szMap = { tiny: 4, small: 5.5, normal: 7, large: 9.5 };
+      const r = szMap[op.size] || 6;
+      for (const idx of op.indices) {
+        if (idx < fromIdx || idx > toIdx) continue;
+        const x = barToX(idx, bars);
+        if (x === null) continue;
+        let y;
+        if (op.location === 'abovebar') {
+          const base = priceToY(bars[idx].high);
+          if (base === null) continue;
+          y = base - (r + 7);
+        } else if (op.location === 'price' && op.prices && op.prices[idx] != null) {
+          y = priceToY(op.prices[idx]);
+          if (y === null) continue;
+        } else {
+          const base = priceToY(bars[idx].low);
+          if (base === null) continue;
+          y = base + (r + 7);
+        }
+
+        const col = Array.isArray(op.color) ? (op.color[idx] || '#10b981') : (op.color || '#10b981');
+        ctx.save();
+        ctx.fillStyle = col;
+        ctx.strokeStyle = col;
+
+        const st = op.style || 'triangleUp';
+        if (st === 'triangleUp' || st === 'arrowUp') {
+          ctx.beginPath();
+          ctx.moveTo(x, y - r);
+          ctx.lineTo(x - r, y + r * 0.85);
+          ctx.lineTo(x + r, y + r * 0.85);
+          ctx.closePath();
+          ctx.fill();
+        } else if (st === 'triangleDown' || st === 'arrowDown') {
+          ctx.beginPath();
+          ctx.moveTo(x, y + r);
+          ctx.lineTo(x - r, y - r * 0.85);
+          ctx.lineTo(x + r, y - r * 0.85);
+          ctx.closePath();
+          ctx.fill();
+        } else if (st === 'circle') {
+          ctx.beginPath();
+          ctx.arc(x, y, r * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (st === 'diamond') {
+          ctx.beginPath();
+          ctx.moveTo(x, y - r);
+          ctx.lineTo(x + r, y);
+          ctx.lineTo(x, y + r);
+          ctx.lineTo(x - r, y);
+          ctx.closePath();
+          ctx.fill();
+        } else if (st === 'cross') {
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(x - r * 0.7, y - r * 0.7); ctx.lineTo(x + r * 0.7, y + r * 0.7);
+          ctx.moveTo(x + r * 0.7, y - r * 0.7); ctx.lineTo(x - r * 0.7, y + r * 0.7);
+          ctx.stroke();
+        } else {
+          ctx.fillRect(x - r * 0.7, y - r * 0.7, r * 1.4, r * 1.4);
+        }
+
+        if (op.text) {
+          ctx.font = '700 10px ui-sans-serif, system-ui, sans-serif';
+          ctx.fillStyle = op.textColor || col;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = op.location === 'abovebar' ? 'bottom' : 'top';
+          ctx.fillText(op.text, x, op.location === 'abovebar' ? y - r - 2 : y + r + 2);
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawLabelOp(ctx, op, visRange, bars) {
+      if (op.idx < visRange.from - 3 || op.idx > visRange.to + 3) return;
+      const x = barToX(op.idx, bars);
+      const y = priceToY(op.price);
+      if (x === null || y === null) return;
+
+      const text = String(op.text || '');
+      ctx.save();
+      ctx.font = `700 ${op.fontSize || 11}px ui-sans-serif, system-ui, sans-serif`;
+      const lines = text.split('\n');
+      const padX = 7, padY = 4, lh = (op.fontSize || 11) + 4;
+      let maxW = 0;
+      for (const ln of lines) maxW = Math.max(maxW, ctx.measureText(ln).width);
+      const bw = maxW + padX * 2;
+      const bh = lines.length * lh + padY * 2 - 2;
+      const tail = 6;
+
+      let bx = x - bw / 2;
+      let by = op.style === 'down' ? (y - bh - tail - 3) : (y + tail + 3);
+      if (op.style === 'center') by = y - bh / 2;
+
+      const rad = 5;
+      ctx.fillStyle = op.color || '#0284c7';
+      ctx.beginPath();
+      ctx.moveTo(bx + rad, by);
+      ctx.lineTo(bx + bw - rad, by);
+      ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + rad);
+      ctx.lineTo(bx + bw, by + bh - rad);
+      ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - rad, by + bh);
+      ctx.lineTo(bx + rad, by + bh);
+      ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - rad);
+      ctx.lineTo(bx, by + rad);
+      ctx.quadraticCurveTo(bx, by, bx + rad, by);
+      ctx.closePath();
+      ctx.fill();
+
+      if (op.style === 'down') {
+        ctx.beginPath();
+        ctx.moveTo(x - 5, by + bh);
+        ctx.lineTo(x + 5, by + bh);
+        ctx.lineTo(x, by + bh + tail);
+        ctx.closePath();
+        ctx.fill();
+      } else if (op.style !== 'center') {
+        ctx.beginPath();
+        ctx.moveTo(x - 5, by);
+        ctx.lineTo(x + 5, by);
+        ctx.lineTo(x, by - tail);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      if (op.borderColor) {
+        ctx.strokeStyle = op.borderColor;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      }
+
+      ctx.fillStyle = op.textColor || '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let k = 0; k < lines.length; k++) {
+        ctx.fillText(lines[k], bx + bw / 2, by + padY + lh * k + lh * 0.45);
+      }
+      ctx.restore();
+    }
+
+    // --------------------------------------------------------------------------
+    // 4. COMPILADOR + EJECUTOR DE INDICADORES (SOPORTA 1,000–2,000+ LÍNEAS)
+    // --------------------------------------------------------------------------
+    function resolveLineStyle(style) {
+      if (typeof LightweightCharts === 'undefined' || !LightweightCharts.LineStyle) return 0;
+      const LS = LightweightCharts.LineStyle;
+      if (typeof style === 'number') return style;
+      if (style === 'dotted') return LS.Dotted;
+      if (style === 'dashed') return LS.Dashed;
+      if (style === 'largeDashed') return LS.LargeDashed;
+      return LS.Solid;
+    }
+
+    function compileIndicator(code, opts) {
+      const bars = getChartCandles();
+      if (!bars.length) {
+        return { ok: false, error: 'No hay velas cargadas en el gráfico principal.' };
+      }
+
+      const t0 = performance.now();
+      const len = bars.length;
+      const open = new Float64Array(len), high = new Float64Array(len);
+      const low = new Float64Array(len), close = new Float64Array(len);
+      const volume = new Float64Array(len), time = new Array(len);
+      const hl2 = new Float64Array(len), hlc3 = new Float64Array(len), ohlc4 = new Float64Array(len);
+
+      for (let i = 0; i < len; i++) {
+        const b = bars[i];
+        open[i] = b.open; high[i] = b.high; low[i] = b.low; close[i] = b.close;
+        volume[i] = b.volume || b.tick_volume || 0;
+        time[i] = b.time;
+        hl2[i] = (b.high + b.low) * 0.5;
+        hlc3[i] = (b.high + b.low + b.close) / 3;
+        ohlc4[i] = (b.open + b.high + b.low + b.close) * 0.25;
+      }
+
+      const ta = createTALibrary({ open, high, low, close, volume, len });
+      const plots = [];
+      const hlines = [];
+      const canvasOps = [];
+      const tables = [];
+
+      const indicatorMeta = { title: (opts && opts.name) || 'Indicador', overlay: true };
+      const indicator = (title, cfg) => {
+        if (typeof title === 'string') indicatorMeta.title = title;
+        if (cfg && typeof cfg === 'object') Object.assign(indicatorMeta, cfg);
+      };
+
+      const input = (name, defVal) => defVal;
+      input.int = (defVal) => defVal;
+      input.float = (defVal) => defVal;
+      input.bool = (defVal) => defVal;
+      input.string = (defVal) => defVal;
+      input.color = (defVal) => defVal;
+      input.source = (defVal) => defVal || close;
+
+      const color = {
+        new: (hex, transp = 0) => {
+          const alpha = Math.max(0, Math.min(1, 1 - transp / 100));
+          if (typeof hex === 'string' && hex.startsWith('#') && (hex.length === 7 || hex.length === 4)) {
+            let r, g, b;
+            if (hex.length === 4) {
+              r = parseInt(hex[1] + hex[1], 16); g = parseInt(hex[2] + hex[2], 16); b = parseInt(hex[3] + hex[3], 16);
+            } else {
+              r = parseInt(hex.slice(1, 3), 16); g = parseInt(hex.slice(3, 5), 16); b = parseInt(hex.slice(5, 7), 16);
+            }
+            return `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+          }
+          return hex;
+        },
+        green: '#10b981', red: '#f43f5e', blue: '#38bdf8', yellow: '#eab308',
+        orange: '#f97316', purple: '#a855f7', aqua: '#06b6d4', white: '#f8fafc',
+        gray: '#94a3b8', silver: '#cbd5e1', lime: '#84cc16', fuchsia: '#d946ef', teal: '#14b8a6'
+      };
+
+      const plot = (series, cfg = {}) => {
+        if (!series || typeof series.length !== 'number') return series;
+        const p = Object.assign({
+          kind: 'line',
+          title: '',
+          color: '#38bdf8',
+          lineWidth: 2,
+          lineStyle: 'solid',
+          overlay: indicatorMeta.overlay,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          crosshairMarkerVisible: true,
+          offset: 0
+        }, typeof cfg === 'string' ? { color: cfg } : cfg);
+        plots.push({ series, opts: p });
+        return series;
+      };
+
+      const plotHist = (series, cfg = {}) => {
+        if (!series || typeof series.length !== 'number') return series;
+        const p = Object.assign({
+          kind: 'histogram',
+          title: '',
+          color: '#10b981',
+          overlay: false,
+          priceLineVisible: false,
+          lastValueVisible: true
+        }, cfg);
+        plots.push({ series, opts: p });
+        return series;
+      };
+
+      const plotArea = (series, cfg = {}) => {
+        if (!series || typeof series.length !== 'number') return series;
+        const p = Object.assign({
+          kind: 'area',
+          title: '',
+          lineColor: '#38bdf8',
+          topColor: 'rgba(56,189,248,0.28)',
+          bottomColor: 'rgba(56,189,248,0.02)',
+          lineWidth: 2,
+          overlay: indicatorMeta.overlay,
+          priceLineVisible: false,
+          lastValueVisible: true
+        }, cfg);
+        plots.push({ series, opts: p });
+        return series;
+      };
+
+      const plotFill = (seriesA, seriesB, cfg = {}) => {
+        if (!seriesA || !seriesB) return;
+        const o = typeof cfg === 'string' ? { color: cfg } : (cfg || {});
+        canvasOps.push({
+          type: 'fill',
+          seriesA, seriesB,
+          color: o.color || (o.bullColor ? null : 'rgba(56,189,248,0.14)'),
+          bullColor: o.bullColor || null,
+          bearColor: o.bearColor || null
+        });
+      };
+
+      const plotShape = (condOrIdx, cfg = {}) => {
+        const indices = [];
+        if (typeof condOrIdx === 'number') {
+          if (condOrIdx >= 0 && condOrIdx < len) indices.push(condOrIdx);
+        } else if (condOrIdx && typeof condOrIdx.length === 'number') {
+          for (let i = 0; i < Math.min(len, condOrIdx.length); i++) {
+            if (condOrIdx[i]) indices.push(i);
+          }
+        }
+        if (!indices.length) return;
+        canvasOps.push({
+          type: 'shape',
+          indices,
+          style: cfg.style || 'triangleUp',
+          location: cfg.location || 'belowbar',
+          color: cfg.color || '#10b981',
+          text: cfg.text || '',
+          textColor: cfg.textColor || '',
+          size: cfg.size || 'normal',
+          prices: cfg.prices || null
+        });
+      };
+
+      const plotLabel = (idx, price, text, cfg = {}) => {
+        if (idx == null || price == null || Number.isNaN(price)) return;
+        canvasOps.push({
+          type: 'label',
+          idx, price, text,
+          style: cfg.style || 'up',
+          color: cfg.color || '#0284c7',
+          textColor: cfg.textColor || '#ffffff',
+          borderColor: cfg.borderColor || null,
+          fontSize: cfg.fontSize || 11
+        });
+      };
+
+      const plotBox = (startIdx, top, endIdx, bottom, cfg = {}) => {
+        if (startIdx == null || endIdx == null || Number.isNaN(top) || Number.isNaN(bottom)) return;
+        canvasOps.push({
+          type: 'box',
+          startIdx, top, endIdx, bottom,
+          bgColor: cfg.bgColor || cfg.color || 'rgba(56,189,248,0.16)',
+          borderColor: cfg.borderColor || 'rgba(56,189,248,0.65)',
+          borderWidth: cfg.borderWidth != null ? cfg.borderWidth : 1,
+          borderStyle: cfg.borderStyle || 'solid',
+          extendRight: !!cfg.extendRight,
+          text: cfg.text || '',
+          textColor: cfg.textColor || '#e2e8f0',
+          textAlign: cfg.textAlign || 'center',
+          textSize: cfg.textSize || 11
+        });
+      };
+
+      const plotLine = (x1, y1, x2, y2, cfg = {}) => {
+        if (x1 == null || x2 == null || Number.isNaN(y1) || Number.isNaN(y2)) return;
+        canvasOps.push({
+          type: 'line',
+          x1, y1, x2, y2,
+          color: cfg.color || '#f59e0b',
+          width: cfg.width || cfg.lineWidth || 1.5,
+          style: cfg.style || 'solid',
+          extendRight: !!cfg.extendRight,
+          extendLeft: !!cfg.extendLeft,
+          text: cfg.text || '',
+          textColor: cfg.textColor || null
+        });
+      };
+
+      const plotHLine = (price, cfg = {}) => {
+        if (price == null || Number.isNaN(price)) return;
+        hlines.push({
+          price: Number(price),
+          color: cfg.color || '#64748b',
+          lineWidth: cfg.lineWidth || 1,
+          lineStyle: resolveLineStyle(cfg.lineStyle || 'dashed'),
+          axisLabelVisible: cfg.axisLabelVisible !== false,
+          title: cfg.title || ''
+        });
+      };
+
+      const plotBg = (condOrColorArr, col) => {
+        const colors = new Array(len);
+        let hasAny = false;
+        if (condOrColorArr && typeof condOrColorArr.length === 'number') {
+          for (let i = 0; i < Math.min(len, condOrColorArr.length); i++) {
+            const v = condOrColorArr[i];
+            if (typeof v === 'string' && v) { colors[i] = v; hasAny = true; }
+            else if (v && col) { colors[i] = col; hasAny = true; }
+          }
+        }
+        if (hasAny) canvasOps.push({ type: 'bg', colors });
+      };
+
+      const plotTable = (position, rows, cfg = {}) => {
+        if (!Array.isArray(rows) || !rows.length) return;
+        tables.push({ position: position || 'bottom-right', rows, title: cfg.title || '' });
+      };
+
+      const _Symbol = (document.getElementById('symbolSelect') && document.getElementById('symbolSelect').value) || 'EURUSD';
+
+      const argNames = [
+        'bars', 'len', 'time', 'open', 'high', 'low', 'close', 'volume',
+        'hl2', 'hlc3', 'ohlc4', '_Symbol',
+        'ta', 'input', 'indicator', 'color',
+        'ema', 'sma', 'rma', 'wma', 'hma', 'vwma', 'dema', 'tema',
+        'tr', 'atr', 'rsi', 'stdev', 'bb', 'macd', 'highest', 'lowest',
+        'linreg', 'supertrend', 'donchian', 'keltner', 'stoch',
+        'pivothigh', 'pivotlow', 'change', 'crossover', 'crossunder', 'nz', 'na',
+        'plot', 'plotHist', 'plotArea', 'plotFill', 'plotShape', 'plotLabel',
+        'plotBox', 'plotLine', 'plotHLine', 'plotBg', 'plotTable'
+      ];
+      const argVals = [
+        bars, len, time, open, high, low, close, volume,
+        hl2, hlc3, ohlc4, _Symbol,
+        ta, input, indicator, color,
+        ta.ema, ta.sma, ta.rma, ta.wma, ta.hma, ta.vwma, ta.dema, ta.tema,
+        ta.tr, ta.atr, ta.rsi, ta.stdev, ta.bb, ta.macd, ta.highest, ta.lowest,
+        ta.linreg, ta.supertrend, ta.donchian, ta.keltner, ta.stoch,
+        ta.pivothigh, ta.pivotlow, ta.change, ta.crossover, ta.crossunder, ta.nz, ta.na,
+        plot, plotHist, plotArea, plotFill, plotShape, plotLabel,
+        plotBox, plotLine, plotHLine, plotBg, plotTable
+      ];
+
+      let fn;
+      try {
+        fn = new Function(...argNames, `"use strict";\n${code}`);
+      } catch (syntaxErr) {
+        return { ok: false, stage: 'syntax', error: syntaxErr.message || String(syntaxErr) };
+      }
+
+      try {
+        fn(...argVals);
+      } catch (runErr) {
+        return { ok: false, stage: 'runtime', error: runErr.message || String(runErr) };
+      }
+
+      const compileMs = +(performance.now() - t0).toFixed(1);
+      return {
+        ok: true,
+        compileMs,
+        indicatorMeta,
+        bars,
+        plots,
+        hlines,
+        canvasOps,
+        tables,
+        summary: {
+          lines: plots.length,
+          hlines: hlines.length,
+          canvasCount: canvasOps.length,
+          tables: tables.length
+        }
+      };
+    }
+
+    // --------------------------------------------------------------------------
+    // 5. MONTAR / QUITAR / OCULTAR INDICADORES ILIMITADOS EN CHART1
+    // --------------------------------------------------------------------------
+    function saveMountedIds() {
+      try {
+        const ids = Array.from(mounted.keys()).filter((id) => !id.startsWith('__ide_live__'));
+        localStorage.setItem(MOUNTED_STORAGE_KEY, JSON.stringify(ids));
+      } catch (_) {}
+    }
+
+    function unmountIndicator(id, silent) {
+      const entry = mounted.get(id);
+      if (!entry) return false;
+      for (const s of entry.nativeSeries) {
+        try { chart1.removeSeries(s); } catch (_) {}
+      }
+      for (const pl of entry.priceLines) {
+        try { candleSeries1.removePriceLine(pl); } catch (_) {}
+      }
+      mounted.delete(id);
+      saveMountedIds();
+      renderLegendHUD();
+      renderTableHUDs();
+      scheduleCanvasRedraw();
+      if (window.SV5ScriptFolders) window.SV5ScriptFolders.rerender();
+      if (!silent) showToast(`✕ Indicador "${entry.name}" quitado del gráfico`, 'info');
+      return true;
+    }
+
+    function unmountAllIndicators() {
+      const ids = Array.from(mounted.keys());
+      for (const id of ids) unmountIndicator(id, true);
+      showToast('🧹 Todos los indicadores personalizados fueron quitados del gráfico', 'info');
+    }
+
+    function toggleIndicatorVisibility(id) {
+      const entry = mounted.get(id);
+      if (!entry) return;
+      entry.visible = !entry.visible;
+      for (const s of entry.nativeSeries) {
+        try { s.applyOptions({ visible: entry.visible }); } catch (_) {}
+      }
+      renderLegendHUD();
+      renderTableHUDs();
+      scheduleCanvasRedraw();
+    }
+
+    function mountIndicator(id, name, code, opts) {
+      if (typeof chart1 === 'undefined' || typeof candleSeries1 === 'undefined') {
+        showToast('El gráfico principal chart1 no está disponible todavía.', 'err');
+        return { ok: false, error: 'chart1 no disponible' };
+      }
+      ensureOverlayCanvas();
+
+      const res = compileIndicator(code, { name });
+      if (!res.ok) {
+        showToast(`❌ Error (${res.stage}): ${res.error}`, 'err');
+        return res;
+      }
+
+      const totalVisuals = res.plots.length + res.hlines.length + res.canvasOps.length + res.tables.length;
+      if (totalVisuals === 0) {
+        showToast(`⚠️ "${name}" compiló en ${res.compileMs} ms pero no llamó a ningún plot()/plotFill()/plotShape()/plotBox()/plotLabel().`, 'warn');
+        return res;
+      }
+
+      const prevVisible = mounted.has(id) ? mounted.get(id).visible : true;
+      if (mounted.has(id)) unmountIndicator(id, true);
+
+      const bars = res.bars;
+      const len = bars.length;
+      const pf = getPriceFormatForBars(bars);
+      const nativeSeries = [];
+      const priceLines = [];
+      let primaryColor = '#38bdf8';
+
+      for (let pIdx = 0; pIdx < res.plots.length; pIdx++) {
+        const { series, opts: po } = res.plots[pIdx];
+        if (pIdx === 0) {
+          primaryColor = Array.isArray(po.color) ? (po.color.find(Boolean) || '#38bdf8') : (po.color || po.lineColor || '#38bdf8');
+        }
+
+        const isOverlay = po.overlay !== false;
+        const scaleId = isOverlay ? 'right' : `sv5_sub_${id}_${pIdx}`;
+        const baseColor = Array.isArray(po.color) ? '#38bdf8' : (po.color || '#38bdf8');
+
+        let sObj = null;
+        if (po.kind === 'histogram') {
+          sObj = chart1.addHistogramSeries({
+            color: baseColor,
+            title: po.title || '',
+            priceScaleId: scaleId,
+            priceLineVisible: !!po.priceLineVisible,
+            lastValueVisible: po.lastValueVisible !== false,
+            visible: prevVisible
+          });
+        } else if (po.kind === 'area') {
+          sObj = chart1.addAreaSeries({
+            lineColor: po.lineColor || baseColor,
+            topColor: po.topColor || 'rgba(56,189,248,0.25)',
+            bottomColor: po.bottomColor || 'rgba(56,189,248,0.02)',
+            lineWidth: po.lineWidth || 2,
+            title: po.title || '',
+            priceScaleId: scaleId,
+            priceFormat: isOverlay ? pf : { type: 'price', precision: 2, minMove: 0.01 },
+            priceLineVisible: !!po.priceLineVisible,
+            lastValueVisible: po.lastValueVisible !== false,
+            visible: prevVisible
+          });
+        } else {
+          sObj = chart1.addLineSeries({
+            color: baseColor,
+            lineWidth: po.lineWidth || 2,
+            lineStyle: resolveLineStyle(po.lineStyle),
+            title: po.title || '',
+            priceScaleId: scaleId,
+            priceFormat: isOverlay ? pf : { type: 'price', precision: 2, minMove: 0.01 },
+            priceLineVisible: !!po.priceLineVisible,
+            lastValueVisible: po.lastValueVisible !== false,
+            crosshairMarkerVisible: po.crosshairMarkerVisible !== false,
+            visible: prevVisible
+          });
+        }
+
+        if (!isOverlay) {
+          try {
+            chart1.priceScale(scaleId).applyOptions({
+              scaleMargins: { top: 0.76, bottom: 0.02 },
+              borderVisible: false
+            });
+          } catch (_) {}
+        }
+
+        const offset = Math.trunc(po.offset || 0);
+        const data = new Array(len);
+        const colorIsArr = Array.isArray(po.color);
+        for (let i = 0; i < len; i++) {
+          const srcIdx = i - offset;
+          const v = (srcIdx >= 0 && srcIdx < series.length) ? series[srcIdx] : NaN;
+          if (v == null || Number.isNaN(v) || !Number.isFinite(v)) {
+            data[i] = { time: bars[i].time };
+          } else if (colorIsArr && po.color[srcIdx]) {
+            data[i] = { time: bars[i].time, value: Number(v), color: po.color[srcIdx] };
+          } else {
+            data[i] = { time: bars[i].time, value: Number(v) };
+          }
+        }
+        sObj.setData(data);
+        nativeSeries.push(sObj);
+      }
+
+      for (const hl of res.hlines) {
+        try {
+          const pl = candleSeries1.createPriceLine(hl);
+          priceLines.push(pl);
+        } catch (_) {}
+      }
+
+      mounted.set(id, {
+        id,
+        name: name || res.indicatorMeta.title || 'Indicador',
+        code,
+        color: primaryColor,
+        visible: prevVisible,
+        nativeSeries,
+        priceLines,
+        canvasOps: res.canvasOps,
+        tables: res.tables,
+        compileMs: res.compileMs,
+        summary: res.summary
+      });
+
+      _lastCandleSig = getCandleSignature(bars);
+      saveMountedIds();
+      renderLegendHUD();
+      renderTableHUDs();
+      scheduleCanvasRedraw();
+      if (window.SV5ScriptFolders) window.SV5ScriptFolders.rerender();
+
+      if (!opts || !opts.silent) {
+        showToast(
+          `📈 "${name}" añadido al gráfico (${res.compileMs} ms · ${res.plots.length} series · ${res.canvasOps.length} capas TV)`,
+          'ok'
+        );
+      }
+      return res;
+    }
+
+    function remountAllActive(silent) {
+      if (!mounted.size) return;
+      const snap = Array.from(mounted.values()).map((e) => ({ id: e.id, name: e.name, code: e.code }));
+      for (const s of snap) mountIndicator(s.id, s.name, s.code, { silent: silent !== false });
+    }
+
+    // --------------------------------------------------------------------------
+    // 6. LEYENDA FLOTANTE ESTILO TRADINGVIEW EN CHART1 + TABLAS HUD
+    // --------------------------------------------------------------------------
+    function injectEngineStyles() {
+      if (document.getElementById('sv5-ind-engine-styles')) return;
+      const st = document.createElement('style');
+      st.id = 'sv5-ind-engine-styles';
+      st.textContent = `
+        #sv5-ind-legend { position:absolute; top:38px; left:10px; z-index:20; display:none; flex-direction:column; gap:4px; max-width:min(420px,68%); pointer-events:auto; font-family:ui-sans-serif,system-ui,sans-serif; }
+        #sv5-ind-legend.has-items { display:flex; }
+        .sv5-ind-leg-head { display:inline-flex; align-items:center; gap:6px; align-self:flex-start; background:rgba(13,18,29,.84); border:1px solid rgba(56,189,248,.35); backdrop-filter:blur(4px); border-radius:6px; padding:3px 8px; font-size:10px; font-weight:700; color:#7dd3fc; cursor:pointer; user-select:none; }
+        .sv5-ind-leg-head:hover { border-color:#38bdf8; color:#e0f2fe; }
+        .sv5-ind-leg-list { display:flex; flex-direction:column; gap:3px; max-height:220px; overflow-y:auto; }
+        .sv5-ind-leg-list.is-collapsed { display:none; }
+        .sv5-ind-leg-item { display:inline-flex; align-items:center; gap:6px; background:rgba(13,18,29,.84); border:1px solid rgba(51,65,85,.75); backdrop-filter:blur(4px); border-radius:6px; padding:3px 7px; font-size:11px; color:#e2e8f0; width:fit-content; max-width:100%; }
+        .sv5-ind-leg-item.is-hidden { opacity:.48; }
+        .sv5-ind-leg-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+        .sv5-ind-leg-name { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:210px; }
+        .sv5-ind-leg-ms { font-size:9px; color:#94a3b8; font-family:ui-monospace,Menlo,monospace; }
+        .sv5-ind-leg-btn { border:none; background:transparent; color:#94a3b8; cursor:pointer; font-size:11px; padding:1px 3px; border-radius:4px; line-height:1; }
+        .sv5-ind-leg-btn:hover { background:rgba(148,163,184,.2); color:#fff; }
+        .sv5-ind-leg-btn.btn-x:hover { background:rgba(244,63,94,.3); color:#fda4af; }
+
+        .sv5-ind-table-hud { position:absolute; z-index:18; background:rgba(11,15,25,.88); border:1px solid #29354d; border-radius:7px; padding:6px 8px; backdrop-filter:blur(4px); color:#e2e8f0; font-family:ui-monospace,Menlo,monospace; font-size:11px; pointer-events:none; box-shadow:0 8px 24px rgba(0,0,0,.5); }
+        .sv5-ind-table-hud table { border-collapse:collapse; }
+        .sv5-ind-table-hud td { padding:2px 7px; border:1px solid rgba(51,65,85,.45); white-space:nowrap; }
+        .sv5-ind-table-title { font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:700; color:#7dd3fc; margin-bottom:4px; text-transform:uppercase; }
+
+        .sv5-tvf-act-compile { background:rgba(245,158,11,.15); border-color:rgba(245,158,11,.45); color:#fde68a; }
+        .sv5-tvf-act-compile:hover { background:#d97706; border-color:#f59e0b; color:#fff; }
+        .sv5-tvf-act-chart { background:rgba(16,185,129,.16); border-color:rgba(16,185,129,.45); color:#a7f3d0; }
+        .sv5-tvf-act-chart:hover { background:#059669; border-color:#10b981; color:#fff; }
+        .sv5-tvf-act-chart.is-mounted { background:#059669; border-color:#34d399; color:#fff; }
+        .sv5-tvf-act-chart.is-mounted:hover { background:#be123c; border-color:#fb7185; color:#fff; }
+      `;
+      document.head.appendChild(st);
+    }
+
+    let _legendCollapsed = false;
+    function renderLegendHUD() {
+      if (typeof c1 === 'undefined' || !c1) return;
+      let leg = document.getElementById('sv5-ind-legend');
+      if (!leg) {
+        leg = document.createElement('div');
+        leg.id = 'sv5-ind-legend';
+        c1.appendChild(leg);
+      }
+
+      if (mounted.size === 0) {
+        leg.classList.remove('has-items');
+        leg.innerHTML = '';
+        return;
+      }
+
+      leg.classList.add('has-items');
+      leg.innerHTML = '';
+
+      const head = document.createElement('div');
+      head.className = 'sv5-ind-leg-head';
+      head.innerHTML = `<span>📈 Indicadores TV (${mounted.size}) ${_legendCollapsed ? '▸' : '▾'}</span>`;
+      head.addEventListener('click', () => { _legendCollapsed = !_legendCollapsed; renderLegendHUD(); });
+      if (mounted.size >= 2) {
+        const clearBtn = document.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.className = 'sv5-ind-leg-btn btn-x';
+        clearBtn.textContent = '🧹';
+        clearBtn.title = 'Quitar todos los indicadores del gráfico';
+        clearBtn.addEventListener('click', (ev) => { ev.stopPropagation(); unmountAllIndicators(); });
+        head.appendChild(clearBtn);
+      }
+      leg.appendChild(head);
+
+      const list = document.createElement('div');
+      list.className = 'sv5-ind-leg-list' + (_legendCollapsed ? ' is-collapsed' : '');
+
+      for (const entry of mounted.values()) {
+        const row = document.createElement('div');
+        row.className = 'sv5-ind-leg-item' + (entry.visible ? '' : ' is-hidden');
+
+        const dot = document.createElement('span');
+        dot.className = 'sv5-ind-leg-dot';
+        dot.style.background = entry.color;
+        row.appendChild(dot);
+
+        const nm = document.createElement('span');
+        nm.className = 'sv5-ind-leg-name';
+        nm.title = entry.name;
+        nm.textContent = entry.name;
+        row.appendChild(nm);
+
+        const ms = document.createElement('span');
+        ms.className = 'sv5-ind-leg-ms';
+        ms.textContent = `${entry.compileMs}ms`;
+        row.appendChild(ms);
+
+        const eye = document.createElement('button');
+        eye.type = 'button';
+        eye.className = 'sv5-ind-leg-btn';
+        eye.title = entry.visible ? 'Ocultar en gráfico' : 'Mostrar en gráfico';
+        eye.textContent = entry.visible ? '👁️' : '🙈';
+        eye.addEventListener('click', () => toggleIndicatorVisibility(entry.id));
+        row.appendChild(eye);
+
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'sv5-ind-leg-btn';
+        edit.title = 'Abrir código en el IDE';
+        edit.textContent = '📝';
+        edit.addEventListener('click', () => {
+          if (window.SV5ScriptFolders) {
+            window.SV5ScriptFolders.loadIntoIDE(entry.code, 'indicators', { id: entry.id, name: entry.name });
+            showToast(`📝 Código de "${entry.name}" cargado en el IDE`, 'info');
+          }
+        });
+        row.appendChild(edit);
+
+        const rem = document.createElement('button');
+        rem.type = 'button';
+        rem.className = 'sv5-ind-leg-btn btn-x';
+        rem.title = 'Quitar del gráfico';
+        rem.textContent = '✕';
+        rem.addEventListener('click', () => unmountIndicator(entry.id));
+        row.appendChild(rem);
+
+        list.appendChild(row);
+      }
+
+      leg.appendChild(list);
+    }
+
+    function renderTableHUDs() {
+      if (typeof c1 === 'undefined' || !c1) return;
+      c1.querySelectorAll('.sv5-ind-table-hud').forEach((el) => el.remove());
+
+      const posOffsets = { 'top-right': 44, 'bottom-right': 38, 'bottom-left': 38, 'top-left': 120 };
+      for (const entry of mounted.values()) {
+        if (!entry.visible || !entry.tables || !entry.tables.length) continue;
+        for (const tb of entry.tables) {
+          const box = document.createElement('div');
+          box.className = 'sv5-ind-table-hud';
+          const pos = tb.position || 'bottom-right';
+          if (pos === 'top-right') { box.style.top = posOffsets[pos] + 'px'; box.style.right = '82px'; }
+          else if (pos === 'bottom-left') { box.style.bottom = posOffsets[pos] + 'px'; box.style.left = '12px'; }
+          else if (pos === 'top-left') { box.style.top = posOffsets[pos] + 'px'; box.style.left = '12px'; }
+          else { box.style.bottom = posOffsets[pos] + 'px'; box.style.right = '82px'; }
+          posOffsets[pos] = (posOffsets[pos] || 40) + 90;
+
+          let html = tb.title ? `<div class="sv5-ind-table-title">${escHtml(tb.title)}</div>` : '';
+          html += '<table>';
+          for (const r of tb.rows) {
+            html += '<tr>';
+            for (const cell of r) {
+              if (cell && typeof cell === 'object') {
+                const bg = cell.bg ? `background:${cell.bg};` : '';
+                const col = cell.color ? `color:${cell.color};` : '';
+                html += `<td style="${bg}${col}">${escHtml(cell.text)}</td>`;
+              } else {
+                html += `<td>${escHtml(cell)}</td>`;
+              }
+            }
+            html += '</tr>';
+          }
+          html += '</table>';
+          box.innerHTML = html;
+          c1.appendChild(box);
+        }
+      }
+    }
+
+    // --------------------------------------------------------------------------
+    // 7. INTEGRACIÓN CON CARPETA DE INDICADORES (PASO 1) + BOTÓN DIRECTO EN IDE
+    // --------------------------------------------------------------------------
+    const DEMO_TV_INDICATOR_CODE = `// ============================================================================
+// DEMO TRADINGVIEW PRO — EMA 200 DINÁMICA + NUBE BOLLINGER + SEÑALES + TABLA
+// Prueba 1:1 del Motor Híbrido (Lightweight Charts v4 + Canvas HD 2D)
+// ============================================================================
+indicator("TV Pro: EMA 200 + Nube BB + Señales", { overlay: true });
+
+const ema200 = ta.ema(close, 200);
+const ema21  = ta.ema(close, 21);
+const bands  = ta.bb(close, 20, 2.0);
+const rsi14  = ta.rsi(close, 14);
+
+// 1) Color dinámico estilo TradingView según pendiente de EMA 200
+const emaColor = new Array(len);
+for (let i = 1; i < len; i++) {
+  emaColor[i] = ema200[i] >= ema200[i - 1] ? '#10b981' : '#f43f5e';
+}
+plot(ema200, { title: 'EMA 200', color: emaColor, lineWidth: 2 });
+plot(ema21,  { title: 'EMA 21',  color: '#38bdf8', lineWidth: 1.5 });
+plot(bands.upper, { title: 'BB Sup', color: 'rgba(148,163,184,0.65)', lineWidth: 1, lineStyle: 'dashed' });
+plot(bands.lower, { title: 'BB Inf', color: 'rgba(148,163,184,0.65)', lineWidth: 1, lineStyle: 'dashed' });
+
+// 2) Relleno de nube semitransparente 1:1 TradingView (Canvas HD 2D)
+plotFill(bands.upper, bands.lower, { color: 'rgba(56, 189, 248, 0.10)' });
+
+// 3) Señales de cruce EMA 21 / EMA 200 + Etiqueta en el último cruce
+const buySig  = ta.crossover(ema21, ema200);
+const sellSig = ta.crossunder(ema21, ema200);
+plotShape(buySig,  { style: 'triangleUp',   location: 'belowbar', color: '#10b981', text: 'BUY',  size: 'normal' });
+plotShape(sellSig, { style: 'triangleDown', location: 'abovebar', color: '#f43f5e', text: 'SELL', size: 'normal' });
+
+for (let i = len - 1; i >= Math.max(1, len - 350); i--) {
+  if (buySig[i])  { plotLabel(i, low[i],  'CRUCE ALCISTA', { style: 'up',   color: '#059669' }); break; }
+  if (sellSig[i]) { plotLabel(i, high[i], 'CRUCE BAJISTA', { style: 'down', color: '#be123c' }); break; }
+}
+
+// 4) Panel HUD estilo TradingView table.new()
+const lastC = close[len - 1];
+const trendBull = lastC > ema200[len - 1];
+plotTable('bottom-right', [
+  ['Tendencia EMA200', { text: trendBull ? 'ALCISTA ▲' : 'BAJISTA ▼', color: trendBull ? '#34d399' : '#fb7185' }],
+  ['RSI (14)', { text: rsi14[len - 1].toFixed(1), color: '#7dd3fc' }]
+], { title: 'Monitor TV Pro' });
+`;
+
+    function hookIntoScriptFolders() {
+      if (!window.SV5ScriptFolders || window.__SV5_IND_HOOKED_FOLDERS__) return;
+      window.__SV5_IND_HOOKED_FOLDERS__ = true;
+
+      // 1) Botón ⚙️ Compilar en cada fila de la Carpeta de Indicadores
+      window.SV5ScriptFolders.registerRowAction(({ folder, item }) => {
+        if (folder !== 'indicators') return null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sv5-tvf-act-btn sv5-tvf-act-compile';
+        btn.textContent = '⚙️ Compilar';
+        btn.title = 'Validar y compilar indicador sin errores';
+        btn.addEventListener('click', () => {
+          const res = compileIndicator(item.code, { name: item.name });
+          if (res.ok) {
+            showToast(
+              `✅ "${item.name}" compilado OK en ${res.compileMs} ms (${res.plots.length} líneas · ${res.canvasOps.length} capas TV)`,
+              'ok'
+            );
+          } else {
+            showToast(`❌ Error (${res.stage}) en "${item.name}": ${res.error}`, 'err');
+          }
+        });
+        return btn;
+      });
+
+      // 2) Botón 📈 Añadir al Gráfico / ✓ En Gráfico en cada fila de Indicadores
+      window.SV5ScriptFolders.registerRowAction(({ folder, item, minimizeWindow }) => {
+        if (folder !== 'indicators') return null;
+        const isOn = mounted.has(item.id);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sv5-tvf-act-btn sv5-tvf-act-chart' + (isOn ? ' is-mounted' : '');
+        btn.textContent = isOn ? '✓ En Gráfico' : '📈 Añadir al Gráfico';
+        btn.title = isOn ? 'Clic para quitar este indicador del gráfico' : 'Compilar y añadir este indicador al gráfico principal';
+        btn.addEventListener('click', () => {
+          if (mounted.has(item.id)) {
+            unmountIndicator(item.id);
+          } else {
+            const res = mountIndicator(item.id, item.name, item.code);
+            if (res.ok) minimizeWindow();
+          }
+        });
+        return btn;
+      });
+
+      // 3) Si se elimina un indicador con [🗑️], quitarlo del gráfico automáticamente
+      const origDelete = window.SV5ScriptFolders.deleteItem;
+      window.SV5ScriptFolders.deleteItem = async function(folderKey, id) {
+        await origDelete(folderKey, id);
+        if (folderKey === 'indicators' && mounted.has(id) && !window.SV5ScriptFolders.getItemById('indicators', id)) {
+          unmountIndicator(id, true);
+        }
+      };
+
+      window.SV5ScriptFolders.rerender();
+    }
+
+    // Botón directo "📈 Añadir al Gráfico" en el IDE + Demo rápido en Carpeta de Indicadores
+    function injectIDEIndicatorButton() {
+      if (document.getElementById('sv5-ide-add-ind-btn')) return;
+      const compileBtn = Array.from(document.querySelectorAll('button')).find(
+        (b) => b.getAttribute('onclick') === 'compileAndRunStrategy()'
+      );
+      if (!compileBtn || !compileBtn.parentElement) return;
+
+      const addBtn = document.createElement('button');
+      addBtn.id = 'sv5-ide-add-ind-btn';
+      addBtn.type = 'button';
+      addBtn.className = 'bg-sky-600 hover:bg-sky-500 text-white font-bold px-2.5 py-1 rounded shadow flex items-center gap-1 transition';
+      addBtn.title = 'Compilar el código actual del IDE como Indicador y añadirlo al gráfico principal';
+      addBtn.innerHTML = '<span>📈 Añadir al Gráfico</span>';
+      addBtn.addEventListener('click', () => {
+        const ed = document.getElementById('stratscript-editor');
+        const code = ed ? String(ed.value || '') : '';
+        if (!code.trim()) { showToast('El editor del Módulo 3 está vacío.', 'warn'); return; }
+        const nameInput = document.getElementById('sv5-tvf-name-input');
+        const customName = (nameInput && nameInput.value.trim()) ? nameInput.value.trim() : 'Indicador IDE (En Vivo)';
+        mountIndicator('__ide_live__', customName, code);
+      });
+      compileBtn.insertAdjacentElement('afterend', addBtn);
+    }
+
+    function injectDemoButtonInFolder() {
+      const saveBar = document.querySelector('#sv5-tvf-window .sv5-tvf-savebar');
+      if (!saveBar) return;
+      const tabInd = document.getElementById('sv5-tvf-tab-indicators');
+      const isIndTab = !!(tabInd && tabInd.classList.contains('active-ind'));
+      const existing = document.getElementById('sv5-tvf-btn-demo');
+      if (existing) { existing.style.display = isIndTab ? '' : 'none'; return; }
+
+      const demoBtn = document.createElement('button');
+      demoBtn.id = 'sv5-tvf-btn-demo';
+      demoBtn.type = 'button';
+      demoBtn.className = 'sv5-tvf-btn';
+      demoBtn.title = 'Cargar un indicador profesional de ejemplo para probar líneas dinámicas, nube, señales y tabla';
+      demoBtn.textContent = '✨ Demo TV';
+      demoBtn.style.display = isIndTab ? '' : 'none';
+      demoBtn.addEventListener('click', () => {
+        if (window.SV5ScriptFolders) {
+          window.SV5ScriptFolders.loadIntoIDE(DEMO_TV_INDICATOR_CODE, 'indicators', null);
+          const nameInput = document.getElementById('sv5-tvf-name-input');
+          if (nameInput) nameInput.value = 'Demo TV Pro (EMA200 + Nube BB)';
+          showToast('✨ Demo cargado en el IDE. Pulsa "💾 Guardar en Indicadores" o "📈 Añadir al Gráfico".', 'info');
+        }
+      });
+      saveBar.appendChild(demoBtn);
+    }
+
+    // --------------------------------------------------------------------------
+    // 8. AUTO-SINCRONIZACIÓN AL CAMBIAR DATASET / REPLAY + RESTAURAR MONTADOS
+    // --------------------------------------------------------------------------
+    async function restoreSavedMountedIndicators() {
+      if (_restoredOnce || !window.SV5ScriptFolders) return;
+      const bars = getChartCandles();
+      if (!bars.length) return;
+      _restoredOnce = true;
+
+      let savedIds = [];
+      try { savedIds = JSON.parse(localStorage.getItem(MOUNTED_STORAGE_KEY) || '[]'); } catch (_) {}
+      if (!Array.isArray(savedIds) || !savedIds.length) return;
+
+      await window.SV5ScriptFolders.refreshAll();
+      for (const id of savedIds) {
+        const item = window.SV5ScriptFolders.getItemById('indicators', id);
+        if (item) mountIndicator(item.id, item.name, item.code, { silent: true });
+      }
+    }
+
+    function startCandleSyncWatcher() {
+      setInterval(() => {
+        injectIDEIndicatorButton();
+        injectDemoButtonInFolder();
+        hookIntoScriptFolders();
+        if (!_restoredOnce) restoreSavedMountedIndicators();
+
+        const bars = getChartCandles();
+        if (!bars.length) return;
+        const sig = getCandleSignature(bars);
+        if (_lastCandleSig && sig !== _lastCandleSig && mounted.size > 0) {
+          _lastCandleSig = sig;
+          remountAllActive(true);
+        } else if (!_lastCandleSig) {
+          _lastCandleSig = sig;
+        }
+      }, 1200);
+    }
+
+    // API PÚBLICA DEL MOTOR DE INDICADORES
+    window.SV5IndicatorEngine = {
+      compile: compileIndicator,
+      mount: mountIndicator,
+      unmount: unmountIndicator,
+      unmountAll: unmountAllIndicators,
+      toggleVisibility: toggleIndicatorVisibility,
+      remountAll: remountAllActive,
+      redraw: scheduleCanvasRedraw,
+      isMounted: (id) => mounted.has(id),
+      getMounted: () => Array.from(mounted.values()).map((e) => ({ id: e.id, name: e.name, visible: e.visible, compileMs: e.compileMs })),
+      DEMO_CODE: DEMO_TV_INDICATOR_CODE
+    };
+
+    function bootEngine() {
+      injectEngineStyles();
+      ensureOverlayCanvas();
+      injectIDEIndicatorButton();
+      hookIntoScriptFolders();
+      startCandleSyncWatcher();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootEngine);
+    else bootEngine();
+    setTimeout(bootEngine, 600);
+    setTimeout(bootEngine, 1800);
+  })();
   </script>
 </body>
 </html>
