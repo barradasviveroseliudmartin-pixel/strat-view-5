@@ -12235,14 +12235,20 @@ async function handleMT5CSV(event) {
                     const newTF = detectTF(cleanName, uniqueCandles);
 
                     let matchedExisting = null;
-                    try {
-                        const db = await openMT5DB();
-                        const allSaved = await new Promise((resolve, reject) => {
-                            const tx = db.transaction(STORE_NAME, "readonly");
-                            const req = tx.objectStore(STORE_NAME).getAll();
-                            req.onsuccess = () => resolve(req.result || []);
-                            req.onerror = (ev) => reject(ev);
+try {
+                        const db = await new Promise((resolve, reject) => {
+                            const r = indexedDB.open("StratView5_Storage");
+                            r.onsuccess = () => resolve(r.result);
+                            r.onerror = (ev) => reject(ev);
                         });
+                        const allSaved = db.objectStoreNames.contains("mt5_datasets")
+                            ? await new Promise((resolve, reject) => {
+                                const tx = db.transaction("mt5_datasets", "readonly");
+                                const req = tx.objectStore("mt5_datasets").getAll();
+                                req.onsuccess = () => { db.close(); resolve(req.result || []); };
+                                req.onerror = (ev) => { db.close(); reject(ev); };
+                            })
+                            : (db.close(), []);
                         const matches = allSaved.filter((ds) => {
                             if (!ds || !Array.isArray(ds.candles) || ds.candles.length === 0) return false;
                             const dsSym = detectSym(ds.name);
@@ -12370,13 +12376,17 @@ async function handleMT5CSV(event) {
                         candles: finalCandles
                     };
 
-                    if (action === 'MERGE' || action === 'REPLACE') {
-                        const db = await openMT5DB();
+    if (action === 'MERGE' || action === 'REPLACE') {
+                        const db = await new Promise((resolve, reject) => {
+                            const r = indexedDB.open("StratView5_Storage");
+                            r.onsuccess = () => resolve(r.result);
+                            r.onerror = (ev) => reject(ev);
+                        });
                         await new Promise((resolve, reject) => {
-                            const tx = db.transaction(STORE_NAME, "readwrite");
-                            tx.objectStore(STORE_NAME).put(recordToSave);
-                            tx.oncomplete = () => resolve();
-                            tx.onerror = (ev) => reject(ev);
+                            const tx = db.transaction("mt5_datasets", "readwrite");
+                            tx.objectStore("mt5_datasets").put(recordToSave);
+                            tx.oncomplete = () => { db.close(); resolve(); };
+                            tx.onerror = (ev) => { db.close(); reject(ev); };
                         });
                     } else {
                         await saveDatasetToDB(recordToSave);
