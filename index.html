@@ -22156,13 +22156,102 @@ fixedLots: 0.01,
         if (cfg && typeof cfg === 'object') Object.assign(indicatorMeta, cfg);
       };
 
-      const input = (name, defVal) => defVal;
-      input.int = (defVal) => defVal;
-      input.float = (defVal) => defVal;
-      input.bool = (defVal) => defVal;
-      input.string = (defVal) => defVal;
-      input.color = (defVal) => defVal;
-      input.source = (defVal) => defVal || close;
+const inputDefs = [];
+      const _inputKeyCounts = Object.create(null);
+      const _userOverrides = (opts && opts.overrides && typeof opts.overrides === 'object') ? opts.overrides : {};
+      const _sourceMap = { close, open, high, low, hl2, hlc3, ohlc4 };
+      const _detectSourceName = (val) => {
+        if (typeof val === 'string' && _sourceMap[val]) return val;
+        if (val === open) return 'open';
+        if (val === high) return 'high';
+        if (val === low) return 'low';
+        if (val === hl2) return 'hl2';
+        if (val === hlc3) return 'hlc3';
+        if (val === ohlc4) return 'ohlc4';
+        return 'close';
+      };
+
+      const _registerInput = (type, defVal, titleOrCfg, extraCfg) => {
+        let cfg = {};
+        let title = '';
+        if (typeof titleOrCfg === 'string') {
+          title = titleOrCfg;
+          if (extraCfg && typeof extraCfg === 'object') cfg = extraCfg;
+        } else if (titleOrCfg && typeof titleOrCfg === 'object') {
+          cfg = titleOrCfg;
+          title = cfg.title || cfg.name || '';
+        }
+        const group = String(cfg.group || 'General');
+        if (!title) title = `${type.toUpperCase()} #${inputDefs.length + 1}`;
+        const baseKey = cfg.key ? String(cfg.key) : `${group}::${title}`;
+        const seen = (_inputKeyCounts[baseKey] || 0) + 1;
+        _inputKeyCounts[baseKey] = seen;
+        const key = seen === 1 ? baseKey : `${baseKey}#${seen}`;
+
+        const defNorm = type === 'source' ? _detectSourceName(defVal) : defVal;
+        const hasOvr = Object.prototype.hasOwnProperty.call(_userOverrides, key);
+        let rawVal = hasOvr ? _userOverrides[key] : defNorm;
+        let finalVal = defNorm;
+
+        if (type === 'bool') {
+          finalVal = Boolean(rawVal);
+        } else if (type === 'int') {
+          let n = Math.round(Number(rawVal));
+          if (!Number.isFinite(n)) n = Math.round(Number(defNorm)) || 0;
+          if (cfg.min != null && Number.isFinite(Number(cfg.min))) n = Math.max(Number(cfg.min), n);
+          if (cfg.max != null && Number.isFinite(Number(cfg.max))) n = Math.min(Number(cfg.max), n);
+          finalVal = n;
+        } else if (type === 'float') {
+          let n = Number(rawVal);
+          if (!Number.isFinite(n)) n = Number(defNorm) || 0;
+          if (cfg.min != null && Number.isFinite(Number(cfg.min))) n = Math.max(Number(cfg.min), n);
+          if (cfg.max != null && Number.isFinite(Number(cfg.max))) n = Math.min(Number(cfg.max), n);
+          finalVal = n;
+        } else if (type === 'color') {
+          finalVal = (typeof rawVal === 'string' && rawVal.trim()) ? rawVal.trim() : String(defNorm || '#38bdf8');
+        } else if (type === 'source') {
+          const sName = _detectSourceName(rawVal);
+          finalVal = sName;
+        } else {
+          let s = rawVal == null ? String(defNorm ?? '') : String(rawVal);
+          if (Array.isArray(cfg.options) && cfg.options.length && !cfg.options.includes(s)) {
+            s = String(defNorm ?? cfg.options[0]);
+          }
+          finalVal = s;
+        }
+
+        inputDefs.push({
+          key,
+          type,
+          title,
+          group,
+          defVal: defNorm,
+          value: finalVal,
+          min: cfg.min != null ? Number(cfg.min) : null,
+          max: cfg.max != null ? Number(cfg.max) : null,
+          step: cfg.step != null ? Number(cfg.step) : (type === 'float' ? 0.1 : 1),
+          options: Array.isArray(cfg.options) ? cfg.options.slice() : null,
+          tooltip: cfg.tooltip ? String(cfg.tooltip) : ''
+        });
+
+        return type === 'source' ? (_sourceMap[finalVal] || close) : finalVal;
+      };
+
+      const input = (name, defVal, cfg) => {
+        if (typeof name === 'string' && defVal !== undefined) {
+          const t = typeof defVal === 'boolean' ? 'bool' : (typeof defVal === 'number' ? (Number.isInteger(defVal) ? 'int' : 'float') : 'string');
+          return _registerInput(t, defVal, name, cfg);
+        }
+        return _registerInput('float', name, defVal, cfg);
+      };
+      input.int = (defVal, title, cfg) => _registerInput('int', defVal, title, cfg);
+      input.float = (defVal, title, cfg) => _registerInput('float', defVal, title, cfg);
+      input.bool = (defVal, title, cfg) => _registerInput('bool', defVal, title, cfg);
+      input.string = (defVal, title, cfg) => _registerInput('string', defVal, title, cfg);
+      input.timeframe = (defVal, title, cfg) => _registerInput('string', defVal, title, cfg);
+      input.session = (defVal, title, cfg) => _registerInput('string', defVal, title, cfg);
+      input.color = (defVal, title, cfg) => _registerInput('color', defVal, title, cfg);
+      input.source = (defVal, title, cfg) => _registerInput('source', defVal || close, title, cfg);
 
       const color = {
         new: (hex, transp = 0) => {
@@ -22381,10 +22470,11 @@ fixedLots: 0.01,
       }
 
       const compileMs = +(performance.now() - t0).toFixed(1);
-      return {
+return {
         ok: true,
         compileMs,
         indicatorMeta,
+        inputDefs,
         bars,
         plots,
         hlines,
@@ -22394,14 +22484,108 @@ fixedLots: 0.01,
           lines: plots.length,
           hlines: hlines.length,
           canvasCount: canvasOps.length,
-          tables: tables.length
+          tables: tables.length,
+          inputs: inputDefs.length
         }
       };
     }
 
     // --------------------------------------------------------------------------
-    // 5. MONTAR / QUITAR / OCULTAR INDICADORES ILIMITADOS EN CHART1
+    // 5. MONTAR / QUITAR / OCULTAR + CONFIGURACIÓN PERSISTENTE 1:1 TRADINGVIEW
     // --------------------------------------------------------------------------
+    const INPUTS_STORAGE_KEY = 'sv5_ind_inputs_v1';
+
+    function readAllIndicatorSettings() {
+      try {
+        const raw = localStorage.getItem(INPUTS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function loadIndicatorSettings(id) {
+      const all = readAllIndicatorSettings();
+      const rec = all[id];
+      if (!rec || typeof rec !== 'object') {
+        return { inputs: {}, style: { showCanvas: true, showTables: true, series: {} } };
+      }
+      return {
+        inputs: (rec.inputs && typeof rec.inputs === 'object') ? Object.assign({}, rec.inputs) : {},
+        style: Object.assign(
+          { showCanvas: true, showTables: true, series: {} },
+          (rec.style && typeof rec.style === 'object') ? rec.style : {},
+          { series: (rec.style && rec.style.series && typeof rec.style.series === 'object') ? JSON.parse(JSON.stringify(rec.style.series)) : {} }
+        )
+      };
+    }
+
+    function saveIndicatorSettings(id, cfg) {
+      try {
+        const all = readAllIndicatorSettings();
+        all[id] = {
+          inputs: (cfg && cfg.inputs) ? cfg.inputs : {},
+          style: (cfg && cfg.style) ? cfg.style : { showCanvas: true, showTables: true, series: {} }
+        };
+        localStorage.setItem(INPUTS_STORAGE_KEY, JSON.stringify(all));
+      } catch (_) {}
+    }
+
+    function resetIndicatorSettings(id) {
+      try {
+        const all = readAllIndicatorSettings();
+        delete all[id];
+        localStorage.setItem(INPUTS_STORAGE_KEY, JSON.stringify(all));
+      } catch (_) {}
+    }
+
+    function hasCustomIndicatorSettings(id) {
+      const cfg = loadIndicatorSettings(id);
+      if (Object.keys(cfg.inputs || {}).length > 0) return true;
+      if (cfg.style && (cfg.style.showCanvas === false || cfg.style.showTables === false)) return true;
+      if (cfg.style && cfg.style.series && Object.keys(cfg.style.series).length > 0) return true;
+      return false;
+    }
+
+    function parseColorToHexAlpha(col) {
+      const s = String(col || '#38bdf8').trim();
+      let r = 56, g = 189, b = 248, a = 1;
+      if (s.startsWith('#')) {
+        const h = s.slice(1);
+        if (h.length === 3) {
+          r = parseInt(h[0] + h[0], 16); g = parseInt(h[1] + h[1], 16); b = parseInt(h[2] + h[2], 16);
+        } else if (h.length === 6) {
+          r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+        } else if (h.length === 8) {
+          r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+          a = parseInt(h.slice(6, 8), 16) / 255;
+        }
+      } else {
+        const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+        if (m) {
+          r = Math.max(0, Math.min(255, Math.round(Number(m[1]))));
+          g = Math.max(0, Math.min(255, Math.round(Number(m[2]))));
+          b = Math.max(0, Math.min(255, Math.round(Number(m[3]))));
+          a = m[4] !== undefined ? Math.max(0, Math.min(1, Number(m[4]))) : 1;
+        }
+      }
+      if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) { r = 56; g = 189; b = 248; }
+      if (!Number.isFinite(a)) a = 1;
+      const toHex = (n) => n.toString(16).padStart(2, '0');
+      return { hex: `#${toHex(r)}${toHex(g)}${toHex(b)}`, alpha: Math.round(a * 100) };
+    }
+
+    function hexAlphaToColor(hex, alphaPct) {
+      const a = Math.max(0, Math.min(100, Math.round(Number(alphaPct))));
+      const clean = /^#[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : '#38bdf8';
+      if (a >= 100) return clean;
+      const r = parseInt(clean.slice(1, 3), 16);
+      const g = parseInt(clean.slice(3, 5), 16);
+      const b = parseInt(clean.slice(5, 7), 16);
+      return `rgba(${r},${g},${b},${(a / 100).toFixed(2)})`;
+    }
+
     function saveMountedIds() {
       try {
         const ids = Array.from(mounted.keys()).filter((id) => !id.startsWith('__ide_live__'));
@@ -22438,9 +22622,10 @@ fixedLots: 0.01,
       const entry = mounted.get(id);
       if (!entry) return;
       entry.visible = !entry.visible;
-      for (const s of entry.nativeSeries) {
-        try { s.applyOptions({ visible: entry.visible }); } catch (_) {}
-      }
+      entry.nativeSeries.forEach((s, idx) => {
+        const serHidden = entry.seriesHidden && entry.seriesHidden[idx];
+        try { s.applyOptions({ visible: entry.visible && !serHidden }); } catch (_) {}
+      });
       renderLegendHUD();
       renderTableHUDs();
       scheduleCanvasRedraw();
@@ -22453,14 +22638,16 @@ fixedLots: 0.01,
       }
       ensureOverlayCanvas();
 
-      const res = compileIndicator(code, { name });
+      const savedCfg = (opts && opts.settingsOverride) ? opts.settingsOverride : loadIndicatorSettings(id);
+      const styleCfg = (savedCfg && savedCfg.style) ? savedCfg.style : { showCanvas: true, showTables: true, series: {} };
+      const res = compileIndicator(code, { name, overrides: (savedCfg && savedCfg.inputs) || {} });
       if (!res.ok) {
         showToast(`❌ Error (${res.stage}): ${res.error}`, 'err');
         return res;
       }
 
       const totalVisuals = res.plots.length + res.hlines.length + res.canvasOps.length + res.tables.length;
-      if (totalVisuals === 0) {
+      if (totalVisuals === 0 && !(mounted.has(id) && res.inputDefs && res.inputDefs.length > 0)) {
         showToast(`⚠️ "${name}" compiló en ${res.compileMs} ms pero no llamó a ningún plot()/plotFill()/plotShape()/plotBox()/plotLabel().`, 'warn');
         return res;
       }
@@ -22473,17 +22660,39 @@ fixedLots: 0.01,
       const pf = getPriceFormatForBars(bars);
       const nativeSeries = [];
       const priceLines = [];
+      const plotMeta = [];
+      const seriesHidden = [];
       let primaryColor = '#38bdf8';
 
       for (let pIdx = 0; pIdx < res.plots.length; pIdx++) {
         const { series, opts: po } = res.plots[pIdx];
-        if (pIdx === 0) {
-          primaryColor = Array.isArray(po.color) ? (po.color.find(Boolean) || '#38bdf8') : (po.color || po.lineColor || '#38bdf8');
-        }
+        const serStyle = (styleCfg.series && styleCfg.series[pIdx]) ? styleCfg.series[pIdx] : {};
+        const serVis = serStyle.visible !== false;
+        seriesHidden.push(!serVis);
+
+        const colorIsArr = Array.isArray(po.color);
+        const defaultSolid = colorIsArr ? (po.color.find(Boolean) || '#38bdf8') : (po.color || po.lineColor || '#38bdf8');
+        const effectiveColor = (!colorIsArr && serStyle.color) ? serStyle.color : defaultSolid;
+        const effectiveWidth = serStyle.lineWidth ? Number(serStyle.lineWidth) : (po.lineWidth || 2);
+
+        if (pIdx === 0) primaryColor = effectiveColor;
+
+        plotMeta.push({
+          idx: pIdx,
+          title: po.title || `Serie #${pIdx + 1}`,
+          kind: po.kind || 'line',
+          colorIsArr,
+          defaultColor: defaultSolid,
+          color: effectiveColor,
+          defaultWidth: po.lineWidth || 2,
+          lineWidth: effectiveWidth,
+          visible: serVis
+        });
 
         const isOverlay = po.overlay !== false;
         const scaleId = isOverlay ? 'right' : `sv5_sub_${id}_${pIdx}`;
-        const baseColor = Array.isArray(po.color) ? '#38bdf8' : (po.color || '#38bdf8');
+        const baseColor = colorIsArr ? '#38bdf8' : effectiveColor;
+        const finalVis = prevVisible && serVis;
 
         let sObj = null;
         if (po.kind === 'histogram') {
@@ -22493,25 +22702,25 @@ fixedLots: 0.01,
             priceScaleId: scaleId,
             priceLineVisible: !!po.priceLineVisible,
             lastValueVisible: po.lastValueVisible !== false,
-            visible: prevVisible
+            visible: finalVis
           });
         } else if (po.kind === 'area') {
           sObj = chart1.addAreaSeries({
-            lineColor: po.lineColor || baseColor,
+            lineColor: serStyle.color || po.lineColor || baseColor,
             topColor: po.topColor || 'rgba(56,189,248,0.25)',
             bottomColor: po.bottomColor || 'rgba(56,189,248,0.02)',
-            lineWidth: po.lineWidth || 2,
+            lineWidth: effectiveWidth,
             title: po.title || '',
             priceScaleId: scaleId,
             priceFormat: isOverlay ? pf : { type: 'price', precision: 2, minMove: 0.01 },
             priceLineVisible: !!po.priceLineVisible,
             lastValueVisible: po.lastValueVisible !== false,
-            visible: prevVisible
+            visible: finalVis
           });
         } else {
           sObj = chart1.addLineSeries({
             color: baseColor,
-            lineWidth: po.lineWidth || 2,
+            lineWidth: effectiveWidth,
             lineStyle: resolveLineStyle(po.lineStyle),
             title: po.title || '',
             priceScaleId: scaleId,
@@ -22519,7 +22728,7 @@ fixedLots: 0.01,
             priceLineVisible: !!po.priceLineVisible,
             lastValueVisible: po.lastValueVisible !== false,
             crosshairMarkerVisible: po.crosshairMarkerVisible !== false,
-            visible: prevVisible
+            visible: finalVis
           });
         }
 
@@ -22534,7 +22743,6 @@ fixedLots: 0.01,
 
         const offset = Math.trunc(po.offset || 0);
         const data = new Array(len);
-        const colorIsArr = Array.isArray(po.color);
         for (let i = 0; i < len; i++) {
           const srcIdx = i - offset;
           const v = (srcIdx >= 0 && srcIdx < series.length) ? series[srcIdx] : NaN;
@@ -22557,6 +22765,9 @@ fixedLots: 0.01,
         } catch (_) {}
       }
 
+      const showCanvas = styleCfg.showCanvas !== false;
+      const showTables = styleCfg.showTables !== false;
+
       mounted.set(id, {
         id,
         name: name || res.indicatorMeta.title || 'Indicador',
@@ -22564,9 +22775,15 @@ fixedLots: 0.01,
         color: primaryColor,
         visible: prevVisible,
         nativeSeries,
+        seriesHidden,
+        plotMeta,
         priceLines,
-        canvasOps: res.canvasOps,
-        tables: res.tables,
+        canvasOps: showCanvas ? res.canvasOps : [],
+        tables: showTables ? res.tables : [],
+        totalCanvasCount: res.canvasOps.length,
+        totalTableCount: res.tables.length,
+        inputDefs: res.inputDefs || [],
+        styleCfg: { showCanvas, showTables, series: styleCfg.series || {} },
         compileMs: res.compileMs,
         summary: res.summary
       });
@@ -22594,26 +22811,27 @@ fixedLots: 0.01,
     }
 
     // --------------------------------------------------------------------------
-    // 6. LEYENDA FLOTANTE ESTILO TRADINGVIEW EN CHART1 + TABLAS HUD
+    // 6. LEYENDA FLOTANTE ESTILO TRADINGVIEW + MODAL ⚙️ OPCIONES DE CONFIGURACIÓN
     // --------------------------------------------------------------------------
     function injectEngineStyles() {
       if (document.getElementById('sv5-ind-engine-styles')) return;
       const st = document.createElement('style');
       st.id = 'sv5-ind-engine-styles';
       st.textContent = `
-        #sv5-ind-legend { position:absolute; top:38px; left:10px; z-index:20; display:none; flex-direction:column; gap:4px; max-width:min(420px,68%); pointer-events:auto; font-family:ui-sans-serif,system-ui,sans-serif; }
+        #sv5-ind-legend { position:absolute; top:38px; left:10px; z-index:20; display:none; flex-direction:column; gap:4px; max-width:min(450px,72%); pointer-events:auto; font-family:ui-sans-serif,system-ui,sans-serif; }
         #sv5-ind-legend.has-items { display:flex; }
         .sv5-ind-leg-head { display:inline-flex; align-items:center; gap:6px; align-self:flex-start; background:rgba(13,18,29,.84); border:1px solid rgba(56,189,248,.35); backdrop-filter:blur(4px); border-radius:6px; padding:3px 8px; font-size:10px; font-weight:700; color:#7dd3fc; cursor:pointer; user-select:none; }
         .sv5-ind-leg-head:hover { border-color:#38bdf8; color:#e0f2fe; }
         .sv5-ind-leg-list { display:flex; flex-direction:column; gap:3px; max-height:220px; overflow-y:auto; }
         .sv5-ind-leg-list.is-collapsed { display:none; }
-        .sv5-ind-leg-item { display:inline-flex; align-items:center; gap:6px; background:rgba(13,18,29,.84); border:1px solid rgba(51,65,85,.75); backdrop-filter:blur(4px); border-radius:6px; padding:3px 7px; font-size:11px; color:#e2e8f0; width:fit-content; max-width:100%; }
+        .sv5-ind-leg-item { display:inline-flex; align-items:center; gap:5px; background:rgba(13,18,29,.84); border:1px solid rgba(51,65,85,.75); backdrop-filter:blur(4px); border-radius:6px; padding:3px 7px; font-size:11px; color:#e2e8f0; width:fit-content; max-width:100%; }
         .sv5-ind-leg-item.is-hidden { opacity:.48; }
         .sv5-ind-leg-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
         .sv5-ind-leg-name { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:210px; }
         .sv5-ind-leg-ms { font-size:9px; color:#94a3b8; font-family:ui-monospace,Menlo,monospace; }
         .sv5-ind-leg-btn { border:none; background:transparent; color:#94a3b8; cursor:pointer; font-size:11px; padding:1px 3px; border-radius:4px; line-height:1; }
         .sv5-ind-leg-btn:hover { background:rgba(148,163,184,.2); color:#fff; }
+        .sv5-ind-leg-btn.btn-gear.has-custom { color:#38bdf8; }
         .sv5-ind-leg-btn.btn-x:hover { background:rgba(244,63,94,.3); color:#fda4af; }
 
         .sv5-ind-table-hud { position:absolute; z-index:18; background:rgba(11,15,25,.88); border:1px solid #29354d; border-radius:7px; padding:6px 8px; backdrop-filter:blur(4px); color:#e2e8f0; font-family:ui-monospace,Menlo,monospace; font-size:11px; pointer-events:none; box-shadow:0 8px 24px rgba(0,0,0,.5); }
@@ -22627,6 +22845,52 @@ fixedLots: 0.01,
         .sv5-tvf-act-chart:hover { background:#059669; border-color:#10b981; color:#fff; }
         .sv5-tvf-act-chart.is-mounted { background:#059669; border-color:#34d399; color:#fff; }
         .sv5-tvf-act-chart.is-mounted:hover { background:#be123c; border-color:#fb7185; color:#fff; }
+
+        /* Modal Configuración Indicadores 1:1 TradingView */
+        #sv5-ind-cfg-backdrop { position:fixed; inset:0; z-index:99992; background:rgba(2,6,18,.48); display:flex; align-items:center; justify-content:center; font-family:ui-sans-serif,system-ui,sans-serif; }
+        #sv5-ind-cfg-modal { position:relative; width:min(520px,94vw); max-height:86vh; display:flex; flex-direction:column; background:#0f172a; border:1px solid #334155; border-radius:12px; color:#e2e8f0; box-shadow:0 24px 60px rgba(0,0,0,.72); overflow:hidden; }
+        .sv5-cfg-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; background:#131d33; border-bottom:1px solid #24324d; cursor:move; user-select:none; }
+        .sv5-cfg-title-wrap { display:flex; align-items:center; gap:8px; min-width:0; }
+        .sv5-cfg-title { font-size:14px; font-weight:700; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .sv5-cfg-badge { font-size:10px; font-weight:700; color:#7dd3fc; background:rgba(56,189,248,.14); border:1px solid rgba(56,189,248,.35); border-radius:999px; padding:1px 7px; flex-shrink:0; }
+        .sv5-cfg-close { border:none; background:transparent; color:#94a3b8; font-size:16px; cursor:pointer; padding:2px 6px; border-radius:6px; line-height:1; }
+        .sv5-cfg-close:hover { background:rgba(244,63,94,.22); color:#fda4af; }
+        .sv5-cfg-tabs { display:flex; gap:4px; padding:8px 16px 0; background:#111a2e; border-bottom:1px solid #24324d; }
+        .sv5-cfg-tab { border:none; background:transparent; color:#94a3b8; font-size:12px; font-weight:700; padding:7px 12px 9px; cursor:pointer; border-bottom:2px solid transparent; transition:all .15s; }
+        .sv5-cfg-tab:hover { color:#e2e8f0; }
+        .sv5-cfg-tab.is-active { color:#38bdf8; border-bottom-color:#38bdf8; }
+        .sv5-cfg-search-bar { display:flex; align-items:center; gap:8px; padding:9px 16px; background:#0d1526; border-bottom:1px solid #1e293b; }
+        .sv5-cfg-search { flex:1; background:#09101f; border:1px solid #29354d; border-radius:7px; color:#e2e8f0; font-size:12px; padding:6px 10px; outline:none; }
+        .sv5-cfg-search:focus { border-color:#38bdf8; }
+        .sv5-cfg-body { flex:1; overflow-y:auto; padding:10px 16px 14px; display:flex; flex-direction:column; gap:10px; }
+        .sv5-cfg-group { border:1px solid #1e293b; border-radius:8px; background:rgba(15,23,42,.55); overflow:hidden; }
+        .sv5-cfg-group-hdr { display:flex; align-items:center; justify-content:space-between; padding:7px 11px; background:#152038; color:#7dd3fc; font-size:10px; font-weight:800; letter-spacing:.05em; text-transform:uppercase; cursor:pointer; user-select:none; }
+        .sv5-cfg-group-hdr:hover { background:#1a2845; }
+        .sv5-cfg-group-body { padding:6px 11px; display:flex; flex-direction:column; gap:7px; }
+        .sv5-cfg-group.is-collapsed .sv5-cfg-group-body { display:none; }
+        .sv5-cfg-row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:28px; font-size:12px; }
+        .sv5-cfg-label { color:#cbd5e1; font-weight:500; flex:1; min-width:0; line-height:1.3; }
+        .sv5-cfg-ctrl { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+        .sv5-cfg-input, .sv5-cfg-select { background:#09101f; border:1px solid #334155; border-radius:6px; color:#f8fafc; font-size:12px; padding:4px 8px; outline:none; }
+        .sv5-cfg-input:focus, .sv5-cfg-select:focus { border-color:#38bdf8; }
+        .sv5-cfg-input[type="number"] { width:92px; text-align:right; font-family:ui-monospace,Menlo,monospace; }
+        .sv5-cfg-input[type="text"] { width:148px; font-family:ui-monospace,Menlo,monospace; }
+        .sv5-cfg-select { min-width:128px; max-width:170px; cursor:pointer; }
+        .sv5-cfg-check { width:16px; height:16px; accent-color:#38bdf8; cursor:pointer; }
+        .sv5-cfg-color { width:30px; height:24px; border:1px solid #475569; border-radius:5px; background:transparent; padding:0; cursor:pointer; }
+        .sv5-cfg-alpha { width:62px; accent-color:#38bdf8; cursor:pointer; }
+        .sv5-cfg-alpha-txt { font-size:10px; color:#94a3b8; font-family:ui-monospace,Menlo,monospace; width:30px; text-align:right; }
+        .sv5-cfg-empty { padding:18px 14px; text-align:center; color:#94a3b8; font-size:12px; line-height:1.5; background:#111a2e; border:1px dashed #334155; border-radius:8px; }
+        .sv5-cfg-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:11px 16px; background:#111a2e; border-top:1px solid #24324d; flex-wrap:wrap; }
+        .sv5-cfg-foot-right { display:flex; align-items:center; gap:7px; }
+        .sv5-cfg-btn { border:1px solid #334155; background:#1e293b; color:#e2e8f0; border-radius:7px; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; transition:all .15s; }
+        .sv5-cfg-btn:hover { background:#334155; color:#fff; }
+        .sv5-cfg-btn.btn-reset { background:transparent; border-color:#475569; color:#cbd5e1; font-size:11px; }
+        .sv5-cfg-btn.btn-reset:hover { border-color:#f59e0b; color:#fde68a; }
+        .sv5-cfg-btn.btn-apply { background:rgba(56,189,248,.16); border-color:rgba(56,189,248,.5); color:#7dd3fc; }
+        .sv5-cfg-btn.btn-apply:hover { background:#0284c7; border-color:#38bdf8; color:#fff; }
+        .sv5-cfg-btn.btn-ok { background:#059669; border-color:#10b981; color:#fff; }
+        .sv5-cfg-btn.btn-ok:hover { background:#10b981; }
       `;
       document.head.appendChild(st);
     }
@@ -22688,6 +22952,14 @@ fixedLots: 0.01,
         ms.textContent = `${entry.compileMs}ms`;
         row.appendChild(ms);
 
+        const gear = document.createElement('button');
+        gear.type = 'button';
+        gear.className = 'sv5-ind-leg-btn btn-gear' + (hasCustomIndicatorSettings(entry.id) ? ' has-custom' : '');
+        gear.title = 'Opciones de configuración (Entradas y Estilo)';
+        gear.textContent = '⚙️';
+        gear.addEventListener('click', () => openIndicatorSettingsModal(entry.id));
+        row.appendChild(gear);
+
         const eye = document.createElement('button');
         eye.type = 'button';
         eye.className = 'sv5-ind-leg-btn';
@@ -22723,6 +22995,495 @@ fixedLots: 0.01,
       leg.appendChild(list);
     }
 
+    function openIndicatorSettingsModal(id) {
+      const entry = mounted.get(id);
+      if (!entry) return;
+      const prevBackdrop = document.getElementById('sv5-ind-cfg-backdrop');
+      if (prevBackdrop) prevBackdrop.remove();
+
+      const initialSaved = loadIndicatorSettings(id);
+      const draft = {
+        inputs: Object.assign({}, initialSaved.inputs || {}),
+        style: {
+          showCanvas: initialSaved.style.showCanvas !== false,
+          showTables: initialSaved.style.showTables !== false,
+          series: JSON.parse(JSON.stringify(initialSaved.style.series || {}))
+        }
+      };
+      let appliedLive = false;
+      let activeTab = (entry.inputDefs && entry.inputDefs.length > 0) ? 'inputs' : 'style';
+      let searchTerm = '';
+
+      const backdrop = document.createElement('div');
+      backdrop.id = 'sv5-ind-cfg-backdrop';
+
+      const modal = document.createElement('div');
+      modal.id = 'sv5-ind-cfg-modal';
+      backdrop.appendChild(modal);
+
+      // Header (arrastrable como TradingView)
+      const head = document.createElement('div');
+      head.className = 'sv5-cfg-head';
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'sv5-cfg-title-wrap';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'sv5-cfg-title';
+      titleEl.textContent = `⚙️ ${entry.name}`;
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'sv5-cfg-badge';
+      badgeEl.textContent = `${(entry.inputDefs || []).length} entradas`;
+      titleWrap.appendChild(titleEl);
+      titleWrap.appendChild(badgeEl);
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'sv5-cfg-close';
+      closeBtn.textContent = '✕';
+      closeBtn.title = 'Cerrar';
+      head.appendChild(titleWrap);
+      head.appendChild(closeBtn);
+      modal.appendChild(head);
+
+      // Arrastrar ventana para ver el gráfico mientras ajustas
+      let dragState = null;
+      head.addEventListener('mousedown', (ev) => {
+        if (ev.target.closest('button')) return;
+        const rect = modal.getBoundingClientRect();
+        dragState = { sx: ev.clientX, sy: ev.clientY, ox: Number(modal.dataset.dx || 0), oy: Number(modal.dataset.dy || 0), rect };
+        ev.preventDefault();
+      });
+      const onMouseMove = (ev) => {
+        if (!dragState) return;
+        const dx = dragState.ox + (ev.clientX - dragState.sx);
+        const dy = dragState.oy + (ev.clientY - dragState.sy);
+        modal.dataset.dx = String(dx);
+        modal.dataset.dy = String(dy);
+        modal.style.transform = `translate(${dx}px, ${dy}px)`;
+      };
+      const onMouseUp = () => { dragState = null; };
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+
+      // Tabs
+      const tabs = document.createElement('div');
+      tabs.className = 'sv5-cfg-tabs';
+      const tabInputs = document.createElement('button');
+      tabInputs.type = 'button';
+      tabInputs.className = 'sv5-cfg-tab';
+      tabInputs.textContent = 'Entradas de datos';
+      const tabStyle = document.createElement('button');
+      tabStyle.type = 'button';
+      tabStyle.className = 'sv5-cfg-tab';
+      tabStyle.textContent = 'Estilo y Visibilidad';
+      tabs.appendChild(tabInputs);
+      tabs.appendChild(tabStyle);
+      modal.appendChild(tabs);
+
+      // Buscador (solo en pestaña Entradas)
+      const searchBar = document.createElement('div');
+      searchBar.className = 'sv5-cfg-search-bar';
+      const searchInp = document.createElement('input');
+      searchInp.type = 'text';
+      searchInp.className = 'sv5-cfg-search';
+      searchInp.placeholder = '🔍 Buscar parámetro o módulo (ej. Bias, QQE, EMA, Color, NY)...';
+      searchInp.addEventListener('input', () => {
+        searchTerm = searchInp.value.trim().toLowerCase();
+        renderBody();
+      });
+      searchBar.appendChild(searchInp);
+      modal.appendChild(searchBar);
+
+      // Body
+      const body = document.createElement('div');
+      body.className = 'sv5-cfg-body';
+      modal.appendChild(body);
+
+      // Footer
+      const foot = document.createElement('div');
+      foot.className = 'sv5-cfg-foot';
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'sv5-cfg-btn btn-reset';
+      resetBtn.textContent = '↺ Restablecer por defecto';
+
+      const footRight = document.createElement('div');
+      footRight.className = 'sv5-cfg-foot-right';
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'sv5-cfg-btn btn-apply';
+      applyBtn.textContent = '⚡ Aplicar';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'sv5-cfg-btn';
+      cancelBtn.textContent = 'Cancelar';
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'sv5-cfg-btn btn-ok';
+      okBtn.textContent = 'Aceptar';
+      footRight.appendChild(applyBtn);
+      footRight.appendChild(cancelBtn);
+      footRight.appendChild(okBtn);
+      foot.appendChild(resetBtn);
+      foot.appendChild(footRight);
+      modal.appendChild(foot);
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+        window.removeEventListener('keydown', onKeyDown);
+        backdrop.remove();
+      };
+
+      const cancelAndClose = () => {
+        if (appliedLive) {
+          saveIndicatorSettings(id, initialSaved);
+          const cur = mounted.get(id);
+          if (cur) mountIndicator(cur.id, cur.name, cur.code, { silent: true });
+        }
+        cleanup();
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.key === 'Escape') cancelAndClose();
+      };
+      window.addEventListener('keydown', onKeyDown);
+
+      const getCurrentInputVal = (def) => {
+        return Object.prototype.hasOwnProperty.call(draft.inputs, def.key) ? draft.inputs[def.key] : def.value;
+      };
+
+      const renderInputsTab = () => {
+        const curEntry = mounted.get(id) || entry;
+        const defs = curEntry.inputDefs || [];
+        body.innerHTML = '';
+        if (!defs.length) {
+          const empty = document.createElement('div');
+          empty.className = 'sv5-cfg-empty';
+          empty.innerHTML = `<strong>Este indicador aún no declara entradas <code>input.*()</code>.</strong><br>Puedes controlar la visibilidad y colores de sus líneas en la pestaña <b>Estilo y Visibilidad</b>, o declarar controles con <code>input.int()</code>, <code>input.float()</code>, <code>input.bool()</code>, <code>input.color()</code>, <code>input.string()</code>.`;
+          body.appendChild(empty);
+          return;
+        }
+
+        const groups = new Map();
+        for (const def of defs) {
+          if (searchTerm) {
+            const hay = `${def.group} ${def.title} ${def.tooltip || ''}`.toLowerCase();
+            if (!hay.includes(searchTerm)) continue;
+          }
+          if (!groups.has(def.group)) groups.set(def.group, []);
+          groups.get(def.group).push(def);
+        }
+
+        if (!groups.size) {
+          const empty = document.createElement('div');
+          empty.className = 'sv5-cfg-empty';
+          empty.textContent = `No hay parámetros que coincidan con "${searchInp.value}".`;
+          body.appendChild(empty);
+          return;
+        }
+
+        for (const [grpName, items] of groups.entries()) {
+          const grpEl = document.createElement('div');
+          grpEl.className = 'sv5-cfg-group';
+
+          const hdr = document.createElement('div');
+          hdr.className = 'sv5-cfg-group-hdr';
+          hdr.innerHTML = `<span>${escHtml(grpName)}</span><span>▾ ${items.length}</span>`;
+          hdr.addEventListener('click', () => grpEl.classList.toggle('is-collapsed'));
+          grpEl.appendChild(hdr);
+
+          const gBody = document.createElement('div');
+          gBody.className = 'sv5-cfg-group-body';
+
+          for (const def of items) {
+            const row = document.createElement('div');
+            row.className = 'sv5-cfg-row';
+
+            const lbl = document.createElement('label');
+            lbl.className = 'sv5-cfg-label';
+            lbl.textContent = def.title;
+            if (def.tooltip) lbl.title = def.tooltip;
+            row.appendChild(lbl);
+
+            const ctrl = document.createElement('div');
+            ctrl.className = 'sv5-cfg-ctrl';
+            const curVal = getCurrentInputVal(def);
+
+            if (def.type === 'bool') {
+              const cb = document.createElement('input');
+              cb.type = 'checkbox';
+              cb.className = 'sv5-cfg-check';
+              cb.checked = Boolean(curVal);
+              cb.addEventListener('change', () => { draft.inputs[def.key] = cb.checked; });
+              ctrl.appendChild(cb);
+            } else if (def.type === 'int' || def.type === 'float') {
+              const num = document.createElement('input');
+              num.type = 'number';
+              num.className = 'sv5-cfg-input';
+              num.value = String(curVal);
+              if (def.min != null) num.min = String(def.min);
+              if (def.max != null) num.max = String(def.max);
+              num.step = def.type === 'int' ? String(Math.max(1, Math.round(def.step || 1))) : String(def.step || 0.1);
+              num.addEventListener('change', () => {
+                const v = def.type === 'int' ? Math.round(Number(num.value)) : Number(num.value);
+                if (Number.isFinite(v)) draft.inputs[def.key] = v;
+              });
+              ctrl.appendChild(num);
+            } else if (def.type === 'color') {
+              const parsed = parseColorToHexAlpha(curVal);
+              const cp = document.createElement('input');
+              cp.type = 'color';
+              cp.className = 'sv5-cfg-color';
+              cp.value = parsed.hex;
+
+              const sl = document.createElement('input');
+              sl.type = 'range';
+              sl.className = 'sv5-cfg-alpha';
+              sl.min = '0';
+              sl.max = '100';
+              sl.value = String(parsed.alpha);
+              sl.title = 'Opacidad (%)';
+
+              const aTxt = document.createElement('span');
+              aTxt.className = 'sv5-cfg-alpha-txt';
+              aTxt.textContent = `${parsed.alpha}%`;
+
+              const syncColor = () => {
+                aTxt.textContent = `${sl.value}%`;
+                draft.inputs[def.key] = hexAlphaToColor(cp.value, sl.value);
+              };
+              cp.addEventListener('input', syncColor);
+              sl.addEventListener('input', syncColor);
+              ctrl.appendChild(cp);
+              ctrl.appendChild(sl);
+              ctrl.appendChild(aTxt);
+            } else if (def.type === 'source') {
+              const sel = document.createElement('select');
+              sel.className = 'sv5-cfg-select';
+              for (const opt of ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4']) {
+                const o = document.createElement('option');
+                o.value = opt;
+                o.textContent = opt;
+                if (opt === String(curVal)) o.selected = true;
+                sel.appendChild(o);
+              }
+              sel.addEventListener('change', () => { draft.inputs[def.key] = sel.value; });
+              ctrl.appendChild(sel);
+            } else if (def.options && def.options.length) {
+              const sel = document.createElement('select');
+              sel.className = 'sv5-cfg-select';
+              for (const opt of def.options) {
+                const o = document.createElement('option');
+                o.value = String(opt);
+                o.textContent = String(opt);
+                if (String(opt) === String(curVal)) o.selected = true;
+                sel.appendChild(o);
+              }
+              sel.addEventListener('change', () => { draft.inputs[def.key] = sel.value; });
+              ctrl.appendChild(sel);
+            } else {
+              const txt = document.createElement('input');
+              txt.type = 'text';
+              txt.className = 'sv5-cfg-input';
+              txt.value = String(curVal ?? '');
+              txt.addEventListener('input', () => { draft.inputs[def.key] = txt.value; });
+              ctrl.appendChild(txt);
+            }
+
+            row.appendChild(ctrl);
+            gBody.appendChild(row);
+          }
+
+          grpEl.appendChild(gBody);
+          body.appendChild(grpEl);
+        }
+      };
+
+      const renderStyleTab = () => {
+        const curEntry = mounted.get(id) || entry;
+        body.innerHTML = '';
+
+        // Grupo 1: Capas globales
+        const gGlob = document.createElement('div');
+        gGlob.className = 'sv5-cfg-group';
+        const hGlob = document.createElement('div');
+        hGlob.className = 'sv5-cfg-group-hdr';
+        hGlob.innerHTML = '<span>Capas del Motor Visual</span><span>TV HD</span>';
+        const bGlob = document.createElement('div');
+        bGlob.className = 'sv5-cfg-group-body';
+
+        const addToggleRow = (label, checked, onChange) => {
+          const r = document.createElement('div');
+          r.className = 'sv5-cfg-row';
+          const l = document.createElement('span');
+          l.className = 'sv5-cfg-label';
+          l.textContent = label;
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.className = 'sv5-cfg-check';
+          cb.checked = checked;
+          cb.addEventListener('change', () => onChange(cb.checked));
+          r.appendChild(l);
+          r.appendChild(cb);
+          bGlob.appendChild(r);
+        };
+
+        addToggleRow(
+          `Capas Canvas HD — Nubes, Cajas, Etiquetas, Líneas (${curEntry.totalCanvasCount || 0})`,
+          draft.style.showCanvas !== false,
+          (v) => { draft.style.showCanvas = v; }
+        );
+        addToggleRow(
+          `Tablas HUD Flotantes (${curEntry.totalTableCount || 0})`,
+          draft.style.showTables !== false,
+          (v) => { draft.style.showTables = v; }
+        );
+        gGlob.appendChild(hGlob);
+        gGlob.appendChild(bGlob);
+        body.appendChild(gGlob);
+
+        // Grupo 2: Series nativas plot()
+        const metas = curEntry.plotMeta || [];
+        const gSer = document.createElement('div');
+        gSer.className = 'sv5-cfg-group';
+        const hSer = document.createElement('div');
+        hSer.className = 'sv5-cfg-group-hdr';
+        hSer.innerHTML = `<span>Líneas y Series Nativas</span><span>${metas.length}</span>`;
+        const bSer = document.createElement('div');
+        bSer.className = 'sv5-cfg-group-body';
+
+        if (!metas.length) {
+          const emp = document.createElement('div');
+          emp.className = 'sv5-cfg-row';
+          emp.style.color = '#94a3b8';
+          emp.textContent = 'Este indicador dibuja únicamente mediante capas Canvas HD.';
+          bSer.appendChild(emp);
+        } else {
+          for (const pm of metas) {
+            const ovr = draft.style.series[pm.idx] || {};
+            const r = document.createElement('div');
+            r.className = 'sv5-cfg-row';
+
+            const left = document.createElement('div');
+            left.className = 'sv5-cfg-ctrl';
+            left.style.flex = '1';
+            left.style.minWidth = '0';
+
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.className = 'sv5-cfg-check';
+            cb.checked = ovr.visible !== false;
+            cb.addEventListener('change', () => {
+              draft.style.series[pm.idx] = Object.assign({}, draft.style.series[pm.idx], { visible: cb.checked });
+            });
+
+            const lbl = document.createElement('span');
+            lbl.className = 'sv5-cfg-label';
+            lbl.textContent = pm.title;
+            left.appendChild(cb);
+            left.appendChild(lbl);
+
+            const ctrl = document.createElement('div');
+            ctrl.className = 'sv5-cfg-ctrl';
+
+            if (!pm.colorIsArr) {
+              const pCol = parseColorToHexAlpha(ovr.color || pm.color);
+              const cp = document.createElement('input');
+              cp.type = 'color';
+              cp.className = 'sv5-cfg-color';
+              cp.value = pCol.hex;
+              cp.addEventListener('input', () => {
+                draft.style.series[pm.idx] = Object.assign({}, draft.style.series[pm.idx], { color: cp.value });
+              });
+              ctrl.appendChild(cp);
+            } else {
+              const dyn = document.createElement('span');
+              dyn.style.fontSize = '10px';
+              dyn.style.color = '#94a3b8';
+              dyn.textContent = 'Dinámico';
+              ctrl.appendChild(dyn);
+            }
+
+            if (pm.kind !== 'histogram') {
+              const wSel = document.createElement('select');
+              wSel.className = 'sv5-cfg-select';
+              wSel.style.minWidth = '64px';
+              const curW = Number(ovr.lineWidth || pm.lineWidth || 2);
+              for (const w of [1, 2, 3, 4]) {
+                const o = document.createElement('option');
+                o.value = String(w);
+                o.textContent = `${w}px`;
+                if (w === curW) o.selected = true;
+                wSel.appendChild(o);
+              }
+              wSel.addEventListener('change', () => {
+                draft.style.series[pm.idx] = Object.assign({}, draft.style.series[pm.idx], { lineWidth: Number(wSel.value) });
+              });
+              ctrl.appendChild(wSel);
+            }
+
+            r.appendChild(left);
+            r.appendChild(ctrl);
+            bSer.appendChild(r);
+          }
+        }
+
+        gSer.appendChild(hSer);
+        gSer.appendChild(bSer);
+        body.appendChild(gSer);
+      };
+
+      const renderBody = () => {
+        const curEntry = mounted.get(id) || entry;
+        const cnt = (curEntry.inputDefs || []).length;
+        badgeEl.textContent = `${cnt} entradas`;
+        tabInputs.classList.toggle('is-active', activeTab === 'inputs');
+        tabStyle.classList.toggle('is-active', activeTab === 'style');
+        searchBar.style.display = (activeTab === 'inputs' && cnt > 0) ? 'flex' : 'none';
+        if (activeTab === 'inputs') renderInputsTab();
+        else renderStyleTab();
+      };
+
+      tabInputs.addEventListener('click', () => { activeTab = 'inputs'; renderBody(); });
+      tabStyle.addEventListener('click', () => { activeTab = 'style'; renderBody(); });
+
+      const applyCurrentDraft = (closeAfter) => {
+        saveIndicatorSettings(id, draft);
+        const cur = mounted.get(id);
+        if (cur) {
+          const res = mountIndicator(cur.id, cur.name, cur.code, { silent: true });
+          if (res && res.ok) {
+            appliedLive = true;
+            showToast(`⚙️ Configuración aplicada a "${cur.name}" (${res.compileMs} ms)`, 'ok');
+          }
+        }
+        if (closeAfter) cleanup();
+        else renderBody();
+      };
+
+      applyBtn.addEventListener('click', () => applyCurrentDraft(false));
+      okBtn.addEventListener('click', () => applyCurrentDraft(true));
+      cancelBtn.addEventListener('click', cancelAndClose);
+      closeBtn.addEventListener('click', cancelAndClose);
+      backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) cancelAndClose(); });
+
+      resetBtn.addEventListener('click', () => {
+        resetIndicatorSettings(id);
+        draft.inputs = {};
+        draft.style = { showCanvas: true, showTables: true, series: {} };
+        const cur = mounted.get(id);
+        if (cur) {
+          const res = mountIndicator(cur.id, cur.name, cur.code, { silent: true });
+          if (res && res.ok) {
+            appliedLive = true;
+            showToast(`↺ "${cur.name}" restablecido a valores por defecto (${res.compileMs} ms)`, 'info');
+          }
+        }
+        renderBody();
+      });
+
+      renderBody();
+      document.body.appendChild(backdrop);
+    }
     function renderTableHUDs() {
       if (typeof c1 === 'undefined' || !c1) return;
       c1.querySelectorAll('.sv5-ind-table-hud').forEach((el) => el.remove());
