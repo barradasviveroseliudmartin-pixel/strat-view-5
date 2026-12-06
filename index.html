@@ -20370,6 +20370,821 @@ fixedLots: 0.01,
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountExporter);
   else mountExporter();
 })();
+    // ============================================================================
+  // [PASO 1] SV5 CARPETAS ILIMITADAS ESTILO TRADINGVIEW (IndexedDB Aislado)
+  // Indicadores + Estrategias | Maximizar / Minimizar | Botecito 🗑️ a la izquierda
+  // ============================================================================
+  (function initSV5ScriptFolders() {
+    if (window.__SV5_SCRIPT_FOLDERS_INIT__) return;
+    window.__SV5_SCRIPT_FOLDERS_INIT__ = true;
+
+    const DB_NAME = 'StratView5_TVVault_DB';
+    const DB_VERSION = 1;
+    const STORES = { indicators: 'indicators', strategies: 'strategies' };
+
+    const FOLDER_META = {
+      indicators: {
+        key: 'indicators', store: STORES.indicators,
+        label: 'Indicadores', title: 'Carpeta de Indicadores', singular: 'indicador',
+        icon: '📁', accent: '#38bdf8',
+        placeholder: 'Nombre del indicador (ej. EMA Ribbons + Supertrend Pro)...'
+      },
+      strategies: {
+        key: 'strategies', store: STORES.strategies,
+        label: 'Estrategias', title: 'Carpeta de Estrategias', singular: 'estrategia',
+        icon: '📁', accent: '#10b981',
+        placeholder: 'Nombre de la estrategia (ej. Breakout Londres + RSI Pro)...'
+      }
+    };
+
+    const state = {
+      activeFolder: null,     // 'indicators' | 'strategies' | null
+      windowMode: 'closed',   // 'closed' | 'normal' | 'maximized' | 'minimized'
+      searchQuery: '',
+      items: { indicators: [], strategies: [] },
+      loadedScript: { folder: null, id: null, name: '' },
+      extraRowActions: []     // Hook limpio para Paso 2 (Compilar / Añadir al Gráfico)
+    };
+
+    let _dbPromise = null;
+
+    // 1. CAPA INDEXEDDB INDEPENDIENTE (NO TOCA StratView5_Storage NI mt5_datasets)
+    function openVaultDB() {
+      if (_dbPromise) return _dbPromise;
+      _dbPromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error('IndexedDB no disponible')); return; }
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(STORES.indicators)) db.createObjectStore(STORES.indicators, { keyPath: 'id' });
+          if (!db.objectStoreNames.contains(STORES.strategies)) db.createObjectStore(STORES.strategies, { keyPath: 'id' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => { _dbPromise = null; reject(req.error || new Error('Error abriendo IndexedDB')); };
+      });
+      return _dbPromise;
+    }
+
+    async function dbGetAll(folderKey) {
+      const db = await openVaultDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(FOLDER_META[folderKey].store, 'readonly');
+        const req = tx.objectStore(FOLDER_META[folderKey].store).getAll();
+        req.onsuccess = () => {
+          const list = Array.isArray(req.result) ? req.result : [];
+          list.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+          resolve(list);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function dbPut(folderKey, record) {
+      const db = await openVaultDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(FOLDER_META[folderKey].store, 'readwrite');
+        tx.objectStore(FOLDER_META[folderKey].store).put(record);
+        tx.oncomplete = () => resolve(record);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function dbDelete(folderKey, id) {
+      const db = await openVaultDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(FOLDER_META[folderKey].store, 'readwrite');
+        tx.objectStore(FOLDER_META[folderKey].store).delete(id);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    // 2. UTILIDADES
+    function escHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function countLines(code) {
+      return code ? String(code).split(/\r\n|\r|\n/).length : 0;
+    }
+
+    function formatBytes(len) {
+      const n = Number(len) || 0;
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function formatDate(ts) {
+      if (!ts) return '—';
+      try {
+        const d = new Date(ts), p = (v) => String(v).padStart(2, '0');
+        return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      } catch (_) { return '—'; }
+    }
+
+    function showToast(msg, type) {
+      let toast = document.getElementById('sv5-tvf-toast');
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'sv5-tvf-toast';
+        document.body.appendChild(toast);
+      }
+      const map = {
+        ok: { bg: '#064e3b', b: '#10b981', c: '#ecfdf5' },
+        info: { bg: '#0c4a6e', b: '#38bdf8', c: '#f0f9ff' },
+        warn: { bg: '#78350f', b: '#f59e0b', c: '#fffbeb' },
+        err: { bg: '#7f1d1d', b: '#f43f5e', c: '#fff1f2' }
+      };
+      const k = map[type] || map.info;
+      toast.style.background = k.bg;
+      toast.style.borderColor = k.b;
+      toast.style.color = k.c;
+      toast.textContent = msg;
+      toast.classList.add('sv5-tvf-show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => toast.classList.remove('sv5-tvf-show'), 3200);
+    }
+
+    function getEditorEl() { return document.getElementById('stratscript-editor'); }
+
+    function loadCodeIntoIDE(code, folderKey, item) {
+      const ed = getEditorEl();
+      if (!ed) { showToast('No se encontró el editor #stratscript-editor', 'err'); return false; }
+      ed.value = String(code || '');
+      try { if (typeof window.handleEditorInput === 'function') window.handleEditorInput(); } catch (_) {}
+      try { ed.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+      try { ed.scrollTop = 0; if (typeof window.syncEditorScroll === 'function') window.syncEditorScroll(); } catch (_) {}
+      state.loadedScript = { folder: folderKey, id: item ? item.id : null, name: item ? item.name : '' };
+      updateActiveIndicatorInBar();
+      return true;
+    }
+
+    // 3. ESTILOS SCOPED ESTILO TRADINGVIEW
+    function injectStyles() {
+      if (document.getElementById('sv5-tvf-styles')) return;
+      const st = document.createElement('style');
+      st.id = 'sv5-tvf-styles';
+      st.textContent = `
+        #sv5-tv-folders-bar { display:inline-flex; align-items:center; gap:6px; margin:0 8px; flex-shrink:0; }
+        .sv5-tvf-pill { display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:5px; font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px; font-weight:600; line-height:1.3; cursor:pointer; border:1px solid #2a3346; background:#1b2232; color:#cbd5e1; transition:all .15s ease; user-select:none; white-space:nowrap; }
+        .sv5-tvf-pill:hover { transform:translateY(-0.5px); }
+        .sv5-tvf-pill[data-folder="indicators"]:hover, .sv5-tvf-pill[data-folder="indicators"].is-open { background:rgba(56,189,248,.16); border-color:rgba(56,189,248,.65); color:#e0f2fe; box-shadow:0 0 8px rgba(56,189,248,.22); }
+        .sv5-tvf-pill[data-folder="strategies"]:hover, .sv5-tvf-pill[data-folder="strategies"].is-open { background:rgba(16,185,129,.16); border-color:rgba(16,185,129,.65); color:#d1fae5; box-shadow:0 0 8px rgba(16,185,129,.22); }
+        .sv5-tvf-count { font-family:ui-monospace,Menlo,monospace; font-size:10px; padding:0 5px; border-radius:999px; background:rgba(15,23,42,.85); color:#94a3b8; }
+        .sv5-tvf-pill.is-open .sv5-tvf-count { color:#fff; }
+        .sv5-tvf-min-dot { width:6px; height:6px; border-radius:50%; background:#f59e0b; display:none; }
+        .sv5-tvf-pill.is-minimized .sv5-tvf-min-dot { display:inline-block; }
+
+        #sv5-tvf-backdrop { position:fixed; inset:0; background:rgba(3,7,18,.55); backdrop-filter:blur(2px); z-index:99988; display:none; }
+        #sv5-tvf-backdrop.is-visible { display:block; }
+        #sv5-tvf-window { position:fixed; z-index:99990; top:50%; left:50%; transform:translate(-50%,-50%); width:min(940px,92vw); height:min(650px,84vh); background:#0d121d; border:1px solid #263147; border-radius:10px; box-shadow:0 24px 64px rgba(0,0,0,.78); display:none; flex-direction:column; overflow:hidden; color:#e2e8f0; font-family:ui-sans-serif,system-ui,sans-serif; }
+        #sv5-tvf-window.is-normal { display:flex; }
+        #sv5-tvf-window.is-maximized { display:flex; top:0 !important; left:0 !important; transform:none !important; width:100vw !important; height:100vh !important; border-radius:0 !important; border:none !important; }
+
+        .sv5-tvf-header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; background:#131722; border-bottom:1px solid #222b3d; user-select:none; flex-shrink:0; }
+        .sv5-tvf-header-left { display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap; }
+        .sv5-tvf-title { font-size:14px; font-weight:700; color:#f8fafc; white-space:nowrap; }
+        .sv5-tvf-tabs { display:inline-flex; background:#090d16; border:1px solid #232c3f; border-radius:6px; padding:2px; gap:2px; }
+        .sv5-tvf-tab { border:none; background:transparent; color:#94a3b8; font-size:11px; font-weight:600; padding:4px 10px; border-radius:4px; cursor:pointer; transition:all .15s; }
+        .sv5-tvf-tab:hover { color:#e2e8f0; }
+        .sv5-tvf-tab.active-ind { background:rgba(56,189,248,.2); color:#7dd3fc; }
+        .sv5-tvf-tab.active-str { background:rgba(16,185,129,.2); color:#6ee7b7; }
+        .sv5-tvf-win-controls { display:inline-flex; align-items:center; gap:5px; flex-shrink:0; }
+        .sv5-tvf-wbtn { width:28px; height:26px; border-radius:5px; border:1px solid #2a3448; background:#1a2232; color:#cbd5e1; font-size:13px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:all .14s; }
+        .sv5-tvf-wbtn:hover { background:#273248; color:#fff; border-color:#475569; }
+        .sv5-tvf-wbtn.btn-close:hover { background:#9f1239; border-color:#f43f5e; color:#fff; }
+
+        .sv5-tvf-savebar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px 14px; background:#101624; border-bottom:1px solid #1e2738; flex-shrink:0; }
+        .sv5-tvf-input { flex:1 1 240px; background:#080c14; border:1px solid #2a354b; border-radius:6px; padding:7px 10px; color:#f1f5f9; font-size:12px; outline:none; }
+        .sv5-tvf-input:focus { border-color:#38bdf8; box-shadow:0 0 0 2px rgba(56,189,248,.18); }
+        .sv5-tvf-btn { display:inline-flex; align-items:center; gap:5px; padding:7px 12px; border-radius:6px; border:1px solid #2d384f; background:#1b2436; color:#e2e8f0; font-size:12px; font-weight:600; cursor:pointer; transition:all .14s; white-space:nowrap; }
+        .sv5-tvf-btn:hover { background:#25324a; border-color:#475569; }
+        .sv5-tvf-btn-primary { background:#0284c7; border-color:#38bdf8; color:#fff; }
+        .sv5-tvf-btn-primary:hover { background:#0369a1; }
+        .sv5-tvf-btn-emerald { background:#059669; border-color:#10b981; color:#fff; }
+        .sv5-tvf-btn-emerald:hover { background:#047857; }
+
+        .sv5-tvf-searchbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 14px; background:#0c111b; border-bottom:1px solid #1c2434; flex-shrink:0; }
+        .sv5-tvf-search-wrap { flex:1 1 220px; }
+        .sv5-tvf-search-input { width:100%; background:#080c14; border:1px solid #242e42; border-radius:6px; padding:6px 10px; color:#e2e8f0; font-size:12px; outline:none; }
+        .sv5-tvf-search-input:focus { border-color:#64748b; }
+        .sv5-tvf-stats { font-size:11px; color:#94a3b8; font-family:ui-monospace,Menlo,monospace; display:flex; align-items:center; gap:8px; }
+        .sv5-tvf-badge-db { padding:2px 7px; border-radius:999px; background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.35); color:#7dd3fc; font-size:10px; font-weight:600; }
+
+        .sv5-tvf-list { flex:1 1 auto; overflow-y:auto; padding:10px 14px; display:flex; flex-direction:column; gap:7px; }
+        .sv5-tvf-list::-webkit-scrollbar { width:8px; }
+        .sv5-tvf-list::-webkit-scrollbar-track { background:#0a0f18; }
+        .sv5-tvf-list::-webkit-scrollbar-thumb { background:#273247; border-radius:4px; }
+        .sv5-tvf-row { display:flex; align-items:center; gap:10px; padding:9px 11px; background:#131a28; border:1px solid #202a3d; border-radius:8px; transition:border-color .15s, background .15s; }
+        .sv5-tvf-row:hover { background:#172032; border-color:#334361; }
+        .sv5-tvf-row.is-loaded { border-color:rgba(56,189,248,.55); background:rgba(14,116,144,.14); }
+        .sv5-tvf-trash { width:30px; height:30px; flex-shrink:0; border-radius:6px; border:1px solid rgba(244,63,94,.28); background:rgba(159,18,57,.16); color:#fda4af; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; font-size:14px; transition:all .15s; }
+        .sv5-tvf-trash:hover { background:#be123c; border-color:#fb7185; color:#fff; transform:scale(1.06); }
+        .sv5-tvf-row-info { flex:1 1 auto; min-width:0; }
+        .sv5-tvf-row-name-wrap { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+        .sv5-tvf-row-name { font-size:13px; font-weight:700; color:#f8fafc; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .sv5-tvf-active-pill { font-size:9px; font-weight:700; padding:1px 6px; border-radius:999px; background:rgba(56,189,248,.2); border:1px solid rgba(56,189,248,.5); color:#7dd3fc; text-transform:uppercase; }
+        .sv5-tvf-row-meta { margin-top:3px; font-size:11px; color:#94a3b8; font-family:ui-monospace,Menlo,monospace; display:flex; flex-wrap:wrap; gap:10px; }
+        .sv5-tvf-row-actions { display:inline-flex; align-items:center; gap:6px; flex-shrink:0; flex-wrap:wrap; }
+        .sv5-tvf-act-btn { padding:5px 10px; border-radius:6px; border:1px solid #2e3b54; background:#1c2638; color:#e2e8f0; font-size:11px; font-weight:600; cursor:pointer; transition:all .14s; white-space:nowrap; }
+        .sv5-tvf-act-btn:hover { background:#293852; border-color:#64748b; color:#fff; }
+        .sv5-tvf-act-load { background:rgba(56,189,248,.16); border-color:rgba(56,189,248,.45); color:#bae6fd; }
+        .sv5-tvf-act-load:hover { background:#0284c7; border-color:#38bdf8; color:#fff; }
+        .sv5-tvf-act-run { background:rgba(16,185,129,.16); border-color:rgba(16,185,129,.45); color:#a7f3d0; }
+        .sv5-tvf-act-run:hover { background:#059669; border-color:#10b981; color:#fff; }
+        .sv5-tvf-empty { margin:auto; text-align:center; padding:40px 20px; color:#64748b; max-width:460px; }
+        .sv5-tvf-empty-icon { font-size:36px; margin-bottom:8px; }
+        .sv5-tvf-empty-title { font-size:14px; font-weight:700; color:#cbd5e1; margin-bottom:5px; }
+        .sv5-tvf-empty-sub { font-size:12px; line-height:1.5; }
+
+        #sv5-tvf-dock { position:fixed; right:16px; bottom:36px; z-index:99991; display:none; align-items:center; gap:8px; padding:7px 12px; background:#131722; border:1px solid #38bdf8; border-radius:8px; box-shadow:0 10px 30px rgba(0,0,0,.65); color:#f8fafc; font-family:ui-sans-serif,system-ui,sans-serif; font-size:12px; font-weight:600; }
+        #sv5-tvf-dock.is-visible { display:inline-flex; }
+        .sv5-tvf-dock-btn { border:1px solid #334155; background:#1e293b; color:#e2e8f0; border-radius:5px; padding:3px 8px; font-size:11px; font-weight:600; cursor:pointer; }
+        .sv5-tvf-dock-btn:hover { background:#334155; color:#fff; }
+
+        #sv5-tvf-toast { position:fixed; bottom:42px; left:50%; transform:translateX(-50%) translateY(16px); z-index:999999; padding:8px 16px; border-radius:7px; border:1px solid #38bdf8; font-family:ui-sans-serif,system-ui,sans-serif; font-size:12px; font-weight:600; opacity:0; pointer-events:none; transition:all .2s ease; box-shadow:0 10px 28px rgba(0,0,0,.55); }
+        #sv5-tvf-toast.sv5-tvf-show { opacity:1; transform:translateX(-50%) translateY(0); }
+      `;
+      document.head.appendChild(st);
+    }
+
+    // 4. INYECCIÓN EN LA BARRA INFERIOR DEL IDE (EXACTO ENTRE OrderSend() Y Línea)
+    function injectFolderButtonsInIDEBar() {
+      if (document.getElementById('sv5-tv-folders-bar')) return true;
+      const pane = document.getElementById('ide-editor-pane');
+      if (!pane) return false;
+
+      const children = Array.from(pane.children);
+      const footerBar = children.find((el) => el.textContent && el.textContent.includes('OrderSend()')) || pane.lastElementChild;
+      if (!footerBar) return false;
+
+      footerBar.style.minHeight = '26px';
+      footerBar.style.height = 'auto';
+      footerBar.style.paddingTop = '2px';
+      footerBar.style.paddingBottom = '2px';
+      footerBar.style.gap = '6px';
+
+      const bar = document.createElement('div');
+      bar.id = 'sv5-tv-folders-bar';
+      bar.innerHTML = `
+        <button type="button" class="sv5-tvf-pill" data-folder="indicators" title="Abrir Carpeta de Indicadores (IndexedDB Ilimitado)">
+          <span>📁 Indicadores</span>
+          <span class="sv5-tvf-count" id="sv5-tvf-cnt-indicators">0</span>
+          <span class="sv5-tvf-min-dot"></span>
+        </button>
+        <button type="button" class="sv5-tvf-pill" data-folder="strategies" title="Abrir Carpeta de Estrategias (IndexedDB Ilimitado)">
+          <span>📁 Estrategias</span>
+          <span class="sv5-tvf-count" id="sv5-tvf-cnt-strategies">0</span>
+          <span class="sv5-tvf-min-dot"></span>
+        </button>
+      `;
+
+      const apiSpan = Array.from(footerBar.children).find((el) => el.textContent && el.textContent.includes('OrderSend()'));
+      if (apiSpan) {
+        apiSpan.style.minWidth = '0';
+        apiSpan.style.overflow = 'hidden';
+        apiSpan.style.textOverflow = 'ellipsis';
+        apiSpan.style.whiteSpace = 'nowrap';
+        apiSpan.insertAdjacentElement('afterend', bar);
+      } else if (footerBar.firstElementChild) {
+        footerBar.firstElementChild.insertAdjacentElement('afterend', bar);
+      } else {
+        footerBar.appendChild(bar);
+      }
+
+      bar.querySelectorAll('.sv5-tvf-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const folder = btn.getAttribute('data-folder');
+          if (state.activeFolder === folder && (state.windowMode === 'normal' || state.windowMode === 'maximized')) {
+            minimizeWindow();
+          } else {
+            openFolder(folder);
+          }
+        });
+      });
+
+      updateCountsInBar();
+      return true;
+    }
+
+    // 5. VENTANA FLOTANTE + DOCK MINIMIZADO
+    function ensureWindowDOM() {
+      if (document.getElementById('sv5-tvf-window')) return;
+
+      const backdrop = document.createElement('div');
+      backdrop.id = 'sv5-tvf-backdrop';
+      backdrop.addEventListener('click', () => { if (state.windowMode === 'normal') minimizeWindow(); });
+      document.body.appendChild(backdrop);
+
+      const win = document.createElement('div');
+      win.id = 'sv5-tvf-window';
+      win.innerHTML = `
+        <div class="sv5-tvf-header" id="sv5-tvf-header">
+          <div class="sv5-tvf-header-left">
+            <span class="sv5-tvf-title" id="sv5-tvf-title">📁 Carpeta</span>
+            <div class="sv5-tvf-tabs">
+              <button type="button" class="sv5-tvf-tab" id="sv5-tvf-tab-indicators">📁 Indicadores</button>
+              <button type="button" class="sv5-tvf-tab" id="sv5-tvf-tab-strategies">📁 Estrategias</button>
+            </div>
+          </div>
+          <div class="sv5-tvf-win-controls">
+            <button type="button" class="sv5-tvf-wbtn" id="sv5-tvf-btn-min" title="Minimizar carpeta">—</button>
+            <button type="button" class="sv5-tvf-wbtn" id="sv5-tvf-btn-max" title="Maximizar a pantalla completa / Restaurar">◻</button>
+            <button type="button" class="sv5-tvf-wbtn btn-close" id="sv5-tvf-btn-close" title="Cerrar carpeta">✕</button>
+          </div>
+        </div>
+        <div class="sv5-tvf-savebar">
+          <input type="text" class="sv5-tvf-input" id="sv5-tvf-name-input" placeholder="Nombre del script..." />
+          <button type="button" class="sv5-tvf-btn sv5-tvf-btn-primary" id="sv5-tvf-btn-save">💾 Guardar del IDE</button>
+          <button type="button" class="sv5-tvf-btn" id="sv5-tvf-btn-export" title="Exportar respaldo JSON">📤 Respaldar</button>
+          <button type="button" class="sv5-tvf-btn" id="sv5-tvf-btn-import" title="Importar respaldo JSON">📥 Importar</button>
+          <input type="file" id="sv5-tvf-file-import" accept=".json,application/json" style="display:none" />
+        </div>
+        <div class="sv5-tvf-searchbar">
+          <div class="sv5-tvf-search-wrap">
+            <input type="text" class="sv5-tvf-search-input" id="sv5-tvf-search-input" placeholder="🔍 Buscar por nombre o texto del código..." />
+          </div>
+          <div class="sv5-tvf-stats">
+            <span id="sv5-tvf-stats-text">0 scripts · 0 líneas</span>
+            <span class="sv5-tvf-badge-db">IndexedDB Ilimitado</span>
+          </div>
+        </div>
+        <div class="sv5-tvf-list" id="sv5-tvf-list"></div>
+      `;
+      document.body.appendChild(win);
+
+      const dock = document.createElement('div');
+      dock.id = 'sv5-tvf-dock';
+      dock.innerHTML = `
+        <span id="sv5-tvf-dock-label">📁 Carpeta</span>
+        <button type="button" class="sv5-tvf-dock-btn" id="sv5-tvf-dock-restore" title="Restaurar ventana">◻ Restaurar</button>
+        <button type="button" class="sv5-tvf-dock-btn" id="sv5-tvf-dock-max" title="Pantalla completa">⛶ Max</button>
+        <button type="button" class="sv5-tvf-dock-btn" id="sv5-tvf-dock-close" title="Cerrar">✕</button>
+      `;
+      document.body.appendChild(dock);
+
+      document.getElementById('sv5-tvf-tab-indicators').addEventListener('click', () => openFolder('indicators'));
+      document.getElementById('sv5-tvf-tab-strategies').addEventListener('click', () => openFolder('strategies'));
+      document.getElementById('sv5-tvf-btn-min').addEventListener('click', minimizeWindow);
+      document.getElementById('sv5-tvf-btn-max').addEventListener('click', toggleMaximizeWindow);
+      document.getElementById('sv5-tvf-btn-close').addEventListener('click', closeWindow);
+      document.getElementById('sv5-tvf-header').addEventListener('dblclick', (ev) => {
+        if (!ev.target.closest('button')) toggleMaximizeWindow();
+      });
+
+      document.getElementById('sv5-tvf-dock-restore').addEventListener('click', () => { if (state.activeFolder) openFolder(state.activeFolder, 'normal'); });
+      document.getElementById('sv5-tvf-dock-max').addEventListener('click', () => { if (state.activeFolder) openFolder(state.activeFolder, 'maximized'); });
+      document.getElementById('sv5-tvf-dock-close').addEventListener('click', closeWindow);
+
+      document.getElementById('sv5-tvf-btn-save').addEventListener('click', handleSaveFromIDE);
+      document.getElementById('sv5-tvf-name-input').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); handleSaveFromIDE(); }
+      });
+      document.getElementById('sv5-tvf-search-input').addEventListener('input', (ev) => {
+        state.searchQuery = ev.target.value || '';
+        renderList();
+      });
+      document.getElementById('sv5-tvf-btn-export').addEventListener('click', handleExportFolderJSON);
+      document.getElementById('sv5-tvf-btn-import').addEventListener('click', () => {
+        const fi = document.getElementById('sv5-tvf-file-import');
+        if (fi) { fi.value = ''; fi.click(); }
+      });
+      document.getElementById('sv5-tvf-file-import').addEventListener('change', handleImportFolderJSON);
+
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && (state.windowMode === 'normal' || state.windowMode === 'maximized')) closeWindow();
+      });
+    }
+
+    // 6. CONTROL DE VENTANA (ABRIR / MAXIMIZAR / MINIMIZAR / CERRAR)
+    async function openFolder(folderKey, forcedMode) {
+      if (!FOLDER_META[folderKey]) return;
+      ensureWindowDOM();
+      const prevFolder = state.activeFolder;
+      state.activeFolder = folderKey;
+      state.windowMode = forcedMode || (state.windowMode === 'maximized' ? 'maximized' : 'normal');
+
+      if (prevFolder !== folderKey) {
+        state.searchQuery = '';
+        const searchEl = document.getElementById('sv5-tvf-search-input');
+        if (searchEl) searchEl.value = '';
+      }
+
+      const nameInput = document.getElementById('sv5-tvf-name-input');
+      if (nameInput) {
+        nameInput.placeholder = FOLDER_META[folderKey].placeholder;
+        if (state.loadedScript.folder === folderKey && state.loadedScript.name) nameInput.value = state.loadedScript.name;
+        else if (prevFolder !== folderKey) nameInput.value = '';
+      }
+
+      await refreshFolder(folderKey);
+      syncWindowVisuals();
+      renderList();
+    }
+
+    function toggleMaximizeWindow() {
+      state.windowMode = state.windowMode === 'maximized' ? 'normal' : 'maximized';
+      syncWindowVisuals();
+    }
+
+    function minimizeWindow() {
+      if (!state.activeFolder) return;
+      state.windowMode = 'minimized';
+      syncWindowVisuals();
+    }
+
+    function closeWindow() {
+      state.windowMode = 'closed';
+      syncWindowVisuals();
+    }
+
+    function syncWindowVisuals() {
+      const win = document.getElementById('sv5-tvf-window');
+      const backdrop = document.getElementById('sv5-tvf-backdrop');
+      const dock = document.getElementById('sv5-tvf-dock');
+      if (!win || !backdrop || !dock) return;
+
+      const meta = state.activeFolder ? FOLDER_META[state.activeFolder] : FOLDER_META.indicators;
+      const titleEl = document.getElementById('sv5-tvf-title');
+      const maxBtn = document.getElementById('sv5-tvf-btn-max');
+      const saveBtn = document.getElementById('sv5-tvf-btn-save');
+      const tabInd = document.getElementById('sv5-tvf-tab-indicators');
+      const tabStr = document.getElementById('sv5-tvf-tab-strategies');
+
+      if (titleEl) { titleEl.textContent = `${meta.icon} ${meta.title}`; titleEl.style.color = meta.accent; }
+      if (tabInd && tabStr) {
+        tabInd.className = 'sv5-tvf-tab' + (meta.key === 'indicators' ? ' active-ind' : '');
+        tabStr.className = 'sv5-tvf-tab' + (meta.key === 'strategies' ? ' active-str' : '');
+        tabInd.textContent = `📁 Indicadores (${state.items.indicators.length})`;
+        tabStr.textContent = `📁 Estrategias (${state.items.strategies.length})`;
+      }
+      if (saveBtn) {
+        saveBtn.className = 'sv5-tvf-btn ' + (meta.key === 'strategies' ? 'sv5-tvf-btn-emerald' : 'sv5-tvf-btn-primary');
+        saveBtn.textContent = `💾 Guardar en ${meta.label}`;
+      }
+
+      win.classList.remove('is-normal', 'is-maximized');
+      backdrop.classList.remove('is-visible');
+      dock.classList.remove('is-visible');
+
+      if (state.windowMode === 'normal') {
+        win.classList.add('is-normal');
+        backdrop.classList.add('is-visible');
+        if (maxBtn) { maxBtn.textContent = '◻'; maxBtn.title = 'Maximizar a pantalla completa'; }
+      } else if (state.windowMode === 'maximized') {
+        win.classList.add('is-maximized');
+        if (maxBtn) { maxBtn.textContent = '❐'; maxBtn.title = 'Restaurar tamaño ventana'; }
+      } else if (state.windowMode === 'minimized') {
+        dock.classList.add('is-visible');
+        dock.style.borderColor = meta.accent;
+        const dockLabel = document.getElementById('sv5-tvf-dock-label');
+        if (dockLabel) dockLabel.textContent = `${meta.icon} ${meta.label} (${state.items[meta.key].length})`;
+      }
+
+      updateActiveIndicatorInBar();
+    }
+
+    function updateCountsInBar() {
+      const cInd = document.getElementById('sv5-tvf-cnt-indicators');
+      const cStr = document.getElementById('sv5-tvf-cnt-strategies');
+      if (cInd) cInd.textContent = String(state.items.indicators.length);
+      if (cStr) cStr.textContent = String(state.items.strategies.length);
+    }
+
+    function updateActiveIndicatorInBar() {
+      const bar = document.getElementById('sv5-tv-folders-bar');
+      if (!bar) return;
+      bar.querySelectorAll('.sv5-tvf-pill').forEach((btn) => {
+        const f = btn.getAttribute('data-folder');
+        const isCurrent = state.activeFolder === f;
+        btn.classList.toggle('is-open', isCurrent && (state.windowMode === 'normal' || state.windowMode === 'maximized'));
+        btn.classList.toggle('is-minimized', isCurrent && state.windowMode === 'minimized');
+      });
+    }
+
+    // 7. OPERACIONES CRUD + BACKUP JSON
+    async function refreshFolder(folderKey) {
+      try {
+        state.items[folderKey] = await dbGetAll(folderKey);
+        updateCountsInBar();
+      } catch (err) {
+        console.error('[SV5ScriptFolders] Error leyendo IndexedDB:', err);
+        showToast('Error al leer la base IndexedDB', 'err');
+      }
+    }
+
+    async function refreshAllFolders() {
+      await Promise.all([refreshFolder('indicators'), refreshFolder('strategies')]);
+      syncWindowVisuals();
+      if (state.activeFolder && (state.windowMode === 'normal' || state.windowMode === 'maximized')) renderList();
+    }
+
+    async function handleSaveFromIDE() {
+      const folderKey = state.activeFolder;
+      if (!folderKey) return;
+      const meta = FOLDER_META[folderKey];
+      const ed = getEditorEl();
+      const code = ed ? String(ed.value || '') : '';
+      if (!code.trim()) { showToast('El editor del Módulo 3 está vacío.', 'warn'); return; }
+
+      const nameInput = document.getElementById('sv5-tvf-name-input');
+      let name = nameInput ? nameInput.value.trim() : '';
+      if (!name) {
+        name = (window.prompt(`Escribe un nombre para guardar este ${meta.singular}:`) || '').trim();
+        if (!name) return;
+        if (nameInput) nameInput.value = name;
+      }
+
+      const existing = state.items[folderKey].find((x) => x.name.toLowerCase() === name.toLowerCase());
+      const now = Date.now();
+      let record;
+
+      if (existing) {
+        const overwrite = window.confirm(
+          `Ya existe "${existing.name}" en la ${meta.title}.\n\n• ACEPTAR: Actualizar/Sobrescribir el script existente.\n• CANCELAR: No sobrescribir.`
+        );
+        if (!overwrite) return;
+        record = Object.assign({}, existing, { name, code, lines: countLines(code), chars: code.length, updatedAt: now });
+      } else {
+        record = {
+          id: `${folderKey === 'indicators' ? 'ind' : 'str'}_${now}_${Math.random().toString(36).slice(2, 7)}`,
+          name, code, lines: countLines(code), chars: code.length, createdAt: now, updatedAt: now
+        };
+      }
+
+      try {
+        await dbPut(folderKey, record);
+        state.loadedScript = { folder: folderKey, id: record.id, name: record.name };
+        await refreshFolder(folderKey);
+        syncWindowVisuals();
+        renderList();
+        showToast(`✅ Guardado "${record.name}" (${record.lines} líneas) en ${meta.label}`, 'ok');
+      } catch (err) {
+        console.error('[SV5ScriptFolders] Error guardando:', err);
+        showToast('Error al guardar en IndexedDB', 'err');
+      }
+    }
+
+    async function deleteScript(folderKey, id) {
+      const meta = FOLDER_META[folderKey];
+      const item = state.items[folderKey].find((x) => x.id === id);
+      if (!item) return;
+
+      const ok = window.confirm(
+        `🗑️ ¿Eliminar permanentemente "${item.name}" (${item.lines || countLines(item.code)} líneas) de la ${meta.title}?\n\nEsta acción no se puede deshacer.`
+      );
+      if (!ok) return;
+
+      try {
+        await dbDelete(folderKey, id);
+        if (state.loadedScript.folder === folderKey && state.loadedScript.id === id) {
+          state.loadedScript = { folder: null, id: null, name: '' };
+        }
+        await refreshFolder(folderKey);
+        syncWindowVisuals();
+        renderList();
+        showToast(`🗑️ Eliminado "${item.name}" de ${meta.label}`, 'warn');
+      } catch (err) {
+        console.error('[SV5ScriptFolders] Error eliminando:', err);
+        showToast('Error al eliminar de IndexedDB', 'err');
+      }
+    }
+
+    async function renameScript(folderKey, id) {
+      const item = state.items[folderKey].find((x) => x.id === id);
+      if (!item) return;
+      const nextName = window.prompt('Nuevo nombre del script:', item.name);
+      if (!nextName || !nextName.trim() || nextName.trim() === item.name) return;
+
+      const updated = Object.assign({}, item, { name: nextName.trim(), updatedAt: Date.now() });
+      try {
+        await dbPut(folderKey, updated);
+        if (state.loadedScript.folder === folderKey && state.loadedScript.id === id) {
+          state.loadedScript.name = updated.name;
+          const nameInput = document.getElementById('sv5-tvf-name-input');
+          if (nameInput) nameInput.value = updated.name;
+        }
+        await refreshFolder(folderKey);
+        renderList();
+        showToast(`✏️ Renombrado a "${updated.name}"`, 'info');
+      } catch (err) {
+        console.error('[SV5ScriptFolders] Error renombrando:', err);
+        showToast('Error al renombrar script', 'err');
+      }
+    }
+
+    function handleExportFolderJSON() {
+      const folderKey = state.activeFolder;
+      if (!folderKey) return;
+      const meta = FOLDER_META[folderKey];
+      const items = state.items[folderKey] || [];
+      if (!items.length) { showToast(`La ${meta.title} está vacía.`, 'warn'); return; }
+      const payload = { app: 'StratView-5', vault: 'SV5ScriptFolders', folder: folderKey, exportedAt: new Date().toISOString(), count: items.length, items };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `StratView5_${meta.label}_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`📤 Respaldo exportado (${items.length} ${meta.label.toLowerCase()})`, 'ok');
+    }
+
+    async function handleImportFolderJSON(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      const folderKey = state.activeFolder;
+      if (!file || !folderKey) return;
+      const meta = FOLDER_META[folderKey];
+      try {
+        const data = JSON.parse(await file.text());
+        const list = Array.isArray(data) ? data : (Array.isArray(data.items) ? data.items : null);
+        if (!list) { showToast('El JSON no tiene un formato válido.', 'err'); return; }
+        let imported = 0;
+        for (const raw of list) {
+          if (!raw || typeof raw.code !== 'string' || !raw.name) continue;
+          const now = Date.now();
+          await dbPut(folderKey, {
+            id: raw.id || `${folderKey === 'indicators' ? 'ind' : 'str'}_${now}_${Math.random().toString(36).slice(2, 7)}`,
+            name: String(raw.name).trim(),
+            code: raw.code,
+            lines: countLines(raw.code),
+            chars: raw.code.length,
+            createdAt: raw.createdAt || now,
+            updatedAt: raw.updatedAt || now
+          });
+          imported++;
+        }
+        await refreshFolder(folderKey);
+        syncWindowVisuals();
+        renderList();
+        showToast(`📥 Importados ${imported} scripts en ${meta.label}`, 'ok');
+      } catch (err) {
+        console.error('[SV5ScriptFolders] Error importando JSON:', err);
+        showToast('Error leyendo el archivo JSON.', 'err');
+      }
+    }
+
+    // 8. RENDERIZADO DE LISTA (BOTECITO 🗑️ INDIVIDUAL A LA IZQUIERDA)
+    function renderList() {
+      const listEl = document.getElementById('sv5-tvf-list');
+      const statsEl = document.getElementById('sv5-tvf-stats-text');
+      const folderKey = state.activeFolder;
+      if (!listEl || !folderKey) return;
+
+      const meta = FOLDER_META[folderKey];
+      const allItems = state.items[folderKey] || [];
+      const q = state.searchQuery.trim().toLowerCase();
+      const filtered = q
+        ? allItems.filter((it) => (it.name && it.name.toLowerCase().includes(q)) || (it.code && it.code.toLowerCase().includes(q)))
+        : allItems;
+
+      const totalLines = allItems.reduce((acc, it) => acc + (it.lines || countLines(it.code)), 0);
+      if (statsEl) {
+        statsEl.textContent = `${filtered.length}${q ? '/' + allItems.length : ''} scripts · ${totalLines.toLocaleString('es-MX')} líneas`;
+      }
+
+      if (!filtered.length) {
+        listEl.innerHTML = `
+          <div class="sv5-tvf-empty">
+            <div class="sv5-tvf-empty-icon">${meta.icon}</div>
+            <div class="sv5-tvf-empty-title">${q ? 'Sin resultados para tu búsqueda' : `Tu ${meta.title} está lista y sin límites`}</div>
+            <div class="sv5-tvf-empty-sub">
+              ${q ? 'Prueba con otra palabra clave.' : `Escribe o pega tu código (incluso 1,000 a 2,000+ líneas) en el editor del Módulo 3, ponle nombre arriba y pulsa <b>"💾 Guardar en ${meta.label}"</b>.`}
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = '';
+      for (const item of filtered) {
+        const isLoaded = state.loadedScript.folder === folderKey && state.loadedScript.id === item.id;
+        const lines = item.lines || countLines(item.code);
+        const chars = item.chars || (item.code ? item.code.length : 0);
+
+        const row = document.createElement('div');
+        row.className = 'sv5-tvf-row' + (isLoaded ? ' is-loaded' : '');
+
+        // 1) BOTECITO 🗑️ INDIVIDUAL A LA IZQUIERDA
+        const trashBtn = document.createElement('button');
+        trashBtn.type = 'button';
+        trashBtn.className = 'sv5-tvf-trash';
+        trashBtn.title = `Eliminar "${item.name}"`;
+        trashBtn.textContent = '🗑️';
+        trashBtn.addEventListener('click', (ev) => { ev.stopPropagation(); deleteScript(folderKey, item.id); });
+        row.appendChild(trashBtn);
+
+        // 2) INFORMACIÓN CENTRAL
+        const info = document.createElement('div');
+        info.className = 'sv5-tvf-row-info';
+        info.innerHTML = `
+          <div class="sv5-tvf-row-name-wrap">
+            <span class="sv5-tvf-row-name" title="${escHtml(item.name)}">${escHtml(item.name)}</span>
+            ${isLoaded ? '<span class="sv5-tvf-active-pill">En IDE</span>' : ''}
+          </div>
+          <div class="sv5-tvf-row-meta">
+            <span>📄 ${lines.toLocaleString('es-MX')} líneas</span>
+            <span>💾 ${formatBytes(chars)}</span>
+            <span>🕒 ${formatDate(item.updatedAt || item.createdAt)}</span>
+          </div>
+        `;
+        row.appendChild(info);
+
+        // 3) ACCIONES A LA DERECHA
+        const actions = document.createElement('div');
+        actions.className = 'sv5-tvf-row-actions';
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'sv5-tvf-act-btn';
+        renameBtn.title = 'Renombrar script';
+        renameBtn.textContent = '✏️';
+        renameBtn.addEventListener('click', () => renameScript(folderKey, item.id));
+        actions.appendChild(renameBtn);
+
+        const loadBtn = document.createElement('button');
+        loadBtn.type = 'button';
+        loadBtn.className = 'sv5-tvf-act-btn sv5-tvf-act-load';
+        loadBtn.textContent = '📂 Abrir en IDE';
+        loadBtn.addEventListener('click', () => {
+          if (loadCodeIntoIDE(item.code, folderKey, item)) {
+            const nameInput = document.getElementById('sv5-tvf-name-input');
+            if (nameInput) nameInput.value = item.name;
+            minimizeWindow();
+            showToast(`📂 Cargado "${item.name}" (${lines} líneas) en el IDE`, 'info');
+          }
+        });
+        actions.appendChild(loadBtn);
+
+        if (folderKey === 'strategies' && typeof window.compileAndRunStrategy === 'function') {
+          const runBtn = document.createElement('button');
+          runBtn.type = 'button';
+          runBtn.className = 'sv5-tvf-act-btn sv5-tvf-act-run';
+          runBtn.textContent = '▶ Compilar';
+          runBtn.title = 'Cargar en el IDE y compilar estrategia';
+          runBtn.addEventListener('click', () => {
+            if (loadCodeIntoIDE(item.code, folderKey, item)) {
+              minimizeWindow();
+              try {
+                window.compileAndRunStrategy();
+                showToast(`▶ Estrategia "${item.name}" compilada en gráfico`, 'ok');
+              } catch (err) {
+                console.error('[SV5ScriptFolders] Error al compilar estrategia:', err);
+                showToast('Error al compilar estrategia.', 'err');
+              }
+            }
+          });
+          actions.appendChild(runBtn);
+        }
+
+        // Hook limpio para Paso 2 (Compilador Indicadores + Añadir al Gráfico Ilimitado)
+        for (const hookFn of state.extraRowActions) {
+          try {
+            const customEl = hookFn({ folder: folderKey, item, loadCodeIntoIDE, minimizeWindow, showToast });
+            if (customEl instanceof HTMLElement) actions.appendChild(customEl);
+          } catch (err) { console.error('[SV5ScriptFolders] Hook error:', err); }
+        }
+
+        row.appendChild(actions);
+        listEl.appendChild(row);
+      }
+    }
+
+    // 9. API PÚBLICA Y MONTAJE SEGURO
+    window.SV5ScriptFolders = {
+      DB_NAME, openFolder, closeWindow, minimizeWindow, toggleMaximizeWindow,
+      refreshAll: refreshAllFolders,
+      getItems: (folderKey) => (state.items[folderKey] || []).slice(),
+      getItemById: (folderKey, id) => (state.items[folderKey] || []).find((x) => x.id === id) || null,
+      saveItem: async (folderKey, record) => {
+        await dbPut(folderKey, record);
+        await refreshFolder(folderKey);
+        syncWindowVisuals();
+        if (state.activeFolder === folderKey) renderList();
+        return record;
+      },
+      deleteItem: deleteScript,
+      loadIntoIDE: loadCodeIntoIDE,
+      registerRowAction: (fn) => { if (typeof fn === 'function') state.extraRowActions.push(fn); },
+      rerender: () => renderList()
+    };
+
+    function mountFolders() {
+      injectStyles();
+      injectFolderButtonsInIDEBar();
+      refreshAllFolders();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountFolders);
+    else mountFolders();
+    setTimeout(injectFolderButtonsInIDEBar, 500);
+    setTimeout(injectFolderButtonsInIDEBar, 1500);
+  })();
   </script>
 </body>
 </html>
