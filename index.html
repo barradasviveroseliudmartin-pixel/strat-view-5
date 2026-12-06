@@ -12425,21 +12425,32 @@ try {
     }
 
 async function deleteSingleMT5Dataset(id, name, event) {
-            if (event) event.stopPropagation();
-            if (!confirm(`¿Seguro que deseas eliminar únicamente el archivo "${name}"?`)) return;
-            try {
-                const db = await openMT5DB();
-                await new Promise((resolve, reject) => {
-                    const tx = db.transaction(STORE_NAME, "readwrite");
-                    tx.objectStore(STORE_NAME).delete(id);
-                    tx.oncomplete = () => resolve();
-                    tx.onerror = (e) => reject(e);
-                });
-                await refreshSavedDatasetsDropdown();
-            } catch (e) {
-                console.error("Error al eliminar dataset:", e);
+        if (event) event.stopPropagation();
+        if (!confirm(`¿Seguro que deseas eliminar únicamente el archivo "${name}"?`)) return;
+        try {
+            const sel = document.getElementById('symbolSelect');
+            const prevSelected = sel ? sel.value : null;
+            const db = await new Promise((resolve, reject) => {
+                const req = indexedDB.open("StratView5_Storage");
+                req.onsuccess = (e) => resolve(e.target.result);
+                req.onerror = (e) => reject(e.target.error);
+            });
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction("mt5_datasets", "readwrite");
+                tx.objectStore("mt5_datasets").delete(id);
+                tx.oncomplete = () => { db.close(); resolve(); };
+                tx.onerror = (e) => { db.close(); reject(e.target.error); };
+                tx.onabort = (e) => { db.close(); reject(e.target.error); };
+            });
+            await refreshSavedDatasetsDropdown(prevSelected && prevSelected !== id ? prevSelected : null);
+            if (typeof showToast === 'function') {
+                showToast(`🗑️ Eliminado: ${name}`, "info");
             }
+        } catch (e) {
+            console.error("Error al eliminar dataset:", e);
+            alert("No se pudo eliminar el archivo: " + (e && e.message ? e.message : e));
         }
+    }
 
         async function refreshSavedDatasetsDropdown(selectedId = null) {
             const optgroup = document.getElementById('optgroup-mt5-saved');
@@ -12451,11 +12462,19 @@ async function deleteSingleMT5Dataset(id, name, event) {
             // Purga automática de raíz del archivo corrupto de 0.8k
             for (const ds of metaList) {
                 if (ds.candlesCount < 2000 && /EURUSDM15/i.test(ds.name)) {
-                    try {
-                        const db = await openMT5DB();
-                        const tx = db.transaction(STORE_NAME, "readwrite");
-                        tx.objectStore(STORE_NAME).delete(ds.id);
-                    } catch (e) {}
+  try {
+                    const db = await new Promise((resolve, reject) => {
+                        const req = indexedDB.open("StratView5_Storage");
+                        req.onsuccess = (e) => resolve(e.target.result);
+                        req.onerror = (e) => reject(e.target.error);
+                    });
+                    await new Promise((resolve, reject) => {
+                        const tx = db.transaction("mt5_datasets", "readwrite");
+                        tx.objectStore("mt5_datasets").delete(ds.id);
+                        tx.oncomplete = () => { db.close(); resolve(); };
+                        tx.onerror = (e) => { db.close(); reject(e.target.error); };
+                    });
+                } catch (e) {}
                 }
             }
             metaList = metaList.filter(ds => !(ds.candlesCount < 2000 && /EURUSDM15/i.test(ds.name)));
