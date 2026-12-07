@@ -20510,15 +20510,43 @@ fixedLots: 0.01,
 
     function getEditorEl() { return document.getElementById('stratscript-editor'); }
 
-    function loadCodeIntoIDE(code, folderKey, item) {
+function loadCodeIntoIDE(code, folderKey, item) {
       const ed = getEditorEl();
       if (!ed) { showToast('No se encontró el editor #stratscript-editor', 'err'); return false; }
+
+      try {
+        const panel = document.getElementById('strategy-panel');
+        if (panel) {
+          const isHidden = panel.classList.contains('hidden') || window.getComputedStyle(panel).display === 'none';
+          if (isHidden) {
+            if (typeof window.toggleStrategyPanel === 'function') window.toggleStrategyPanel();
+            if (panel.classList.contains('hidden')) panel.classList.remove('hidden');
+            if (panel.style.display === 'none') panel.style.display = '';
+          }
+          if (panel.offsetHeight < 120 && typeof window.setBottomPanelMode === 'function') {
+            window.setBottomPanelMode('mid');
+          }
+        }
+        if (typeof window.switchBottomSubTab === 'function') {
+          window.switchBottomSubTab('ide');
+        } else {
+          const ideTabBtn = document.getElementById('subtab-btn-ide');
+          if (ideTabBtn) ideTabBtn.click();
+        }
+      } catch (_) {}
+
       ed.value = String(code || '');
       try { if (typeof window.handleEditorInput === 'function') window.handleEditorInput(); } catch (_) {}
       try { ed.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
       try { ed.scrollTop = 0; if (typeof window.syncEditorScroll === 'function') window.syncEditorScroll(); } catch (_) {}
       state.loadedScript = { folder: folderKey, id: item ? item.id : null, name: item ? item.name : '' };
       updateActiveIndicatorInBar();
+      setTimeout(() => {
+        try {
+          if (typeof window.syncEditorScroll === 'function') window.syncEditorScroll();
+          if (state.windowMode === 'closed' || state.windowMode === 'minimized') ed.focus();
+        } catch (_) {}
+      }, 60);
       return true;
     }
 
