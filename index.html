@@ -20515,16 +20515,32 @@ function loadCodeIntoIDE(code, folderKey, item) {
       if (!ed) { showToast('No se encontró el editor #stratscript-editor', 'err'); return false; }
 
       try {
+        const fsCharts = document.querySelectorAll('#chart-box-1.sv5-window-fullscreen, #chart-box-2.sv5-window-fullscreen, #chart-box-3.sv5-window-fullscreen, #chart-box-4.sv5-window-fullscreen');
+        const wasChartFullscreen = fsCharts.length > 0;
+        if (wasChartFullscreen) {
+          fsCharts.forEach((b) => b.classList.remove('sv5-window-fullscreen'));
+        }
+
         const panel = document.getElementById('strategy-panel');
         if (panel) {
-          const isHidden = panel.classList.contains('hidden') || window.getComputedStyle(panel).display === 'none';
-          if (isHidden) {
-            if (typeof window.toggleStrategyPanel === 'function') window.toggleStrategyPanel();
-            if (panel.classList.contains('hidden')) panel.classList.remove('hidden');
-            if (panel.style.display === 'none') panel.style.display = '';
-          }
-          if (panel.offsetHeight < 120 && typeof window.setBottomPanelMode === 'function') {
-            window.setBottomPanelMode('mid');
+          if (wasChartFullscreen) {
+            if (typeof window.setBottomPanelMode === 'function') {
+              window.setBottomPanelMode('max');
+            } else {
+              panel.classList.remove('hidden');
+              panel.classList.add('sv5-window-fullscreen');
+              panel.style.height = '';
+            }
+          } else {
+            const isHidden = panel.classList.contains('hidden') || window.getComputedStyle(panel).display === 'none';
+            if (isHidden) {
+              if (typeof window.toggleStrategyPanel === 'function') window.toggleStrategyPanel();
+              if (panel.classList.contains('hidden')) panel.classList.remove('hidden');
+              if (panel.style.display === 'none') panel.style.display = '';
+            }
+            if (panel.offsetHeight < 120 && typeof window.setBottomPanelMode === 'function') {
+              window.setBottomPanelMode('mid');
+            }
           }
         }
         if (typeof window.switchBottomSubTab === 'function') {
