@@ -13002,7 +13002,20 @@ function compileAndRunStrategy(silent = false) {
                 : ((typeof rawMT5Candles !== 'undefined' && rawMT5Candles && rawMT5Candles.length > allCandles.length) ? rawMT5Candles : allCandles);
             if (!btCandles || btCandles.length === 0 || !validateSyntaxRealtime()) return;
             const t0 = performance.now();
-            const rawCode = document.getElementById('stratscript-editor').value;
+  const rawCode = document.getElementById('stratscript-editor').value;
+            const _codeNoComments = rawCode.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+            const _isTVIndicator = (
+                /(?:^|[^.\w$])indicator\s*\(/.test(_codeNoComments) && !/\bfunction\s+indicator\s*\(/.test(_codeNoComments)
+            ) || (
+                /(?:^|[^.\w$])(?:plot|plotHist|plotArea|plotFill|plotShape|plotLabel|plotBox|plotLine|plotHLine|plotBg|plotTable)\s*\(/.test(_codeNoComments) &&
+                !/(?:^|[^.\w$])(?:strategy\s*\.\s*(?:long|short|entry|exit)|OrderSend)\s*\(/.test(_codeNoComments)
+            );
+            if (_isTVIndicator) {
+                if (!silent) {
+                    logToIdeConsole('ℹ️ Indicador TradingView detectado (indicator/plot). Este botón verde compila Estrategias/Bots; usa el botón azul "📈 Añadir al Gráfico" para renderizarlo en el gráfico.', "info");
+                }
+                return;
+            }
             localStorage.setItem('sv5_module3_code', rawCode);
             const code = preprocessStrategyCode(rawCode);
 
