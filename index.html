@@ -13721,13 +13721,67 @@ runModule5MonteCarlo();
       div.innerText = msg; container.prepend(div);
     }
 
-    function clearStrategyMarkers() {
+window.isSV5IndicatorCode = function(rawCode) {
+      const clean = String(rawCode || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      const hasIndicator = /(?:^|[^.\w$])indicator\s*\(/.test(clean) && !/\bfunction\s+indicator\s*\(/.test(clean);
+      const hasPlotOnly = /(?:^|[^.\w$])(?:plot|plotHist|plotArea|plotFill|plotShape|plotLabel|plotBox|plotLine|plotHLine|plotBg|plotTable)\s*\(/.test(clean) &&
+        !/(?:^|[^.\w$])(?:strategy\s*\.\s*(?:long|short|entry|exit)|OrderSend)\s*\(/.test(clean);
+      return hasIndicator || hasPlotOnly;
+    };
+
+    function resetBotVisualsAndModule4() {
       isBotActiveOnChart = false;
-      candleSeries1.setMarkers([]);
-      document.getElementById('ide-stat-trades').innerText = "0";
-      document.getElementById('ide-stat-ls').innerText = "0 / 0";
-      document.getElementById('ide-stat-exits').innerText = "0";
-      logToIdeConsole("🧹 Marcadores de estrategia eliminados del gráfico.", "info");
+      try { candleSeries1.setMarkers([]); } catch (_) {}
+      const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
+      setTxt('ide-stat-trades', '0');
+      setTxt('ide-stat-ls', '0 / 0');
+      setTxt('ide-stat-exits', '0');
+      setTxt('ide-stat-ms', '0.0 ms');
+      try { if (typeof equityAreaBgSeries !== 'undefined' && equityAreaBgSeries) equityAreaBgSeries.setData([]); } catch (_) {}
+      try { if (typeof equityBicolorSeries !== 'undefined' && equityBicolorSeries) equityBicolorSeries.setData([]); } catch (_) {}
+      try {
+        if (typeof baseCapitalPriceLine !== 'undefined' && baseCapitalPriceLine && typeof equityBicolorSeries !== 'undefined' && equityBicolorSeries) {
+          equityBicolorSeries.removePriceLine(baseCapitalPriceLine);
+          baseCapitalPriceLine = null;
+        }
+      } catch (_) {}
+      const pygEl = document.getElementById('st-pyg');
+      if (pygEl) {
+        pygEl.innerText = '0.00 USD (0.00%)';
+        pygEl.className = 'text-sm font-bold font-mono text-gray-400';
+      }
+      setTxt('st-dd', '0.00 USD (0.00%)');
+      setTxt('st-winrate', '0.0% (0/0)');
+      setTxt('st-pf', '0.00');
+      setTxt('st-ath', '$0.00');
+      setTxt('eq-live-val', 'Equidad: --');
+      const badge = document.getElementById('eq-phase-badge');
+      if (badge) {
+        badge.className = 'px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/40 font-bold';
+        badge.innerText = '• BOT DESACTIVADO (SIN CURVA ACTIVA)';
+      }
+      try {
+        const cap = parseFloat(document.getElementById('initial-capital-select')?.value) || 10000;
+        if (typeof updateModule5Metrics === 'function') updateModule5Metrics([], [], cap, 0, 0, 0, cap, 0, '0.00');
+      } catch (_) {}
+    }
+
+    window.deactivateBotForIndicatorMode = function(indicatorName) {
+      resetBotVisualsAndModule4();
+      const badge = document.getElementById('eq-phase-badge');
+      if (badge) badge.innerText = '• MODO INDICADOR TV (BOT DESACTIVADO)';
+      const logs = document.getElementById('ide-console-logs');
+      if (logs) logs.innerHTML = '';
+      const label = indicatorName ? ` (${indicatorName})` : '';
+      logToIdeConsole(`ℹ️ Bot desactivado y Módulo 4 limpio. Usa el botón azul "📈 Añadir al Gráfico" para renderizar o actualizar el indicador.`, "info");
+      logToIdeConsole(`📘 Indicador TradingView activado en el IDE${label}.`, "info");
+    };
+
+    function clearStrategyMarkers() {
+      resetBotVisualsAndModule4();
+      const logs = document.getElementById('ide-console-logs');
+      if (logs) logs.innerHTML = '';
+      logToIdeConsole("🧹 Marcadores de estrategia, lista de operaciones y Módulo 4 limpiados.", "info");
     }
 
     async function runOneClickBacktest() {
@@ -17749,8 +17803,12 @@ function m31LogSovereign(type, msg) {
     setStatus('Creado ' + formatLabel(newBot) + ' (listo para pegar)', 'ok');
   }
 
-  function saveCurrentBot() {
+function saveCurrentBot() {
     const st = readCurrentState();
+    if (typeof window.isSV5IndicatorCode === 'function' && window.isSV5IndicatorCode(st.code)) {
+      setStatus('Bloqueado: código de Indicador TV (usa la carpeta Indicadores)', 'err');
+      return;
+    }
     let active = getActiveBot();
     if (!active) {
       const num = vault.nextNum;
@@ -17790,22 +17848,28 @@ function m31LogSovereign(type, msg) {
   }
 
   function openBot(botId) {
+    const r = getEditorRefs();
+    const curIsInd = r.editor && typeof window.isSV5IndicatorCode === 'function' && window.isSV5IndicatorCode(r.editor.value);
     if (!botId) {
-      persistActiveQuietly();
+      if (!curIsInd) persistActiveQuietly();
       vault.activeId = null;
       renderUI();
       setStatus('Plantilla Base (tus bots siguen guardados)', 'warn');
       return;
     }
-    persistActiveQuietly();
+    if (!curIsInd) persistActiveQuietly();
     const target = vault.bots.find(b => b.id === botId);
     if (!target) return;
+    try {
+      if (window.SV5IndicatorEngine && typeof window.SV5IndicatorEngine.unmountAll === 'function') {
+        window.SV5IndicatorEngine.unmountAll();
+      }
+    } catch (_) {}
     vault.activeId = target.id;
     applyStateToEditor(target, true);
     renderUI();
     setStatus('Abierto: ' + formatLabel(target), 'ok');
   }
-
   function renameActiveBot() {
     const active = getActiveBot();
     if (!active) {
@@ -17856,12 +17920,26 @@ function m31LogSovereign(type, msg) {
     renderUI();
   }
 
+function detachActiveBot() {
+    clearTimeout(autosaveTimer);
+    vault.activeId = null;
+    renderUI();
+    setStatus('Modo Indicador TV activo (Bots protegidos)', 'warn');
+  }
+
   function scheduleAutosave() {
     const active = getActiveBot();
     if (!active) return;
+    const r = getEditorRefs();
+    if (r.editor && typeof window.isSV5IndicatorCode === 'function' && window.isSV5IndicatorCode(r.editor.value)) {
+      clearTimeout(autosaveTimer);
+      return;
+    }
     clearTimeout(autosaveTimer);
     setStatus('Editando ' + formatLabel(active) + '...', 'warn');
     autosaveTimer = setTimeout(() => {
+      const rr = getEditorRefs();
+      if (rr.editor && typeof window.isSV5IndicatorCode === 'function' && window.isSV5IndicatorCode(rr.editor.value)) return;
       persistActiveQuietly();
       const cur = getActiveBot();
       if (cur) setStatus('Auto-guardado: ' + formatLabel(cur), 'ok');
@@ -17896,10 +17974,14 @@ function m31LogSovereign(type, msg) {
 
     r.subview.insertBefore(wrapper, r.split);
 
-    if (r.preset) {
+ if (r.preset) {
       r.preset.addEventListener('change', () => {
+        try { if (window.SV5IndicatorEngine && typeof window.SV5IndicatorEngine.unmountAll === 'function') window.SV5IndicatorEngine.unmountAll(); } catch (_) {}
         if (vault.activeId) {
-          persistActiveQuietly();
+          const curCode = r.editor ? r.editor.value : '';
+          if (!(typeof window.isSV5IndicatorCode === 'function' && window.isSV5IndicatorCode(curCode))) {
+            persistActiveQuietly();
+          }
           vault.activeId = null;
           renderUI();
           setStatus('Plantilla base cargada (tus bots siguen guardados)', 'warn');
@@ -17925,9 +18007,9 @@ function m31LogSovereign(type, msg) {
     renameActiveBot,
     deleteBot,
     toggleDrawer,
+    detachActiveBot,
     listBots: () => vault.bots.slice()
   };
-
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', mountVaultBar);
   } else {
@@ -20564,6 +20646,11 @@ function loadCodeIntoIDE(code, folderKey, item) {
         }
       } catch (_) {}
 
+const _isTVInd = (folderKey === 'indicators') || (typeof window.isSV5IndicatorCode === 'function' && window.isSV5IndicatorCode(code));
+      if (_isTVInd) {
+        try { if (window.SV5BotVault && typeof window.SV5BotVault.detachActiveBot === 'function') window.SV5BotVault.detachActiveBot(); } catch (_) {}
+        try { if (typeof window.deactivateBotForIndicatorMode === 'function') window.deactivateBotForIndicatorMode(item ? item.name : ''); } catch (_) {}
+      }
       ed.value = String(code || '');
       try { if (typeof window.handleEditorInput === 'function') window.handleEditorInput(); } catch (_) {}
       try { ed.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
