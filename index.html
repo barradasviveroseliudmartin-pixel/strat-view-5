@@ -22891,6 +22891,27 @@ return {
         .sv5-cfg-btn.btn-apply:hover { background:#0284c7; border-color:#38bdf8; color:#fff; }
         .sv5-cfg-btn.btn-ok { background:#059669; border-color:#10b981; color:#fff; }
         .sv5-cfg-btn.btn-ok:hover { background:#10b981; }
+        /* Parche v2.5.1: Scrollbar visible + Cero aplastamiento + Numeracion estilo IDE */
+      #sv5-ind-cfg-modal { width:min(580px,95vw); max-height:86vh; }
+      .sv5-cfg-head, .sv5-cfg-tabs, .sv5-cfg-search-bar, .sv5-cfg-foot { flex-shrink:0; }
+      .sv5-cfg-body { flex:1 1 auto; min-height:0; overflow-y:scroll; overflow-x:hidden; scrollbar-gutter:stable; scrollbar-width:thin; scrollbar-color:#38bdf8 #0b1220; padding:10px 12px 14px 14px; gap:8px; }
+      .sv5-cfg-body::-webkit-scrollbar { width:10px; }
+      .sv5-cfg-body::-webkit-scrollbar-track { background:#0b1220; border-left:1px solid #1e293b; }
+      .sv5-cfg-body::-webkit-scrollbar-thumb { background:#334155; border:2px solid #0b1220; border-radius:999px; min-height:36px; }
+      .sv5-cfg-body::-webkit-scrollbar-thumb:hover { background:#38bdf8; }
+      .sv5-cfg-group { flex-shrink:0; overflow:visible; }
+      .sv5-cfg-group-hdr { gap:8px; border-radius:7px 7px 0 0; cursor:pointer; user-select:none; }
+      .sv5-cfg-group.is-collapsed .sv5-cfg-group-hdr { border-radius:7px; }
+      .sv5-cfg-group-hdr-left { display:flex; align-items:center; min-width:0; flex:1; }
+      .sv5-cfg-group-hdr-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .sv5-cfg-group-hdr-right { flex-shrink:0; font-family:ui-monospace,Menlo,monospace; font-size:11px; color:#94a3b8; }
+      .sv5-cfg-grp-num { flex-shrink:0; width:26px; text-align:right; margin-right:9px; padding-right:8px; border-right:1px solid rgba(125,211,252,.28); font-family:ui-monospace,Menlo,monospace; font-size:11px; font-weight:700; color:#38bdf8; user-select:none; }
+      .sv5-cfg-group-body { flex-shrink:0; padding:6px 10px 8px; gap:4px; border-top:1px solid rgba(51,65,85,.45); }
+      .sv5-cfg-row { flex-shrink:0; gap:10px; min-height:30px; padding:4px 4px; border-radius:5px; border-bottom:1px solid rgba(30,41,59,.55); }
+      .sv5-cfg-row:last-child { border-bottom:none; }
+      .sv5-cfg-row:hover { background:rgba(56,189,248,.07); }
+      .sv5-cfg-num { flex-shrink:0; width:30px; text-align:right; padding-right:8px; border-right:1px solid rgba(51,65,85,.7); font-family:ui-monospace,Menlo,monospace; font-size:11px; font-weight:600; color:#64748b; user-select:none; line-height:1.3; }
+      .sv5-cfg-row:hover .sv5-cfg-num { color:#38bdf8; }
       `;
       document.head.appendChild(st);
     }
@@ -23151,6 +23172,8 @@ return {
         return Object.prototype.hasOwnProperty.call(draft.inputs, def.key) ? draft.inputs[def.key] : def.value;
       };
 
+const expandedGroups = new Set();
+
       const renderInputsTab = () => {
         const curEntry = mounted.get(id) || entry;
         const defs = curEntry.inputDefs || [];
@@ -23163,14 +23186,21 @@ return {
           return;
         }
 
-        const groups = new Map();
+        const groupOrder = new Map();
         for (const def of defs) {
+          if (!groupOrder.has(def.group)) groupOrder.set(def.group, groupOrder.size + 1);
+        }
+
+        const groups = new Map();
+        for (let i = 0; i < defs.length; i++) {
+          const def = defs[i];
+          const paramNum = i + 1;
           if (searchTerm) {
-            const hay = `${def.group} ${def.title} ${def.tooltip || ''}`.toLowerCase();
+            const hay = `${paramNum} ${def.group} ${def.title} ${def.tooltip || ''}`.toLowerCase();
             if (!hay.includes(searchTerm)) continue;
           }
           if (!groups.has(def.group)) groups.set(def.group, []);
-          groups.get(def.group).push(def);
+          groups.get(def.group).push({ def, num: paramNum });
         }
 
         if (!groups.size) {
@@ -23181,22 +23211,44 @@ return {
           return;
         }
 
+        const collapseByDefault = !searchTerm && groups.size > 1;
+
         for (const [grpName, items] of groups.entries()) {
+          const grpNum = groupOrder.get(grpName) || 1;
+          const isOpen = !collapseByDefault || expandedGroups.has(grpName);
+
           const grpEl = document.createElement('div');
-          grpEl.className = 'sv5-cfg-group';
+          grpEl.className = isOpen ? 'sv5-cfg-group' : 'sv5-cfg-group is-collapsed';
 
           const hdr = document.createElement('div');
           hdr.className = 'sv5-cfg-group-hdr';
-          hdr.innerHTML = `<span>${escHtml(grpName)}</span><span>▾ ${items.length}</span>`;
-          hdr.addEventListener('click', () => grpEl.classList.toggle('is-collapsed'));
+          const hdrLeft = document.createElement('span');
+          hdrLeft.className = 'sv5-cfg-group-hdr-left';
+          hdrLeft.innerHTML = `<span class="sv5-cfg-grp-num">${grpNum}</span><span class="sv5-cfg-group-hdr-title">${escHtml(grpName)}</span>`;
+          const hdrRight = document.createElement('span');
+          hdrRight.className = 'sv5-cfg-group-hdr-right';
+          hdrRight.textContent = `${isOpen ? '▾' : '▸'} ${items.length}`;
+          hdr.appendChild(hdrLeft);
+          hdr.appendChild(hdrRight);
+          hdr.addEventListener('click', () => {
+            const nowCollapsed = grpEl.classList.toggle('is-collapsed');
+            if (nowCollapsed) expandedGroups.delete(grpName);
+            else expandedGroups.add(grpName);
+            hdrRight.textContent = `${nowCollapsed ? '▸' : '▾'} ${items.length}`;
+          });
           grpEl.appendChild(hdr);
 
           const gBody = document.createElement('div');
           gBody.className = 'sv5-cfg-group-body';
 
-          for (const def of items) {
+          for (const { def, num: paramNum } of items) {
             const row = document.createElement('div');
             row.className = 'sv5-cfg-row';
+
+            const numEl = document.createElement('span');
+            numEl.className = 'sv5-cfg-num';
+            numEl.textContent = String(paramNum);
+            row.appendChild(numEl);
 
             const lbl = document.createElement('label');
             lbl.className = 'sv5-cfg-label';
