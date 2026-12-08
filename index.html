@@ -4531,13 +4531,14 @@ syncTimeScale(chartMACD, [chart1, chartRSI]);
         const c = sourceCandles[i];
         if (c.time > maxTimestamp) break;
         const bucketTime = Math.floor(c.time / tfSec) * tfSec;
-        if (!currentBucket || currentBucket.time !== bucketTime) {
+if (!currentBucket || currentBucket.time !== bucketTime) {
           if (currentBucket) result.push({ ...currentBucket });
-          currentBucket = { time: bucketTime, open: c.open, high: c.high, low: c.low, close: c.close };
+          currentBucket = { time: bucketTime, open: c.open, high: c.high, low: c.low, close: c.close, volume: (c.volume || c.tick_volume || 0) };
         } else {
           if (c.high > currentBucket.high) currentBucket.high = c.high;
           if (c.low < currentBucket.low) currentBucket.low = c.low;
           currentBucket.close = c.close;
+          currentBucket.volume += (c.volume || c.tick_volume || 0);
         }
       }
       if (currentBucket) result.push({ ...currentBucket });
@@ -4688,14 +4689,15 @@ function applyCutAtTimestamp(targetTimestamp) {
           for (let i = 0; i < rawWindow.length; i++) {
             const c = rawWindow[i];
             const bTime = Math.floor(c.time / tfSec) * tfSec;
-            if (!bucket || bucket.time !== bTime) {
-              if (bucket) aggregated.push(bucket);
-              bucket = { time: bTime, open: c.open, high: c.high, low: c.low, close: c.close };
-            } else {
-              if (c.high > bucket.high) bucket.high = c.high;
-              if (c.low < bucket.low) bucket.low = c.low;
-              bucket.close = c.close;
-            }
+if (!bucket || bucket.time !== bTime) {
+            if (bucket) aggregated.push(bucket);
+            bucket = { time: bTime, open: c.open, high: c.high, low: c.low, close: c.close, volume: (c.volume || c.tick_volume || 0) };
+          } else {
+            if (c.high > bucket.high) bucket.high = c.high;
+            if (c.low < bucket.low) bucket.low = c.low;
+            bucket.close = c.close;
+            bucket.volume += (c.volume || c.tick_volume || 0);
+          }
           }
           if (bucket) aggregated.push(bucket);
           originalFullCandles = aggregated;
@@ -12166,18 +12168,19 @@ async function handleMT5CSV(event) {
                     const sc = parseInt(tParts[2] || 0, 10);
                     const timeVal = Math.floor(Date.UTC(yr, mo, dy, hr, mn, sc) / 1000);
 
-                    const o = parseFloat(row[oIdx]);
+ const o = parseFloat(row[oIdx]);
                     const h = parseFloat(row[oIdx + 1]);
                     const l = parseFloat(row[oIdx + 2]);
                     const c = parseFloat(row[oIdx + 3]);
+                    const tv = parseFloat(row[oIdx + 4]);
+                    const rv = parseFloat(row[oIdx + 5]);
+                    const v = (!isNaN(tv) && tv > 0) ? tv : ((!isNaN(rv) && rv > 0 && row.length >= oIdx + 7) ? rv : 0);
 
                     if (!isNaN(timeVal) && !isNaN(o) && !isNaN(h) && !isNaN(l) && !isNaN(c) && o > 0) {
                         if (h >= l && h < o * 1.5 && l > o * 0.5) {
-                            parsed.push({ time: timeVal, open: o, high: h, low: l, close: c });
+                            parsed.push({ time: timeVal, open: o, high: h, low: l, close: c, volume: v });
                         }
                     }
-                }
-
                 if (parsed.length > 0) {
                     parsed.sort((a, b) => a.time - b.time);
                     const uniqueCandles = [];
