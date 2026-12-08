@@ -12181,6 +12181,7 @@ async function handleMT5CSV(event) {
                             parsed.push({ time: timeVal, open: o, high: h, low: l, close: c, volume: v });
                         }
                     }
+                }
                 if (parsed.length > 0) {
                     parsed.sort((a, b) => a.time - b.time);
                     const uniqueCandles = [];
