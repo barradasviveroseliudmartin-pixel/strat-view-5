@@ -23946,6 +23946,1141 @@ plotTable('bottom-right', [
     setTimeout(bootEngine, 1800);
   })();
   </script>
+  <script id="sv5-global-contextmenu-module">
+  (function initSV5GlobalContextMenu() {
+    'use strict';
+    if (window.__SV5_GLOBAL_CTX_INSTALLED__) return;
+    window.__SV5_GLOBAL_CTX_INSTALLED__ = true;
+
+    const MENU_ID = 'sv5-global-ctx-menu';
+    const TOAST_ID = 'sv5-global-ctx-toast';
+    const STYLE_ID = 'sv5-global-ctx-styles';
+    const H2C_CDNS = [
+      'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
+      'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js'
+    ];
+
+    let ctxState = null;
+    let toastTimer = null;
+    let h2cLoadingPromise = null;
+
+    // 1. Inyectar estilos CSS (tema institucional StratView-5 + selección inteligente en datos)
+    function injectStyles() {
+      if (document.getElementById(STYLE_ID)) return;
+      const st = document.createElement('style');
+      st.id = STYLE_ID;
+      st.textContent = `
+        /* Habilita selección de texto real en inputs, tablas, consola e IDE aunque body tenga select-none */
+        input, textarea, [contenteditable="true"], code, pre,
+        table, thead, tbody, tr, th, td,
+        #ide-console-logs, #ide-console-logs *,
+        .sv5-selectable {
+          -webkit-user-select: text !important;
+          user-select: text !important;
+        }
+
+        #${MENU_ID} {
+          position: fixed;
+          z-index: 2147483640;
+          min-width: 278px;
+          max-width: 330px;
+          max-height: calc(100vh - 16px);
+          overflow-y: auto;
+          background: rgba(15, 20, 32, 0.97);
+          backdrop-filter: blur(12px);
+          -webkit-backdrop-filter: blur(12px);
+          border: 1px solid rgba(56, 189, 248, 0.35);
+          border-radius: 11px;
+          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+          padding: 5px;
+          color: #e2e8f0;
+          font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          font-size: 12px;
+          user-select: none;
+          -webkit-user-select: none;
+          display: none;
+          scrollbar-width: thin;
+          scrollbar-color: rgba(56, 189, 248, 0.45) transparent;
+        }
+        #${MENU_ID}::-webkit-scrollbar { width: 6px; }
+        #${MENU_ID}::-webkit-scrollbar-thumb {
+          background: rgba(56, 189, 248, 0.45);
+          border-radius: 4px;
+        }
+        #${MENU_ID}.sv5-ctx-open {
+          display: block;
+          animation: sv5CtxFadeIn 0.11s ease-out;
+        }
+        @keyframes sv5CtxFadeIn {
+          from { opacity: 0; transform: scale(0.97); }
+          to   { opacity: 1; transform: scale(1); }
+        }
+        #${MENU_ID} .sv5-ctx-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 5px 9px 6px 9px;
+          margin-bottom: 3px;
+          border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+          font-size: 10px;
+          font-weight: 700;
+          letter-spacing: 0.06em;
+          text-transform: uppercase;
+          color: #38bdf8;
+        }
+        #${MENU_ID} .sv5-ctx-badge {
+          background: rgba(16, 185, 129, 0.14);
+          color: #34d399;
+          border: 1px solid rgba(16, 185, 129, 0.32);
+          padding: 1px 6px;
+          border-radius: 999px;
+          font-size: 9px;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+        }
+        #${MENU_ID} .sv5-ctx-section {
+          padding: 4px 9px 2px 9px;
+          font-size: 9.5px;
+          font-weight: 700;
+          letter-spacing: 0.07em;
+          text-transform: uppercase;
+          color: #64748b;
+        }
+        #${MENU_ID} .sv5-ctx-sep {
+          height: 1px;
+          margin: 4px 6px;
+          background: rgba(148, 163, 184, 0.15);
+        }
+        #${MENU_ID} .sv5-ctx-item {
+          width: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 6.5px 9px;
+          border: none;
+          border-radius: 7px;
+          background: transparent;
+          color: #e2e8f0;
+          font-size: 12px;
+          font-weight: 500;
+          text-align: left;
+          cursor: pointer;
+          transition: background 0.1s ease, color 0.1s ease;
+        }
+        #${MENU_ID} .sv5-ctx-item:hover:not(:disabled) {
+          background: rgba(56, 189, 248, 0.16);
+          color: #ffffff;
+        }
+        #${MENU_ID} .sv5-ctx-item:active:not(:disabled) {
+          background: rgba(56, 189, 248, 0.28);
+        }
+        #${MENU_ID} .sv5-ctx-item:disabled {
+          opacity: 0.38;
+          cursor: not-allowed;
+        }
+        #${MENU_ID} .sv5-ctx-item.sv5-ctx-accent-hd {
+          color: #7dd3fc;
+          font-weight: 600;
+        }
+        #${MENU_ID} .sv5-ctx-item.sv5-ctx-accent-hd:hover:not(:disabled) {
+          background: rgba(14, 165, 233, 0.24);
+          color: #e0f2fe;
+        }
+        #${MENU_ID} .sv5-ctx-item.sv5-ctx-accent-emerald {
+          color: #6ee7b7;
+          font-weight: 600;
+        }
+        #${MENU_ID} .sv5-ctx-item.sv5-ctx-accent-amber {
+          color: #fcd34d;
+        }
+        #${MENU_ID} .sv5-ctx-left {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        #${MENU_ID} .sv5-ctx-ico {
+          width: 16px;
+          text-align: center;
+          flex-shrink: 0;
+          font-size: 13px;
+        }
+        #${MENU_ID} .sv5-ctx-kbd {
+          font-family: Consolas, Monaco, monospace;
+          font-size: 10px;
+          color: #94a3b8;
+          background: rgba(30, 41, 59, 0.85);
+          border: 1px solid rgba(148, 163, 184, 0.2);
+          border-radius: 4px;
+          padding: 1px 5px;
+          flex-shrink: 0;
+        }
+        #${MENU_ID} .sv5-ctx-footer {
+          padding: 4px 9px 2px 9px;
+          margin-top: 2px;
+          border-top: 1px solid rgba(148, 163, 184, 0.12);
+          font-size: 9.5px;
+          color: #64748b;
+          display: flex;
+          justify-content: space-between;
+        }
+
+        #${TOAST_ID} {
+          position: fixed;
+          right: 18px;
+          bottom: 22px;
+          z-index: 2147483645;
+          max-width: 420px;
+          padding: 10px 14px;
+          border-radius: 10px;
+          background: rgba(15, 23, 42, 0.96);
+          border: 1px solid rgba(56, 189, 248, 0.45);
+          box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+          color: #f1f5f9;
+          font-family: Inter, system-ui, -apple-system, sans-serif;
+          font-size: 12.5px;
+          font-weight: 600;
+          display: none;
+          align-items: center;
+          gap: 8px;
+          pointer-events: none;
+        }
+        #${TOAST_ID}.sv5-toast-show {
+          display: flex;
+          animation: sv5CtxFadeIn 0.15s ease-out;
+        }
+        #${TOAST_ID}.sv5-toast-ok { border-color: rgba(16, 185, 129, 0.65); color: #d1fae5; }
+        #${TOAST_ID}.sv5-toast-warn { border-color: rgba(245, 158, 11, 0.65); color: #fef3c7; }
+        #${TOAST_ID}.sv5-toast-err { border-color: rgba(239, 68, 68, 0.65); color: #fee2e2; }
+      `;
+      document.head.appendChild(st);
+    }
+
+    function showToast(msg, type = 'ok', ms = 3200) {
+      let el = document.getElementById(TOAST_ID);
+      if (!el) {
+        el = document.createElement('div');
+        el.id = TOAST_ID;
+        document.body.appendChild(el);
+      }
+      el.className = `sv5-toast-show sv5-toast-${type}`;
+      el.textContent = msg;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.className = '';
+      }, ms);
+    }
+
+    function ensureMenuEl() {
+      let menu = document.getElementById(MENU_ID);
+      if (!menu) {
+        menu = document.createElement('div');
+        menu.id = MENU_ID;
+        menu.setAttribute('role', 'menu');
+        // Evita perder la selección/foco del input o texto cuando se hace clic en una opción
+        menu.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+        });
+        menu.addEventListener('contextmenu', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        });
+        document.body.appendChild(menu);
+      }
+      return menu;
+    }
+
+    function hideMenu() {
+      const menu = document.getElementById(MENU_ID);
+      if (menu) menu.classList.remove('sv5-ctx-open');
+      const oldMenu = document.getElementById('contextMenu');
+      if (oldMenu) oldMenu.classList.add('hidden');
+    }
+
+    // 2. Utilidades de detección de contexto y portapapeles
+    function isEditableElement(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'TEXTAREA') return !el.disabled && !el.readOnly;
+      if (tag === 'INPUT') {
+        const nonTextTypes = new Set([
+          'button', 'submit', 'reset', 'checkbox', 'radio',
+          'file', 'image', 'range', 'color', 'hidden'
+        ]);
+        const t = (el.type || 'text').toLowerCase();
+        return !nonTextTypes.has(t) && !el.disabled && !el.readOnly;
+      }
+      return false;
+    }
+
+    function findEditableTarget(startEl) {
+      if (!startEl) return null;
+      const el = startEl.nodeType === 1 ? startEl : startEl.parentElement;
+      if (!el) return null;
+      if (isEditableElement(el)) return el;
+      const closest = el.closest('input, textarea, [contenteditable="true"]');
+      if (closest && isEditableElement(closest)) return closest;
+      return null;
+    }
+
+    function safeGetSelectionOffsets(el) {
+      if (!el) return { supported: false, start: 0, end: 0 };
+      try {
+        if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+          return { supported: true, start: el.selectionStart, end: el.selectionEnd };
+        }
+      } catch (e) {}
+      const len = typeof el.value === 'string' ? el.value.length : 0;
+      return { supported: false, start: len, end: len };
+    }
+
+    function extractCleanText(el) {
+      if (!el || el.nodeType !== 1) return '';
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        return String(el.value || '').trim();
+      }
+      if (el.tagName === 'SELECT') {
+        const opt = el.options && el.options[el.selectedIndex];
+        return opt ? String(opt.text || opt.value || '').trim() : '';
+      }
+      if (el.children && el.children.length > 5 && !el.closest('td, th, pre, code')) {
+        return '';
+      }
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length > 0 && txt.length <= 600) return txt;
+      return '';
+    }
+
+    function extractTableRowText(el) {
+      if (!el || el.nodeType !== 1) return '';
+      const tr = el.closest('tr');
+      if (!tr) return '';
+      const cells = Array.from(tr.querySelectorAll('th, td'));
+      if (!cells.length) return '';
+      return cells
+        .map((c) => (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\t');
+    }
+
+    async function writeTextToClipboard(text) {
+      const str = String(text ?? '');
+      if (!str) return false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(str);
+          return true;
+        }
+      } catch (e) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (e2) {
+        return false;
+      }
+    }
+
+    function dispatchInputEvents(el) {
+      try {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (e) {}
+    }
+
+    function insertTextIntoEditable(el, text, selInfo) {
+      if (!el) return false;
+      el.focus();
+      if (el.isContentEditable) {
+        try {
+          document.execCommand('insertText', false, text);
+          dispatchInputEvents(el);
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      const currentVal = String(el.value || '');
+      const info = selInfo && selInfo.supported ? selInfo : safeGetSelectionOffsets(el);
+      if (info.supported) {
+        const start = Math.max(0, Math.min(info.start, currentVal.length));
+        const end = Math.max(start, Math.min(info.end, currentVal.length));
+        try {
+          if (typeof el.setRangeText === 'function') {
+            el.setRangeText(text, start, end, 'end');
+          } else {
+            el.value = currentVal.slice(0, start) + text + currentVal.slice(end);
+            const pos = start + text.length;
+            el.setSelectionRange(pos, pos);
+          }
+        } catch (e) {
+          el.value = currentVal.slice(0, start) + text + currentVal.slice(end);
+        }
+      } else {
+        const t = (el.type || '').toLowerCase();
+        if (t === 'number') {
+          const cleaned = text.replace(/,/g, '').trim();
+          el.value = cleaned;
+        } else {
+          el.value = currentVal + text;
+        }
+      }
+      dispatchInputEvents(el);
+      return true;
+    }
+
+    // 3. Acciones de Edición / Portapapeles
+    async function actionCopy() {
+      if (!ctxState) return;
+      const toCopy = ctxState.selectedText || ctxState.clickedText;
+      if (!toCopy) {
+        showToast('ℹ️ No hay texto seleccionado en esta zona.', 'warn');
+        return;
+      }
+      const ok = await writeTextToClipboard(toCopy);
+      if (ok) {
+        const preview = toCopy.length > 42 ? toCopy.slice(0, 42) + '…' : toCopy;
+        showToast(`✅ Copiado: "${preview}"`, 'ok');
+      } else {
+        showToast('⚠️ No se pudo copiar al portapapeles.', 'err');
+      }
+    }
+
+    async function actionCut() {
+      if (!ctxState || !ctxState.editableEl) return;
+      const el = ctxState.editableEl;
+      const txt = ctxState.selectedText;
+      if (!txt) {
+        showToast('ℹ️ Selecciona primero el texto que deseas cortar.', 'warn');
+        return;
+      }
+      const ok = await writeTextToClipboard(txt);
+      if (!ok) {
+        showToast('⚠️ No se pudo cortar al portapapeles.', 'err');
+        return;
+      }
+      insertTextIntoEditable(el, '', ctxState.selInfo);
+      showToast('✂️ Texto cortado al portapapeles.', 'ok');
+    }
+
+    async function actionPaste() {
+      if (!ctxState) return;
+      const el = ctxState.editableEl || findEditableTarget(document.activeElement);
+      if (!el) {
+        showToast('ℹ️ Haz clic derecho dentro de un buscador, campo o el IDE para pegar.', 'warn');
+        return;
+      }
+      try {
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+          throw new Error('Clipboard API no disponible');
+        }
+        const clipText = await navigator.clipboard.readText();
+        if (clipText === '') {
+          showToast('ℹ️ El portapapeles está vacío.', 'warn');
+          return;
+        }
+        insertTextIntoEditable(el, clipText, ctxState.selInfo);
+        showToast(`📥 Pegado (${clipText.length} caracteres).`, 'ok');
+      } catch (err) {
+        showToast('⚠️ Permite el acceso al portapapeles en Chrome o presiona Ctrl + V.', 'warn', 4500);
+      }
+    }
+
+    function actionSelectAll() {
+      if (!ctxState) return;
+      if (ctxState.editableEl) {
+        const el = ctxState.editableEl;
+        el.focus();
+        if (typeof el.select === 'function') {
+          el.select();
+        } else if (el.isContentEditable) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        showToast('☑️ Todo seleccionado en el campo.', 'ok', 2000);
+        return;
+      }
+      const container =
+        ctxState.rawTarget?.closest('table, #ide-console-logs, pre, code') ||
+        ctxState.rawTarget;
+      if (container) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(container);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          showToast('☑️ Contenido seleccionado (ahora puedes Copiar).', 'ok', 2200);
+        } catch (e) {}
+      }
+    }
+
+    function actionClearField() {
+      if (!ctxState || !ctxState.editableEl) return;
+      const el = ctxState.editableEl;
+      el.focus();
+      if (el.isContentEditable) {
+        el.textContent = '';
+      } else {
+        el.value = '';
+      }
+      dispatchInputEvents(el);
+      showToast('🧹 Campo limpiado.', 'ok', 2000);
+    }
+
+    async function actionCopyTableRow() {
+      if (!ctxState || !ctxState.tableRowText) return;
+      const ok = await writeTextToClipboard(ctxState.tableRowText);
+      showToast(ok ? '📊 Fila completa copiada (lista para Excel/Notas).' : '⚠️ Error al copiar fila.', ok ? 'ok' : 'err');
+    }
+
+    async function actionCopyAllIDECode() {
+      const ed = document.getElementById('stratscript-editor');
+      if (!ed || !ed.value) {
+        showToast('ℹ️ El editor IDE está vacío.', 'warn');
+        return;
+      }
+      const ok = await writeTextToClipboard(ed.value);
+      const lines = ed.value.split('\n').length;
+      showToast(ok ? `💻 Código completo del IDE copiado (${lines} líneas).` : '⚠️ Error al copiar código.', ok ? 'ok' : 'err');
+    }
+
+    // 4. Motor de Captura de Pantalla Completa — MÁXIMA DEFINICIÓN Y CALIDAD
+    function buildScreenshotFilename(tag) {
+      const symEl = document.getElementById('symbolSelect');
+      const rawSym = (symEl && symEl.value ? symEl.value : 'SV5').replace(/[^A-Za-z0-9_-]/g, '');
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      return `StratView5_${tag}_${rawSym}_${stamp}.png`;
+    }
+
+    function downloadBlobAsPNG(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    async function copyBlobToClipboard(blob) {
+      if (!navigator.clipboard || !window.ClipboardItem) return false;
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function waitFrames(ms = 140) {
+      return new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setTimeout(resolve, ms);
+          });
+        });
+      });
+    }
+
+    // MODO A (CALIDAD ABSOLUTA 1:1 PIXEL-PERFECT): Captura Nativa Real del Navegador
+    async function captureNativeFullScreenHD(mode = 'download') {
+      hideMenu();
+      const toastEl = document.getElementById(TOAST_ID);
+      if (toastEl) toastEl.className = '';
+
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+        showToast('⚠️ Captura nativa no soportada aquí; usando Captura Ultra HD 2x...', 'warn', 2600);
+        return captureFastDOMFullScreenHD(mode);
+      }
+
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            displaySurface: 'browser',
+            width: { ideal: 3840 },
+            height: { ideal: 2160 },
+            frameRate: { ideal: 30 }
+          },
+          audio: false,
+          preferCurrentTab: true,
+          selfBrowserSurface: 'include',
+          surfaceSwitching: 'exclude'
+        });
+
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        video.muted = true;
+        video.playsInline = true;
+
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Timeout esperando frame')), 6000);
+          video.onloadedmetadata = () => {
+            video.play().then(() => {
+              clearTimeout(timer);
+              resolve();
+            }).catch((err) => {
+              clearTimeout(timer);
+              reject(err);
+            });
+          };
+          video.onerror = () => {
+            clearTimeout(timer);
+            reject(new Error('Error en stream de video'));
+          };
+        });
+
+        await waitFrames(220);
+
+        const w = video.videoWidth || window.innerWidth;
+        const h = video.videoHeight || window.innerHeight;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(video, 0, 0, w, h);
+
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 1.0));
+        if (!blob) throw new Error('No se pudo generar el PNG');
+
+        if (mode === 'copy') {
+          const copied = await copyBlobToClipboard(blob);
+          if (copied) {
+            showToast(`🖼️ Captura Pantalla Completa ${w}×${h} copiada al portapapeles (pega con Ctrl+V).`, 'ok', 4200);
+          } else {
+            downloadBlobAsPNG(blob, buildScreenshotFilename('FullScreen_UltraHD'));
+            showToast(`📸 Tu navegador bloqueó copiar imagen; se descargó en PNG ${w}×${h}.`, 'warn', 4200);
+          }
+        } else {
+          downloadBlobAsPNG(blob, buildScreenshotFilename('FullScreen_UltraHD'));
+          showToast(`📸 Captura Pantalla Completa Ultra HD (${w}×${h} PNG) descargada.`, 'ok', 4200);
+        }
+      } catch (err) {
+        if (stream) {
+          try { stream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+        }
+        if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+          showToast('ℹ️ Captura cancelada.', 'warn', 2200);
+        } else {
+          showToast('⚠️ Error en captura nativa; intentando Captura Rápida 2x...', 'warn', 2800);
+          return captureFastDOMFullScreenHD(mode);
+        }
+      }
+    }
+
+    // Carga dinámica bajo demanda de html2canvas para captura 1-clic sin diálogo
+    function loadHtml2Canvas() {
+      if (typeof window.html2canvas === 'function') return Promise.resolve(window.html2canvas);
+      if (h2cLoadingPromise) return h2cLoadingPromise;
+
+      h2cLoadingPromise = new Promise((resolve, reject) => {
+        let idx = 0;
+        function tryNext() {
+          if (idx >= H2C_CDNS.length) {
+            h2cLoadingPromise = null;
+            return reject(new Error('No se pudo cargar html2canvas'));
+          }
+          const s = document.createElement('script');
+          s.src = H2C_CDNS[idx++];
+          s.async = true;
+          s.onload = () => {
+            if (typeof window.html2canvas === 'function') resolve(window.html2canvas);
+            else tryNext();
+          };
+          s.onerror = () => tryNext();
+          document.head.appendChild(s);
+        }
+        tryNext();
+      });
+      return h2cLoadingPromise;
+    }
+
+    // MODO B (1-CLIC INSTANTÁNEO SIN DIÁLOGO — ULTRA HD 2x/Retina)
+    async function captureFastDOMFullScreenHD(mode = 'download') {
+      hideMenu();
+      showToast('⚡ Renderizando captura completa Ultra HD (2x)...', 'ok', 1800);
+      await waitFrames(80);
+      const toastEl = document.getElementById(TOAST_ID);
+      if (toastEl) toastEl.className = '';
+      await waitFrames(40);
+
+      try {
+        const h2c = await loadHtml2Canvas();
+        const dpr = Math.max(window.devicePixelRatio || 2, 2);
+        const targetScale = Math.min(dpr, 3);
+        const canvas = await h2c(document.body, {
+          scale: targetScale,
+          useCORS: true,
+          allowTaint: true,
+          backgroundColor: '#0b0e14',
+          logging: false,
+          width: window.innerWidth,
+          height: window.innerHeight,
+          windowWidth: window.innerWidth,
+          windowHeight: window.innerHeight,
+          x: 0,
+          y: 0,
+          scrollX: 0,
+          scrollY: 0,
+          ignoreElements: (el) => {
+            return el && (el.id === MENU_ID || el.id === TOAST_ID || el.id === 'contextMenu');
+          }
+        });
+
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 1.0));
+        if (!blob) throw new Error('Error generando PNG 2x');
+
+        if (mode === 'copy') {
+          const copied = await copyBlobToClipboard(blob);
+          if (copied) {
+            showToast(`📋 Captura 1-Clic Ultra HD (${canvas.width}×${canvas.height}) copiada al portapapeles.`, 'ok', 4200);
+          } else {
+            downloadBlobAsPNG(blob, buildScreenshotFilename('FastHD_2x'));
+            showToast(`📸 Descargada en PNG Ultra HD (${canvas.width}×${canvas.height}).`, 'ok', 4200);
+          }
+        } else {
+          downloadBlobAsPNG(blob, buildScreenshotFilename('FastHD_2x'));
+          showToast(`⚡ Captura 1-Clic Ultra HD (${canvas.width}×${canvas.height} PNG) descargada.`, 'ok', 4200);
+        }
+      } catch (err) {
+        showToast('⚠️ Captura rápida no disponible; usa "Captura Completa 100% Real (PNG)".', 'err', 4500);
+      }
+    }
+
+    // 5. Utilidades extra de plataforma
+    function actionToggleFullscreen() {
+      try {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen();
+          showToast('⛶ Modo Pantalla Completa activado (ESC para salir).', 'ok', 2500);
+        } else {
+          document.exitFullscreen();
+          showToast('⛶ Pantalla Completa desactivada.', 'ok', 2000);
+        }
+      } catch (e) {
+        showToast('ℹ️ Presiona F11 para alternar Pantalla Completa.', 'warn');
+      }
+    }
+
+    function actionOpenTVCamera() {
+      const camBtn = document.getElementById('sv5-camera-btn');
+      if (camBtn) {
+        camBtn.click();
+      } else if (typeof window.captureFullPlatformScreenshotHD === 'function') {
+        window.captureFullPlatformScreenshotHD();
+      } else {
+        showToast('ℹ️ Botón de cámara TV no encontrado en esta vista.', 'warn');
+      }
+    }
+
+    // 6. Construcción dinámica del Menú Contextual Soberano
+    function createItem({ icon, label, kbd = '', cls = '', disabled = false, onClick }) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `sv5-ctx-item ${cls}`.trim();
+      btn.disabled = !!disabled;
+
+      const left = document.createElement('span');
+      left.className = 'sv5-ctx-left';
+      const ico = document.createElement('span');
+      ico.className = 'sv5-ctx-ico';
+      ico.textContent = icon;
+      const txt = document.createElement('span');
+      txt.textContent = label;
+      left.appendChild(ico);
+      left.appendChild(txt);
+      btn.appendChild(left);
+
+      if (kbd) {
+        const k = document.createElement('span');
+        k.className = 'sv5-ctx-kbd';
+        k.textContent = kbd;
+        btn.appendChild(k);
+      }
+
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        hideMenu();
+        if (typeof onClick === 'function') onClick();
+      });
+      return btn;
+    }
+
+    function addSection(menu, title) {
+      const s = document.createElement('div');
+      s.className = 'sv5-ctx-section';
+      s.textContent = title;
+      menu.appendChild(s);
+    }
+
+    function addSep(menu) {
+      const d = document.createElement('div');
+      d.className = 'sv5-ctx-sep';
+      menu.appendChild(d);
+    }
+
+    function detectZoneLabel(rawEl, editableEl, isChart, isIDE, hasTableRow) {
+      if (isIDE) return 'IDE MÓDULO 3';
+      if (isChart) return 'GRÁFICO PRINCIPAL';
+      if (editableEl) return 'CAMPO / BUSCADOR';
+      if (hasTableRow) return 'TABLA DE DATOS';
+      if (rawEl && rawEl.closest('#strategy-panel')) return 'PANEL INFERIOR';
+      if (rawEl && rawEl.closest('header')) return 'BARRA SUPERIOR';
+      return 'PANTALLA GLOBAL';
+    }
+
+    function renderAndPositionMenu(e) {
+      const menu = ensureMenuEl();
+      menu.innerHTML = '';
+
+      const rawTarget = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
+      const editableEl = findEditableTarget(rawTarget);
+      const selInfo = safeGetSelectionOffsets(editableEl);
+
+      let selectedText = '';
+      if (editableEl && selInfo.supported && selInfo.end > selInfo.start) {
+        selectedText = String(editableEl.value || '').slice(selInfo.start, selInfo.end);
+      } else {
+        const winSel = window.getSelection ? window.getSelection().toString() : '';
+        selectedText = winSel || '';
+      }
+
+      const clickedText = extractCleanText(editableEl || rawTarget);
+      const tableRowText = extractTableRowText(rawTarget);
+      const isChart = !!(rawTarget && (rawTarget.id === 'c1' || rawTarget.closest('#c1') || rawTarget.closest('#chart-box-1')));
+      const isIDE = !!(rawTarget && (rawTarget.id === 'stratscript-editor' || rawTarget.closest('#ide-editor-pane')));
+
+      ctxState = {
+        rawTarget,
+        editableEl,
+        selInfo,
+        selectedText,
+        clickedText,
+        tableRowText,
+        isChart,
+        isIDE
+      };
+
+      // Encabezado contextual
+      const header = document.createElement('div');
+      header.className = 'sv5-ctx-header';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = '⚡ STRATVIEW-5 PRO';
+      const badge = document.createElement('span');
+      badge.className = 'sv5-ctx-badge';
+      badge.textContent = detectZoneLabel(rawTarget, editableEl, isChart, isIDE, !!tableRowText);
+      header.appendChild(titleSpan);
+      header.appendChild(badge);
+      menu.appendChild(header);
+
+      // SECCIÓN 1: PORTAPAPELES Y EDICIÓN
+      addSection(menu, 'Portapapeles y Edición');
+
+      const copyLabel = selectedText
+        ? 'Copiar selección'
+        : (clickedText ? 'Copiar texto / valor aquí' : 'Copiar');
+
+      menu.appendChild(createItem({
+        icon: '📋',
+        label: copyLabel,
+        kbd: 'Ctrl+C',
+        disabled: !selectedText && !clickedText,
+        onClick: actionCopy
+      }));
+
+      if (editableEl) {
+        menu.appendChild(createItem({
+          icon: '✂️',
+          label: 'Cortar',
+          kbd: 'Ctrl+X',
+          disabled: !selectedText,
+          onClick: actionCut
+        }));
+      }
+
+      menu.appendChild(createItem({
+        icon: '📥',
+        label: 'Pegar',
+        kbd: 'Ctrl+V',
+        disabled: !editableEl && !findEditableTarget(document.activeElement),
+        onClick: actionPaste
+      }));
+
+      menu.appendChild(createItem({
+        icon: '☑️',
+        label: 'Seleccionar todo',
+        kbd: 'Ctrl+A',
+        onClick: actionSelectAll
+      }));
+
+      if (editableEl && String(editableEl.value || editableEl.textContent || '').length > 0) {
+        menu.appendChild(createItem({
+          icon: '🧹',
+          label: 'Limpiar este campo',
+          onClick: actionClearField
+        }));
+      }
+
+      if (isIDE) {
+        menu.appendChild(createItem({
+          icon: '💻',
+          label: 'Copiar todo el código del IDE',
+          cls: 'sv5-ctx-accent-emerald',
+          onClick: actionCopyAllIDECode
+        }));
+      }
+
+      if (tableRowText) {
+        menu.appendChild(createItem({
+          icon: '📊',
+          label: 'Copiar fila completa de tabla',
+          cls: 'sv5-ctx-accent-emerald',
+          onClick: actionCopyTableRow
+        }));
+      }
+
+      // SECCIÓN 2: CAPTURA PANTALLA COMPLETA MÁXIMA CALIDAD
+      addSep(menu);
+      addSection(menu, 'Captura Pantalla Completa Ultra HD');
+
+      menu.appendChild(createItem({
+        icon: '📸',
+        label: 'Captura Completa 100% Real (PNG)',
+        kbd: 'Ultra HD',
+        cls: 'sv5-ctx-accent-hd',
+        onClick: () => captureNativeFullScreenHD('download')
+      }));
+
+      menu.appendChild(createItem({
+        icon: '🖼️',
+        label: 'Copiar Captura Completa (100% Real)',
+        kbd: 'Ctrl+V',
+        cls: 'sv5-ctx-accent-hd',
+        onClick: () => captureNativeFullScreenHD('copy')
+      }));
+
+      menu.appendChild(createItem({
+        icon: '⚡',
+        label: 'Captura Rápida 1-Clic (Sin diálogo)',
+        kbd: 'PNG 2x',
+        onClick: () => captureFastDOMFullScreenHD('download')
+      }));
+
+      menu.appendChild(createItem({
+        icon: '📑',
+        label: 'Copiar Captura 1-Clic al Portapapeles',
+        kbd: '2x HD',
+        onClick: () => captureFastDOMFullScreenHD('copy')
+      }));
+
+      if (document.getElementById('sv5-camera-btn')) {
+        menu.appendChild(createItem({
+          icon: '📷',
+          label: 'Cámara TradingView (Solo Gráfico)',
+          onClick: actionOpenTVCamera
+        }));
+      }
+
+      if (typeof window.captureFullPlatformScreenshotHD === 'function') {
+        menu.appendChild(createItem({
+          icon: '🧾',
+          label: 'Reporte Auditoría HD (Gráfico+KPIs)',
+          onClick: () => window.captureFullPlatformScreenshotHD()
+        }));
+      }
+
+      // SECCIÓN 3: UTILIDADES RÁPIDAS DE PLATAFORMA
+      addSep(menu);
+      addSection(menu, 'Vista y Herramientas');
+
+      menu.appendChild(createItem({
+        icon: '⛶',
+        label: document.fullscreenElement ? 'Salir de Pantalla Completa' : 'Pantalla Completa (Vista Total)',
+        kbd: 'F11',
+        onClick: actionToggleFullscreen
+      }));
+
+      if (typeof window.resizeAllCharts === 'function') {
+        menu.appendChild(createItem({
+          icon: '📐',
+          label: 'Reajustar Gráficos y Paneles',
+          onClick: () => {
+            window.resizeAllCharts();
+            showToast('📐 Gráficos y paneles reajustados.', 'ok', 2000);
+          }
+        }));
+      }
+
+      menu.appendChild(createItem({
+        icon: '🔄',
+        label: 'Recargar StratView-5',
+        kbd: 'F5',
+        onClick: () => location.reload()
+      }));
+
+      // SECCIÓN 4 (DINÁMICA): ACCIONES DEL GRÁFICO (preserva al 100% el menú anterior de c1)
+      if (isChart) {
+        addSep(menu);
+        addSection(menu, 'Acciones del Gráfico');
+        if (typeof window.openJumpToDateModal === 'function') {
+          menu.appendChild(createItem({
+            icon: '📅',
+            label: 'Ir a fecha específica (Cortar)',
+            onClick: () => window.openJumpToDateModal()
+          }));
+        }
+        if (typeof window.toggleIndicatorsModal === 'function') {
+          menu.appendChild(createItem({
+            icon: 'fx',
+            label: 'Configurar Indicadores (EMAs/RSI/MACD)',
+            cls: 'sv5-ctx-accent-amber',
+            onClick: () => window.toggleIndicatorsModal()
+          }));
+        }
+        if (typeof window.openModule17AlertModal === 'function') {
+          menu.appendChild(createItem({
+            icon: '🔔',
+            label: 'Crear Alerta en este Mercado',
+            kbd: 'Alt+A',
+            onClick: () => window.openModule17AlertModal()
+          }));
+        }
+        if (typeof window.openModule17ChartSettingsModal === 'function') {
+          menu.appendChild(createItem({
+            icon: '⚙️',
+            label: 'Configuración del Gráfico...',
+            onClick: () => window.openModule17ChartSettingsModal()
+          }));
+        }
+        if (typeof window.removeAllIndicators === 'function') {
+          menu.appendChild(createItem({
+            icon: '✖️',
+            label: 'Ocultar Indicadores Base',
+            onClick: () => window.removeAllIndicators()
+          }));
+        }
+        if (typeof window.clearAllDrawings === 'function') {
+          menu.appendChild(createItem({
+            icon: '🗑️',
+            label: 'Eliminar Dibujos',
+            onClick: () => window.clearAllDrawings()
+          }));
+        }
+        if (typeof window.clearStrategyMarkers === 'function') {
+          menu.appendChild(createItem({
+            icon: '📍',
+            label: 'Eliminar Marcadores de Bot',
+            onClick: () => window.clearStrategyMarkers()
+          }));
+        }
+        if (typeof window.resetChart === 'function') {
+          menu.appendChild(createItem({
+            icon: '↩️',
+            label: 'Restablecer Gráfico',
+            onClick: () => window.resetChart()
+          }));
+        }
+      }
+
+      // Pie informativo
+      const footer = document.createElement('div');
+      footer.className = 'sv5-ctx-footer';
+      footer.innerHTML = '<span>Shift + Clic Der = Menú Chrome</span><span>ESC cerrar</span>';
+      menu.appendChild(footer);
+
+      // Mostrar temporalmente invisible para medir tamaño exacto y evitar desbordes
+      menu.style.visibility = 'hidden';
+      menu.classList.add('sv5-ctx-open');
+      const rect = menu.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let left = e.clientX;
+      let top = e.clientY;
+      if (left + rect.width + 8 > vw) left = Math.max(8, vw - rect.width - 8);
+      if (top + rect.height + 8 > vh) top = Math.max(8, vh - rect.height - 8);
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+      menu.style.visibility = 'visible';
+    }
+
+    function handleGlobalContextMenu(e) {
+      // Shift + Clic Derecho deja abrir el menú nativo del navegador (ej. Inspeccionar)
+      if (e.shiftKey) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      renderAndPositionMenu(e);
+    }
+
+    function bootGlobalContextMenu() {
+      injectStyles();
+      ensureMenuEl();
+
+      // Desbloquea el antiguo oncontextmenu="return false;" del <body> sin tocar el HTML estático
+      if (document.body) {
+        document.body.removeAttribute('oncontextmenu');
+        document.body.oncontextmenu = null;
+      }
+
+      // Listener en fase capture=true para cubrir el 100% de la plataforma y todos los módulos
+      window.addEventListener('contextmenu', handleGlobalContextMenu, true);
+
+      // Cierre limpio al hacer clic fuera, presionar ESC o redimensionar
+      document.addEventListener('mousedown', (e) => {
+        const menu = document.getElementById(MENU_ID);
+        if (menu && menu.classList.contains('sv5-ctx-open') && !menu.contains(e.target)) {
+          hideMenu();
+        }
+      }, true);
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') hideMenu();
+      }, true);
+
+      window.addEventListener('resize', hideMenu);
+      window.addEventListener('blur', hideMenu);
+    }
+
+    // API pública
+    window.SV5GlobalContextMenu = {
+      hide: hideMenu,
+      captureFullScreenNativeDownload: () => captureNativeFullScreenHD('download'),
+      captureFullScreenNativeCopy: () => captureNativeFullScreenHD('copy'),
+      captureFullScreenFastDownload: () => captureFastDOMFullScreenHD('download'),
+      captureFullScreenFastCopy: () => captureFastDOMFullScreenHD('copy')
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', bootGlobalContextMenu);
+    } else {
+      bootGlobalContextMenu();
+    }
+  })();
+  </script>
 </body>
 </html>
       
