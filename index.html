@@ -23979,33 +23979,48 @@ plotTable('bottom-right', [
           user-select: text !important;
         }
 
-        #${MENU_ID} {
+#${MENU_ID} {
           position: fixed;
           z-index: 2147483640;
-          min-width: 278px;
-          max-width: 330px;
-          max-height: calc(100vh - 16px);
-          overflow-y: auto;
-          background: rgba(15, 20, 32, 0.97);
+          min-width: 288px;
+          max-width: 340px;
+          max-height: min(480px, calc(100vh - 24px));
+          overflow-y: scroll !important;
+          overflow-x: hidden;
+          scrollbar-gutter: stable;
+          background: rgba(15, 20, 32, 0.98);
           backdrop-filter: blur(12px);
           -webkit-backdrop-filter: blur(12px);
-          border: 1px solid rgba(56, 189, 248, 0.35);
+          border: 1px solid rgba(56, 189, 248, 0.42);
           border-radius: 11px;
-          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-          padding: 5px;
+          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+          padding: 5px 6px 6px 5px;
           color: #e2e8f0;
           font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           font-size: 12px;
           user-select: none;
           -webkit-user-select: none;
           display: none;
-          scrollbar-width: thin;
-          scrollbar-color: rgba(56, 189, 248, 0.45) transparent;
+          scrollbar-width: auto;
+          scrollbar-color: #38bdf8 #0b1120;
         }
-        #${MENU_ID}::-webkit-scrollbar { width: 6px; }
+        #${MENU_ID}::-webkit-scrollbar {
+          width: 10px;
+          display: block !important;
+        }
+        #${MENU_ID}::-webkit-scrollbar-track {
+          background: #0b1120;
+          border-left: 1px solid rgba(56, 189, 248, 0.16);
+          border-radius: 0 10px 10px 0;
+        }
         #${MENU_ID}::-webkit-scrollbar-thumb {
-          background: rgba(56, 189, 248, 0.45);
-          border-radius: 4px;
+          background: linear-gradient(180deg, #38bdf8, #0284c7);
+          border-radius: 8px;
+          border: 2px solid #0b1120;
+          min-height: 36px;
+        }
+        #${MENU_ID}::-webkit-scrollbar-thumb:hover {
+          background: linear-gradient(180deg, #7dd3fc, #38bdf8);
         }
         #${MENU_ID}.sv5-ctx-open {
           display: block;
@@ -24181,10 +24196,10 @@ plotTable('bottom-right', [
         menu = document.createElement('div');
         menu.id = MENU_ID;
         menu.setAttribute('role', 'menu');
-        // Evita perder la selección/foco del input o texto cuando se hace clic en una opción
-        menu.addEventListener('mousedown', (ev) => {
-          ev.preventDefault();
-        });
+// Permite arrastrar libremente la barra de scroll derecha y usar la rueda sin mover el gráfico
+        menu.addEventListener('wheel', (ev) => {
+          ev.stopPropagation();
+        }, { passive: true });
         menu.addEventListener('contextmenu', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -24723,12 +24738,16 @@ plotTable('bottom-right', [
       }
 
       btn.addEventListener('click', (ev) => {
+// Solo los botones evitan robar foco (así la barra de scroll se puede arrastrar al 100%)
+      btn.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+      });
+      btn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         hideMenu();
         if (typeof onClick === 'function') onClick();
       });
-      return btn;
     }
 
     function addSection(menu, title) {
