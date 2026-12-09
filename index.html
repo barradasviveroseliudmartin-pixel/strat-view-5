@@ -23946,7 +23946,7 @@ plotTable('bottom-right', [
     setTimeout(bootEngine, 1800);
   })();
   </script>
-  <script id="sv5-global-contextmenu-module">
+<script id="sv5-global-contextmenu-module">
   (function initSV5GlobalContextMenu() {
     'use strict';
     if (window.__SV5_GLOBAL_CTX_INSTALLED__) return;
@@ -23964,7 +23964,7 @@ plotTable('bottom-right', [
     let toastTimer = null;
     let h2cLoadingPromise = null;
 
-    // 1. Inyectar estilos CSS (tema institucional StratView-5 + selección inteligente en datos)
+    // 1. Inyectar estilos CSS (tema institucional StratView-5 + scrollbar cyan 10px siempre visible)
     function injectStyles() {
       if (document.getElementById(STYLE_ID)) return;
       const st = document.createElement('style');
@@ -23979,7 +23979,7 @@ plotTable('bottom-right', [
           user-select: text !important;
         }
 
-#${MENU_ID} {
+        #${MENU_ID} {
           position: fixed;
           z-index: 2147483640;
           min-width: 288px;
@@ -24196,7 +24196,7 @@ plotTable('bottom-right', [
         menu = document.createElement('div');
         menu.id = MENU_ID;
         menu.setAttribute('role', 'menu');
-// Permite arrastrar libremente la barra de scroll derecha y usar la rueda sin mover el gráfico
+        // Permite arrastrar libremente la barra de scroll derecha y usar la rueda sin mover el gráfico
         menu.addEventListener('wheel', (ev) => {
           ev.stopPropagation();
         }, { passive: true });
@@ -24737,8 +24737,7 @@ plotTable('bottom-right', [
         btn.appendChild(k);
       }
 
-      btn.addEventListener('click', (ev) => {
-// Solo los botones evitan robar foco (así la barra de scroll se puede arrastrar al 100%)
+      // Solo los botones evitan robar foco (así la barra de scroll se puede arrastrar al 100%)
       btn.addEventListener('mousedown', (ev) => {
         ev.preventDefault();
       });
@@ -24748,6 +24747,7 @@ plotTable('bottom-right', [
         hideMenu();
         if (typeof onClick === 'function') onClick();
       });
+      return btn;
     }
 
     function addSection(menu, title) {
@@ -25035,6 +25035,7 @@ plotTable('bottom-right', [
       // Mostrar temporalmente invisible para medir tamaño exacto y evitar desbordes
       menu.style.visibility = 'hidden';
       menu.classList.add('sv5-ctx-open');
+      menu.scrollTop = 0;
       const rect = menu.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
