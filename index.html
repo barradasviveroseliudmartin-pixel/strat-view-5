@@ -25101,6 +25101,1526 @@ plotTable('bottom-right', [
     }
   })();
   </script>
+  <script id="sv5-mt5-live-module">
+  (function initSV5MT5LiveModule() {
+    'use strict';
+
+    if (window.__SV5_MT5_LIVE_INITIALIZED__) return;
+    window.__SV5_MT5_LIVE_INITIALIZED__ = true;
+
+    const WS_URL = 'ws://127.0.0.1:8765';
+    const IDB_NAME = 'StratView5_MT5Live_DB';
+    const IDB_VERSION = 1;
+    const IDB_STORE = 'live_bars';
+    const PREFS_KEY = 'sv5_mt5live_prefs_v1';
+    const TIMEFRAMES = ['M1', 'M2', 'M3', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+
+    // Estado 100% privado y aislado (cero contacto con chart1 / allCandles / StratView5_Storage)
+    const state = {
+      isOpen: false,
+      ws: null,
+      connected: false,
+      connecting: false,
+      manualDisconnect: false,
+      reconnectTimer: null,
+      pingTimer: null,
+      countdownTimer: null,
+      lastPingSent: 0,
+      pingMs: null,
+      broker: '',
+      server: '',
+      login: 0,
+      currency: 'USD',
+      symbol: 'EURUSD',
+      tf: 'M15',
+      tfSec: 900,
+      digits: 5,
+      point: 0.00001,
+      bid: null,
+      ask: null,
+      prevBid: null,
+      spreadPts: 0,
+      secsLeft: 0,
+      showAskLine: true,
+      showVolume: true,
+      autoScroll: true,
+      barsMap: new Map(),
+      sortedBars: [],
+      savedCount: 0,
+      symbolsList: [],
+      lastClosedInfo: 'Esperando cierre de primera vela...',
+      chart: null,
+      candleSeries: null,
+      volSeries: null,
+      bidLine: null,
+      askLine: null,
+      resizeObserver: null,
+      listeners: new Map()
+    };
+
+    function loadPrefs() {
+      try {
+        const raw = localStorage.getItem(PREFS_KEY);
+        if (!raw) return;
+        const p = JSON.parse(raw);
+        if (p.symbol && typeof p.symbol === 'string') state.symbol = p.symbol;
+        if (p.tf && TIMEFRAMES.includes(p.tf)) state.tf = p.tf;
+        if (typeof p.showAskLine === 'boolean') state.showAskLine = p.showAskLine;
+        if (typeof p.showVolume === 'boolean') state.showVolume = p.showVolume;
+        if (typeof p.autoScroll === 'boolean') state.autoScroll = p.autoScroll;
+      } catch (_) {}
+    }
+
+    function savePrefs() {
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify({
+          symbol: state.symbol,
+          tf: state.tf,
+          showAskLine: state.showAskLine,
+          showVolume: state.showVolume,
+          autoScroll: state.autoScroll
+        }));
+      } catch (_) {}
+    }
+
+    // Event bus interno para Fase L3 (Indicadores TV y Robots en Tiempo Real)
+    function emitEvent(name, payload) {
+      const set = state.listeners.get(name);
+      if (!set || !set.size) return;
+      set.forEach((fn) => {
+        try { fn(payload); } catch (e) { console.warn('[SV5MT5Live event error]', name, e); }
+      });
+    }
+
+    function onEvent(name, fn) {
+      if (!state.listeners.has(name)) state.listeners.set(name, new Set());
+      state.listeners.get(name).add(fn);
+      return () => offEvent(name, fn);
+    }
+
+    function offEvent(name, fn) {
+      const set = state.listeners.get(name);
+      if (set) set.delete(fn);
+    }
+
+    // ============================================================================
+    // 1. BASE DE DATOS INDEXEDDB 100% INDEPENDIENTE ("StratView5_MT5Live_DB")
+    // ============================================================================
+    let idbPromise = null;
+
+    function openLiveDB() {
+      if (idbPromise) return idbPromise;
+      idbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            const store = db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+            store.createIndex('by_series', ['symbol', 'tf'], { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => {
+          idbPromise = null;
+          reject(req.error);
+        };
+      });
+      return idbPromise;
+    }
+
+    async function idbLoadSeries(symbol, tf) {
+      const db = await openLiveDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const idx = tx.objectStore(IDB_STORE).index('by_series');
+        const req = idx.getAll([symbol, tf]);
+        req.onsuccess = () => {
+          const rows = req.result || [];
+          rows.sort((a, b) => a.time - b.time);
+          resolve(rows);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function idbCountSeries(symbol, tf) {
+      const db = await openLiveDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const idx = tx.objectStore(IDB_STORE).index('by_series');
+        const req = idx.count(IDBKeyRange.only([symbol, tf]));
+        req.onsuccess = () => resolve(Number(req.result) || 0);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function idbPutBars(symbol, tf, bars) {
+      if (!bars || !bars.length) return 0;
+      const db = await openLiveDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        for (let i = 0; i < bars.length; i++) {
+          const b = bars[i];
+          if (!b || !Number.isFinite(b.time)) continue;
+          store.put({
+            id: `${symbol}|${tf}|${b.time}`,
+            symbol,
+            tf,
+            time: Number(b.time),
+            open: Number(b.open),
+            high: Number(b.high),
+            low: Number(b.low),
+            close: Number(b.close),
+            volume: Number(b.volume || 0),
+            spread: Number(b.spread || 0)
+          });
+        }
+        tx.oncomplete = () => resolve(bars.length);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function idbClearSeries(symbol, tf) {
+      const db = await openLiveDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        const idx = store.index('by_series');
+        const req = idx.openKeyCursor(IDBKeyRange.only([symbol, tf]));
+        req.onsuccess = (ev) => {
+          const cursor = ev.target.result;
+          if (cursor) {
+            store.delete(cursor.primaryKey);
+            cursor.continue();
+          }
+        };
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    // ============================================================================
+    // 2. UTILIDADES DE FORMATO Y NORMALIZACION DE VELAS
+    // ============================================================================
+    function fmtPrice(v, digits = state.digits) {
+      if (v === null || v === undefined || !Number.isFinite(Number(v))) return '--';
+      return Number(v).toFixed(Math.max(0, Math.min(8, digits || 5)));
+    }
+
+    function fmtCountdown(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const hh = Math.floor(s / 3600);
+      const mm = Math.floor((s % 3600) / 60);
+      const ss = s % 60;
+      const pad = (n) => String(n).padStart(2, '0');
+      return hh > 0 ? `${pad(hh)}:${pad(mm)}:${pad(ss)}` : `${pad(mm)}:${pad(ss)}`;
+    }
+
+    function fmtUnixUTC(ts) {
+      if (!ts) return '--';
+      const d = new Date(ts * 1000);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getUTCFullYear()}.${pad(d.getUTCMonth() + 1)}.${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+    }
+
+    function normalizeBar(raw) {
+      if (!raw || !Number.isFinite(Number(raw.time))) return null;
+      return {
+        time: Math.floor(Number(raw.time)),
+        open: Number(raw.open),
+        high: Number(raw.high),
+        low: Number(raw.low),
+        close: Number(raw.close),
+        volume: Number(raw.volume || 0),
+        spread: Number(raw.spread || 0)
+      };
+    }
+
+    function rebuildSortedBars() {
+      const arr = Array.from(state.barsMap.values());
+      arr.sort((a, b) => a.time - b.time);
+      state.sortedBars = arr;
+      return arr;
+    }
+
+    function getPriceFormatOptions(digits) {
+      const d = Math.max(0, Math.min(8, Number(digits) || 5));
+      const minMove = Number(Math.pow(10, -d).toFixed(d));
+      return { type: 'price', precision: d, minMove: minMove || 0.00001 };
+    }
+
+    // ============================================================================
+    // 3. ESTILOS CSS AUTOCONTENIDOS
+    // ============================================================================
+    function injectStyles() {
+      if (document.getElementById('sv5-mt5live-styles')) return;
+      const style = document.createElement('style');
+      style.id = 'sv5-mt5live-styles';
+      style.textContent = `
+        @keyframes sv5LivePulse {
+          0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.75); }
+          50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+        }
+        #sv5-mt5live-launcher-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: linear-gradient(135deg, rgba(6, 78, 59, 0.88), rgba(14, 116, 144, 0.78));
+          border: 1px solid rgba(16, 185, 129, 0.6);
+          color: #d1fae5;
+          padding: 4px 8px;
+          border-radius: 6px;
+          font-size: 11px;
+          font-weight: 800;
+          cursor: pointer;
+          white-space: nowrap;
+          flex-shrink: 0;
+          transition: all 0.15s ease;
+          box-shadow: 0 0 10px rgba(16, 185, 129, 0.22);
+        }
+        #sv5-mt5live-launcher-btn:hover {
+          filter: brightness(1.16);
+          border-color: #34d399;
+        }
+        .sv5-live-led {
+          width: 8px;
+          height: 8px;
+          border-radius: 999px;
+          background: #64748b;
+          display: inline-block;
+          flex-shrink: 0;
+        }
+        .sv5-live-led.is-on {
+          background: #10b981;
+          animation: sv5LivePulse 1.6s infinite;
+        }
+        .sv5-live-led.is-wait { background: #f59e0b; }
+        .sv5-live-led.is-err { background: #ef4444; }
+        #sv5-mt5live-btn-badge {
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 10px;
+          background: rgba(15, 23, 42, 0.8);
+          color: #67e8f9;
+          padding: 1px 5px;
+          border-radius: 4px;
+          display: none;
+        }
+        #sv5-mt5live-overlay {
+          position: fixed;
+          inset: 0;
+          z-index: 9000;
+          background: #0b0e14;
+          color: #e2e8f0;
+          display: none;
+          flex-direction: column;
+          font-family: Inter, system-ui, -apple-system, sans-serif;
+          user-select: text;
+        }
+        #sv5-mt5live-overlay.sv5-open { display: flex; }
+        .sv5-live-topbar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 8px 14px;
+          background: linear-gradient(90deg, #0f172a, #111827);
+          border-bottom: 1px solid #1e293b;
+          flex-wrap: wrap;
+          flex-shrink: 0;
+        }
+        .sv5-live-toolbar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 6px 14px;
+          background: #131722;
+          border-bottom: 1px solid #1e293b;
+          flex-wrap: wrap;
+          flex-shrink: 0;
+        }
+        .sv5-live-group {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .sv5-live-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          padding: 3px 8px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 700;
+          background: #1e293b;
+          border: 1px solid #334155;
+          color: #cbd5e1;
+        }
+        .sv5-live-pill.iso {
+          background: rgba(6, 78, 59, 0.45);
+          border-color: rgba(16, 185, 129, 0.45);
+          color: #6ee7b7;
+        }
+        .sv5-live-ticker {
+          display: inline-flex;
+          align-items: center;
+          gap: 12px;
+          background: #0b1120;
+          border: 1px solid #1e293b;
+          border-radius: 8px;
+          padding: 4px 12px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+        .sv5-live-price-big {
+          font-size: 16px;
+          font-weight: 800;
+          letter-spacing: 0.02em;
+          color: #f8fafc;
+        }
+        .sv5-live-price-big.up { color: #34d399; }
+        .sv5-live-price-big.dn { color: #fb7185; }
+        .sv5-live-meta { font-size: 11px; color: #94a3b8; }
+        .sv5-live-meta b { color: #e2e8f0; }
+        .sv5-live-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          padding: 5px 10px;
+          border-radius: 6px;
+          font-size: 11px;
+          font-weight: 700;
+          cursor: pointer;
+          border: 1px solid #334155;
+          background: #1e293b;
+          color: #e2e8f0;
+          transition: all 0.12s ease;
+        }
+        .sv5-live-btn:hover { background: #334155; }
+        .sv5-live-btn.primary { background: #059669; border-color: #10b981; color: #ffffff; }
+        .sv5-live-btn.primary:hover { background: #10b981; }
+        .sv5-live-btn.danger { background: rgba(159, 18, 57, 0.75); border-color: rgba(244, 63, 94, 0.55); color: #ffe4e6; }
+        .sv5-live-btn.danger:hover { background: #be123c; }
+        .sv5-live-btn.cyan { background: rgba(14, 116, 144, 0.45); border-color: rgba(34, 211, 238, 0.45); color: #cffafe; }
+        .sv5-live-btn.cyan:hover { background: rgba(14, 116, 144, 0.8); }
+        .sv5-tf-btn {
+          padding: 4px 8px;
+          border-radius: 5px;
+          font-size: 11px;
+          font-weight: 700;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          cursor: pointer;
+          border: 1px solid #334155;
+          background: #1e222d;
+          color: #94a3b8;
+        }
+        .sv5-tf-btn:hover { color: #ffffff; border-color: #475569; }
+        .sv5-tf-btn.active { background: #0284c7; border-color: #38bdf8; color: #ffffff; }
+        .sv5-live-input {
+          background: #0f172a;
+          border: 1px solid #334155;
+          color: #f8fafc;
+          border-radius: 6px;
+          padding: 4px 8px;
+          font-size: 12px;
+          font-weight: 700;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          outline: none;
+          width: 135px;
+        }
+        .sv5-live-input:focus { border-color: #38bdf8; }
+        .sv5-live-select {
+          background: #0f172a;
+          border: 1px solid #334155;
+          color: #e2e8f0;
+          border-radius: 6px;
+          padding: 4px 6px;
+          font-size: 11px;
+          font-weight: 600;
+          outline: none;
+        }
+        .sv5-live-check {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          font-size: 11px;
+          color: #cbd5e1;
+          cursor: pointer;
+          user-select: none;
+        }
+        #sv5-live-chart-stage {
+          position: relative;
+          flex: 1;
+          min-height: 0;
+          width: 100%;
+          background: #0b0e14;
+          overflow: hidden;
+        }
+        #sv5-live-chart-container {
+          position: absolute;
+          inset: 0;
+        }
+        #sv5-live-ohlc-legend {
+          position: absolute;
+          top: 10px;
+          left: 14px;
+          z-index: 15;
+          background: rgba(11, 14, 20, 0.78);
+          backdrop-filter: blur(4px);
+          border: 1px solid rgba(51, 65, 85, 0.65);
+          border-radius: 7px;
+          padding: 5px 10px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 11px;
+          color: #cbd5e1;
+          pointer-events: none;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 10px;
+        }
+        #sv5-live-offline-banner {
+          position: absolute;
+          top: 50%;
+          left: 50%;
+          transform: translate(-50%, -50%);
+          z-index: 20;
+          background: rgba(15, 23, 42, 0.94);
+          border: 1px solid rgba(245, 158, 11, 0.55);
+          border-radius: 12px;
+          padding: 18px 22px;
+          max-width: 480px;
+          text-align: center;
+          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+          display: none;
+        }
+        .sv5-live-footer {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 5px 14px;
+          background: #0f172a;
+          border-top: 1px solid #1e293b;
+          font-size: 11px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          color: #94a3b8;
+          flex-wrap: wrap;
+          flex-shrink: 0;
+        }
+        #sv5-live-toast {
+          position: fixed;
+          bottom: 24px;
+          right: 24px;
+          z-index: 9100;
+          background: rgba(15, 23, 42, 0.96);
+          border: 1px solid #06b6d4;
+          color: #ecfeff;
+          padding: 8px 14px;
+          border-radius: 8px;
+          font-size: 12px;
+          font-weight: 600;
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+          opacity: 0;
+          pointer-events: none;
+          transform: translateY(8px);
+          transition: all 0.2s ease;
+        }
+        #sv5-live-toast.show { opacity: 1; transform: translateY(0); }
+      `;
+      document.head.appendChild(style);
+    }
+
+    let toastTimer = null;
+    function showToast(msg, borderColor = '#06b6d4') {
+      const el = document.getElementById('sv5-live-toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.style.borderColor = borderColor;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+
+    // ============================================================================
+    // 4. CONSTRUCCION DEL DOM (BOTON HEADER + 2ª VENTANA INDEPENDIENTE)
+    // ============================================================================
+    function mountLauncherButton() {
+      if (document.getElementById('sv5-mt5live-launcher-btn')) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'sv5-mt5live-launcher-btn';
+      btn.title = 'Abrir Ventana Independiente MT5 Live (Tiempo Real 1:1 — Aislada del Backtest)';
+      btn.innerHTML = `
+        <span class="sv5-live-led" id="sv5-launcher-led"></span>
+        <span>📡 MT5 Live</span>
+        <span id="sv5-mt5live-btn-badge"></span>
+      `;
+      btn.addEventListener('click', () => openLiveWindow());
+
+      const ideBtn = document.getElementById('tab-ide-btn');
+      if (ideBtn && ideBtn.parentElement) {
+        ideBtn.insertAdjacentElement('afterend', btn);
+      } else {
+        const header = document.querySelector('header');
+        if (header) header.appendChild(btn);
+      }
+    }
+
+    function mountOverlayDOM() {
+      if (document.getElementById('sv5-mt5live-overlay')) return;
+
+      const overlay = document.createElement('div');
+      overlay.id = 'sv5-mt5live-overlay';
+      overlay.innerHTML = `
+        <div class="sv5-live-topbar">
+          <div class="sv5-live-group">
+            <span style="font-weight:900;font-size:14px;color:#34d399;letter-spacing:0.05em;">📡 STRATVIEW-5 · MT5 LIVE</span>
+            <span class="sv5-live-pill iso" title="Usa gráfico e IndexedDB 100% separados del motor de Backtest">🔒 100% Aislado del Backtest</span>
+            <span class="sv5-live-pill" id="sv5-live-conn-pill">
+              <span class="sv5-live-led" id="sv5-live-status-led"></span>
+              <span id="sv5-live-conn-text">Desconectado</span>
+            </span>
+            <span class="sv5-live-pill" id="sv5-live-broker-pill" style="display:none;"></span>
+          </div>
+
+          <div class="sv5-live-ticker">
+            <div>
+              <span class="sv5-live-meta">BID </span>
+              <span class="sv5-live-price-big" id="sv5-live-bid">--</span>
+            </div>
+            <div class="sv5-live-meta">ASK <b id="sv5-live-ask" style="color:#fbbf24;">--</b></div>
+            <div class="sv5-live-meta">SPR <b id="sv5-live-spread">--</b></div>
+            <div class="sv5-live-meta">⏳ <b id="sv5-live-countdown" style="color:#38bdf8;">--:--</b></div>
+            <div class="sv5-live-meta">VOL <b id="sv5-live-vol" style="color:#a78bfa;">--</b></div>
+          </div>
+
+          <div class="sv5-live-group">
+            <button type="button" class="sv5-live-btn primary" id="sv5-live-toggle-conn-btn">🔌 Conectar MT5</button>
+            <button type="button" class="sv5-live-btn cyan" id="sv5-live-min-btn" title="Oculta esta ventana pero sigue grabando velas en segundo plano">➖ Minimizar (Seguir grabando)</button>
+            <button type="button" class="sv5-live-btn danger" id="sv5-live-close-btn" title="Desconectar y cerrar ventana Live">✕ Cerrar</button>
+          </div>
+        </div>
+
+        <div class="sv5-live-toolbar">
+          <div class="sv5-live-group">
+            <label style="font-size:11px;color:#94a3b8;font-weight:700;">Símbolo MT5:</label>
+            <input id="sv5-live-symbol-input" class="sv5-live-input" list="sv5-live-symbols-list" value="EURUSD" placeholder="EURUSD" autocomplete="off" />
+            <datalist id="sv5-live-symbols-list">
+              <option value="EURUSD"></option>
+              <option value="GBPUSD"></option>
+              <option value="USDJPY"></option>
+              <option value="XAUUSD"></option>
+              <option value="BTCUSD"></option>
+            </datalist>
+            <button type="button" class="sv5-live-btn cyan" id="sv5-live-go-sym-btn">Cargar</button>
+
+            <div class="sv5-live-group" id="sv5-live-tf-bar" style="margin-left:6px;">
+              ${TIMEFRAMES.map((tf) => `<button type="button" class="sv5-tf-btn" data-tf="${tf}">${tf}</button>`).join('')}
+            </div>
+          </div>
+
+          <div class="sv5-live-group">
+            <span class="sv5-live-pill" id="sv5-live-saved-pill" style="border-color:rgba(56,189,248,0.45);color:#7dd3fc;">
+              💾 Grabadas (Desde 0): <b id="sv5-live-saved-count">0</b>
+            </span>
+
+            <select id="sv5-live-preload-count" class="sv5-live-select" title="Cantidad opcional de velas previas de MT5">
+              <option value="100">100 velas</option>
+              <option value="300" selected>300 velas</option>
+              <option value="500">500 velas</option>
+              <option value="1000">1000 velas</option>
+            </select>
+            <button type="button" class="sv5-live-btn" id="sv5-live-preload-btn" title="Opcional: precargar historial de MT5 para indicadores">📥 Precargar</button>
+            <button type="button" class="sv5-live-btn" id="sv5-live-fillgap-btn" title="Rellenar velas faltantes desde la última grabada">🩹 Rellenar Hueco</button>
+            <button type="button" class="sv5-live-btn" id="sv5-live-export-btn" title="Descargar todas las velas grabadas en formato CSV MT5">⬇ CSV MT5</button>
+            <button type="button" class="sv5-live-btn danger" id="sv5-live-clear-btn" title="Borrar solo esta serie para empezar desde 0">🗑️ Reiniciar 0</button>
+
+            <label class="sv5-live-check"><input type="checkbox" id="sv5-live-chk-ask" checked /> Ask</label>
+            <label class="sv5-live-check"><input type="checkbox" id="sv5-live-chk-vol" checked /> Vol</label>
+            <label class="sv5-live-check"><input type="checkbox" id="sv5-live-chk-scroll" checked /> Auto-Scroll</label>
+          </div>
+        </div>
+
+        <div id="sv5-live-chart-stage">
+          <div id="sv5-live-chart-container"></div>
+          <div id="sv5-live-ohlc-legend">
+            <span style="color:#38bdf8;font-weight:800;" id="sv5-leg-sym">EURUSD · M15</span>
+            <span>O:<b id="sv5-leg-o">--</b></span>
+            <span>H:<b id="sv5-leg-h" style="color:#34d399;">--</b></span>
+            <span>L:<b id="sv5-leg-l" style="color:#fb7185;">--</b></span>
+            <span>C:<b id="sv5-leg-c">--</b></span>
+            <span>V:<b id="sv5-leg-v" style="color:#a78bfa;">--</b></span>
+            <span style="color:#64748b;" id="sv5-leg-t">--</span>
+          </div>
+
+          <div id="sv5-live-offline-banner">
+            <div style="font-size:15px;font-weight:800;color:#fbbf24;margin-bottom:8px;">📡 Esperando Puente Local MT5</div>
+            <div style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:12px;">
+              No se detectó el puente en <code style="color:#38bdf8;">ws://127.0.0.1:8765</code>.<br/>
+              Asegúrate de tener abierto tu <b>FTMO MT5</b> y la ventana negra de:<br/>
+              <code style="color:#34d399;">py C:\SV5_Bridge\sv5_mt5_bridge.py</code>
+            </div>
+            <button type="button" class="sv5-live-btn primary" id="sv5-live-retry-btn">🔄 Reintentar Conexión Ahora</button>
+          </div>
+        </div>
+
+        <div class="sv5-live-footer">
+          <div class="sv5-live-group">
+            <span>🗄️ IndexedDB: <b style="color:#38bdf8;">StratView5_MT5Live_DB</b></span>
+            <span>|</span>
+            <span>💿 Respaldo Disco: <b style="color:#34d399;">C:\SV5_Bridge\SV5_Live_Data</b></span>
+            <span>|</span>
+            <span id="sv5-live-last-closed">Esperando cierre de primera vela...</span>
+          </div>
+          <div class="sv5-live-group">
+            <span id="sv5-live-ping">Ping: -- ms</span>
+            <span>|</span>
+            <span style="color:#a78bfa;">API Fase L3 lista: window.SV5MT5Live</span>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const toast = document.createElement('div');
+      toast.id = 'sv5-live-toast';
+      document.body.appendChild(toast);
+
+      bindUIEvents();
+    }
+
+    // ============================================================================
+    // 5. GRAFICO LIGHTWEIGHT CHARTS 100% INDEPENDIENTE
+    // ============================================================================
+    function ensureLiveChart() {
+      if (state.chart) return;
+      const container = document.getElementById('sv5-live-chart-container');
+      if (!container || typeof LightweightCharts === 'undefined') return;
+
+      const rect = container.getBoundingClientRect();
+      const chart = LightweightCharts.createChart(container, {
+        width: Math.max(320, Math.floor(rect.width || window.innerWidth)),
+        height: Math.max(240, Math.floor(rect.height || (window.innerHeight - 140))),
+        layout: {
+          background: { color: '#0b0e14' },
+          textColor: '#cbd5e1',
+          fontSize: 11
+        },
+        grid: {
+          vertLines: { color: 'rgba(30, 41, 59, 0.55)' },
+          horzLines: { color: 'rgba(30, 41, 59, 0.55)' }
+        },
+        crosshair: {
+          mode: LightweightCharts.CrosshairMode.Normal
+        },
+        rightPriceScale: {
+          borderColor: '#1e293b',
+          autoScale: true,
+          scaleMargins: { top: 0.08, bottom: state.showVolume ? 0.20 : 0.08 }
+        },
+        timeScale: {
+          borderColor: '#1e293b',
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 8,
+          barSpacing: 10
+        }
+      });
+
+      const candleSeries = chart.addCandlestickSeries({
+        upColor: '#10b981',
+        downColor: '#f43f5e',
+        borderVisible: false,
+        wickUpColor: '#10b981',
+        wickDownColor: '#f43f5e',
+        priceFormat: getPriceFormatOptions(state.digits)
+      });
+
+      const volSeries = chart.addHistogramSeries({
+        priceFormat: { type: 'volume' },
+        priceScaleId: 'sv5_live_vol',
+        visible: state.showVolume
+      });
+
+      chart.priceScale('sv5_live_vol').applyOptions({
+        scaleMargins: { top: 0.82, bottom: 0 }
+      });
+
+      chart.subscribeCrosshairMove((param) => {
+        if (!param || !param.time) {
+          const last = state.sortedBars[state.sortedBars.length - 1];
+          if (last) updateOHLCLegend(last);
+          return;
+        }
+        const b = state.barsMap.get(Number(param.time));
+        if (b) updateOHLCLegend(b);
+      });
+
+      state.chart = chart;
+      state.candleSeries = candleSeries;
+      state.volSeries = volSeries;
+
+      if (typeof ResizeObserver !== 'undefined') {
+        state.resizeObserver = new ResizeObserver((entries) => {
+          if (!state.chart || !state.isOpen) return;
+          for (const entry of entries) {
+            const w = Math.floor(entry.contentRect.width);
+            const h = Math.floor(entry.contentRect.height);
+            if (w > 50 && h > 50) {
+              state.chart.applyOptions({ width: w, height: h });
+            }
+          }
+        });
+        state.resizeObserver.observe(container);
+      }
+    }
+
+    function clearBidAskPriceLines() {
+      if (!state.candleSeries) return;
+      if (state.bidLine) {
+        try { state.candleSeries.removePriceLine(state.bidLine); } catch (_) {}
+        state.bidLine = null;
+      }
+      if (state.askLine) {
+        try { state.candleSeries.removePriceLine(state.askLine); } catch (_) {}
+        state.askLine = null;
+      }
+    }
+
+    function updateOHLCLegend(bar) {
+      if (!bar) return;
+      const setTxt = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = v;
+      };
+      setTxt('sv5-leg-sym', `${state.symbol} · ${state.tf}`);
+      setTxt('sv5-leg-o', fmtPrice(bar.open));
+      setTxt('sv5-leg-h', fmtPrice(bar.high));
+      setTxt('sv5-leg-l', fmtPrice(bar.low));
+      setTxt('sv5-leg-c', fmtPrice(bar.close));
+      setTxt('sv5-leg-v', String(bar.volume || 0));
+      setTxt('sv5-leg-t', fmtUnixUTC(bar.time));
+    }
+
+    function updateBidAskPriceLines() {
+      if (!state.candleSeries) return;
+      clearBidAskPriceLines();
+
+      if (state.bid !== null && Number.isFinite(state.bid)) {
+        const isUp = state.prevBid === null ? true : state.bid >= state.prevBid;
+        const bidColor = isUp ? '#10b981' : '#f43f5e';
+        state.bidLine = state.candleSeries.createPriceLine({
+          price: state.bid,
+          color: bidColor,
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Solid,
+          axisLabelVisible: true,
+          title: 'BID'
+        });
+      }
+
+      if (state.showAskLine && state.ask !== null && Number.isFinite(state.ask)) {
+        state.askLine = state.candleSeries.createPriceLine({
+          price: state.ask,
+          color: '#f59e0b',
+          lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: 'ASK'
+        });
+      }
+    }
+
+    function fullRedrawChart() {
+      if (!state.candleSeries || !state.volSeries) return;
+      const bars = rebuildSortedBars();
+      state.candleSeries.applyOptions({ priceFormat: getPriceFormatOptions(state.digits) });
+
+      if (!bars.length) {
+        state.candleSeries.setData([]);
+        state.volSeries.setData([]);
+        return;
+      }
+
+      state.candleSeries.setData(bars.map((b) => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close
+      })));
+
+      state.volSeries.setData(bars.map((b) => ({
+        time: b.time,
+        value: b.volume || 0,
+        color: b.close >= b.open ? 'rgba(16, 185, 129, 0.42)' : 'rgba(244, 63, 94, 0.42)'
+      })));
+
+      updateOHLCLegend(bars[bars.length - 1]);
+      if (state.autoScroll && state.chart) {
+        state.chart.timeScale().scrollToRealTime();
+      }
+      emitEvent('candles_changed', { symbol: state.symbol, tf: state.tf, count: bars.length });
+    }
+
+    function applyLiveBarToChart(rawBar) {
+      const bar = normalizeBar(rawBar);
+      if (!bar) return;
+
+      const prevLast = state.sortedBars.length ? state.sortedBars[state.sortedBars.length - 1] : null;
+      const prevLastTime = prevLast ? prevLast.time : 0;
+
+      state.barsMap.set(bar.time, bar);
+
+      if (!state.candleSeries || !state.volSeries) {
+        rebuildSortedBars();
+        return;
+      }
+
+      if (!prevLastTime || bar.time >= prevLastTime) {
+        if (prevLast && prevLast.time === bar.time) {
+          state.sortedBars[state.sortedBars.length - 1] = bar;
+        } else {
+          state.sortedBars.push(bar);
+        }
+        try {
+          state.candleSeries.update({
+            time: bar.time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close
+          });
+          state.volSeries.update({
+            time: bar.time,
+            value: bar.volume || 0,
+            color: bar.close >= bar.open ? 'rgba(16, 185, 129, 0.42)' : 'rgba(244, 63, 94, 0.42)'
+          });
+        } catch (_) {
+          fullRedrawChart();
+        }
+        updateOHLCLegend(bar);
+        if (state.autoScroll && state.chart && prevLastTime && bar.time > prevLastTime) {
+          state.chart.timeScale().scrollToRealTime();
+        }
+      } else {
+        fullRedrawChart();
+      }
+    }
+
+    // ============================================================================
+    // 6. ACTUALIZACION DE INTERFAZ Y ESTADO
+    // ============================================================================
+    function updateConnectionUI() {
+      const ledMain = document.getElementById('sv5-launcher-led');
+      const badgeMain = document.getElementById('sv5-mt5live-btn-badge');
+      const ledWin = document.getElementById('sv5-live-status-led');
+      const txtWin = document.getElementById('sv5-live-conn-text');
+      const brokerPill = document.getElementById('sv5-live-broker-pill');
+      const toggleBtn = document.getElementById('sv5-live-toggle-conn-btn');
+      const offlineBanner = document.getElementById('sv5-live-offline-banner');
+
+      const cls = state.connected ? 'is-on' : (state.connecting ? 'is-wait' : 'is-err');
+      if (ledMain) ledMain.className = `sv5-live-led ${cls}`;
+      if (ledWin) ledWin.className = `sv5-live-led ${cls}`;
+
+      if (txtWin) {
+        txtWin.textContent = state.connected
+          ? 'CONECTADO EN VIVO'
+          : (state.connecting ? 'Conectando...' : 'Desconectado');
+      }
+
+      if (brokerPill) {
+        if (state.connected && (state.server || state.broker)) {
+          brokerPill.style.display = 'inline-flex';
+          brokerPill.textContent = `🏦 ${state.server || state.broker} · #${state.login || ''}`;
+        } else {
+          brokerPill.style.display = 'none';
+        }
+      }
+
+      if (toggleBtn) {
+        if (state.connected || state.connecting) {
+          toggleBtn.textContent = '⏹ Desconectar';
+          toggleBtn.className = 'sv5-live-btn danger';
+        } else {
+          toggleBtn.textContent = '🔌 Conectar MT5';
+          toggleBtn.className = 'sv5-live-btn primary';
+        }
+      }
+
+      if (offlineBanner) {
+        offlineBanner.style.display = (!state.connected && !state.connecting && state.isOpen) ? 'block' : 'none';
+      }
+
+      if (badgeMain) {
+        if (state.connected) {
+          badgeMain.style.display = 'inline-block';
+          badgeMain.textContent = `${state.symbol} ${state.tf} · ${state.savedCount}`;
+        } else {
+          badgeMain.style.display = 'none';
+        }
+      }
+
+      const savedEl = document.getElementById('sv5-live-saved-count');
+      if (savedEl) savedEl.textContent = String(state.savedCount);
+
+      const lastClosedEl = document.getElementById('sv5-live-last-closed');
+      if (lastClosedEl) lastClosedEl.textContent = state.lastClosedInfo;
+
+      const pingEl = document.getElementById('sv5-live-ping');
+      if (pingEl) pingEl.textContent = `Ping: ${state.pingMs !== null ? state.pingMs : '--'} ms`;
+
+      document.querySelectorAll('#sv5-live-tf-bar .sv5-tf-btn').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-tf') === state.tf);
+      });
+    }
+
+    function updateTickerUI() {
+      const bidEl = document.getElementById('sv5-live-bid');
+      const askEl = document.getElementById('sv5-live-ask');
+      const sprEl = document.getElementById('sv5-live-spread');
+      const cdEl = document.getElementById('sv5-live-countdown');
+      const volEl = document.getElementById('sv5-live-vol');
+
+      if (bidEl) {
+        bidEl.textContent = fmtPrice(state.bid);
+        bidEl.classList.remove('up', 'dn');
+        if (state.prevBid !== null && state.bid !== null) {
+          if (state.bid > state.prevBid) bidEl.classList.add('up');
+          else if (state.bid < state.prevBid) bidEl.classList.add('dn');
+        }
+      }
+      if (askEl) askEl.textContent = fmtPrice(state.ask);
+      if (sprEl) sprEl.textContent = `${state.spreadPts} pts`;
+      if (cdEl) cdEl.textContent = fmtCountdown(state.secsLeft);
+
+      const lastBar = state.sortedBars[state.sortedBars.length - 1];
+      if (volEl) volEl.textContent = lastBar ? String(lastBar.volume || 0) : '--';
+    }
+
+    // ============================================================================
+    // 7. MOTOR WEBSOCKET + GRABACION INFINITA DESDE 0
+    // ============================================================================
+    function wsSend(payload) {
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
+
+    async function subscribeCurrentSeries(mode = 'from_zero', preloadCount = 0) {
+      savePrefs();
+      clearBidAskPriceLines();
+      state.barsMap.clear();
+      state.sortedBars = [];
+      state.bid = null;
+      state.ask = null;
+      state.prevBid = null;
+      state.secsLeft = 0;
+
+      try {
+        const stored = await idbLoadSeries(state.symbol, state.tf);
+        for (let i = 0; i < stored.length; i++) {
+          const b = normalizeBar(stored[i]);
+          if (b) state.barsMap.set(b.time, b);
+        }
+        state.savedCount = stored.length;
+      } catch (e) {
+        console.warn('[SV5MT5Live IDB load error]', e);
+        state.savedCount = 0;
+      }
+
+      ensureLiveChart();
+      fullRedrawChart();
+      updateTickerUI();
+      updateConnectionUI();
+
+      wsSend({
+        cmd: 'subscribe',
+        symbol: state.symbol,
+        tf: state.tf,
+        mode,
+        preload: preloadCount
+      });
+    }
+
+    function connectBridge() {
+      if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      state.manualDisconnect = false;
+      state.connecting = true;
+      clearTimeout(state.reconnectTimer);
+      updateConnectionUI();
+
+      let ws;
+      try {
+        ws = new WebSocket(WS_URL);
+      } catch (err) {
+        state.connecting = false;
+        state.connected = false;
+        updateConnectionUI();
+        showToast('Error abriendo WebSocket local', '#ef4444');
+        return;
+      }
+
+      state.ws = ws;
+
+      ws.onopen = () => {
+        state.connecting = false;
+        state.connected = true;
+        updateConnectionUI();
+        showToast('📡 Conectado al Puente MT5 Local', '#10b981');
+
+        wsSend({ cmd: 'status' });
+        wsSend({ cmd: 'list_symbols', only_visible: false });
+        subscribeCurrentSeries('from_zero', 0);
+
+        clearInterval(state.pingTimer);
+        state.pingTimer = setInterval(() => {
+          if (state.connected) {
+            state.lastPingSent = performance.now();
+            wsSend({ cmd: 'ping' });
+          }
+        }, 5000);
+
+        clearInterval(state.countdownTimer);
+        state.countdownTimer = setInterval(() => {
+          if (state.connected && state.secsLeft > 0) {
+            state.secsLeft = Math.max(0, state.secsLeft - 1);
+            const cdEl = document.getElementById('sv5-live-countdown');
+            if (cdEl) cdEl.textContent = fmtCountdown(state.secsLeft);
+          }
+        }, 1000);
+
+        emitEvent('status', { connected: true });
+      };
+
+      ws.onmessage = async (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch (_) {
+          return;
+        }
+        if (!msg || !msg.type) return;
+
+        if (msg.type === 'pong') {
+          if (state.lastPingSent > 0) {
+            state.pingMs = Math.max(1, Math.round(performance.now() - state.lastPingSent));
+            const pingEl = document.getElementById('sv5-live-ping');
+            if (pingEl) pingEl.textContent = `Ping: ${state.pingMs} ms`;
+          }
+          return;
+        }
+
+        if (msg.type === 'status') {
+          state.broker = msg.broker || '';
+          state.server = msg.server || '';
+          state.login = msg.login || 0;
+          state.currency = msg.currency || 'USD';
+          updateConnectionUI();
+          return;
+        }
+
+        if (msg.type === 'symbols' && Array.isArray(msg.items)) {
+          state.symbolsList = msg.items;
+          const dl = document.getElementById('sv5-live-symbols-list');
+          if (dl) {
+            dl.innerHTML = msg.items.map((s) => `<option value="${s.name}">${s.desc || ''}</option>`).join('');
+          }
+          return;
+        }
+
+        if (msg.type === 'error') {
+          showToast(`⚠️ ${msg.message || 'Error MT5'}`, '#f59e0b');
+          return;
+        }
+
+        if (msg.type === 'subscribed') {
+          state.symbol = msg.symbol || state.symbol;
+          state.tf = msg.tf || state.tf;
+          state.tfSec = Number(msg.tf_sec) || 900;
+          state.digits = Number(msg.digits) || 5;
+          state.point = Number(msg.point) || 0.00001;
+
+          const symInp = document.getElementById('sv5-live-symbol-input');
+          if (symInp) symInp.value = state.symbol;
+
+          if (state.barsMap.size === 0) {
+            try {
+              const stored = await idbLoadSeries(state.symbol, state.tf);
+              for (let i = 0; i < stored.length; i++) {
+                const b = normalizeBar(stored[i]);
+                if (b) state.barsMap.set(b.time, b);
+              }
+              state.savedCount = stored.length;
+            } catch (_) {}
+          }
+
+          if (Array.isArray(msg.bars) && msg.bars.length) {
+            const closedToSave = [];
+            for (let i = 0; i < msg.bars.length; i++) {
+              const b = normalizeBar(msg.bars[i]);
+              if (!b) continue;
+              state.barsMap.set(b.time, b);
+              if (i < msg.bars.length - 1) closedToSave.push(b);
+            }
+            if (closedToSave.length) {
+              await idbPutBars(state.symbol, state.tf, closedToSave);
+              state.savedCount = await idbCountSeries(state.symbol, state.tf);
+            }
+          }
+
+          if (msg.tick) {
+            state.bid = msg.tick.bid;
+            state.ask = msg.tick.ask;
+            state.spreadPts = msg.tick.spread_pts || 0;
+          }
+
+          fullRedrawChart();
+          updateBidAskPriceLines();
+          updateTickerUI();
+          updateConnectionUI();
+          return;
+        }
+
+        if (msg.type === 'bar_closed' && msg.bar) {
+          if (msg.symbol !== state.symbol || msg.tf !== state.tf) return;
+          const closedBar = normalizeBar(msg.bar);
+          if (!closedBar) return;
+
+          applyLiveBarToChart(closedBar);
+          try {
+            await idbPutBars(state.symbol, state.tf, [closedBar]);
+            state.savedCount = await idbCountSeries(state.symbol, state.tf);
+          } catch (e) {
+            console.warn('[SV5MT5Live IDB save error]', e);
+          }
+
+          state.lastClosedInfo = `✅ Última vela guardada: ${fmtUnixUTC(closedBar.time)} (C:${fmtPrice(closedBar.close)} | V:${closedBar.volume})`;
+          updateConnectionUI();
+          emitEvent('bar_closed', { symbol: state.symbol, tf: state.tf, bar: closedBar });
+          return;
+        }
+
+        if (msg.type === 'bar_update' && msg.bar) {
+          if (msg.symbol !== state.symbol || msg.tf !== state.tf) return;
+          state.prevBid = state.bid;
+          state.bid = Number(msg.bid);
+          state.ask = Number(msg.ask);
+          state.spreadPts = Number(msg.spread_pts || 0);
+          state.secsLeft = Number(msg.secs_left || 0);
+
+          applyLiveBarToChart(msg.bar);
+          updateBidAskPriceLines();
+          updateTickerUI();
+          emitEvent('bar_update', {
+            symbol: state.symbol,
+            tf: state.tf,
+            bar: msg.bar,
+            bid: state.bid,
+            ask: state.ask,
+            spreadPts: state.spreadPts
+          });
+          return;
+        }
+
+        if ((msg.type === 'history' || msg.type === 'gap_bars') && Array.isArray(msg.bars)) {
+          if (!msg.bars.length) {
+            showToast('Sin velas nuevas para agregar', '#f59e0b');
+            return;
+          }
+          const toSave = [];
+          for (let i = 0; i < msg.bars.length; i++) {
+            const b = normalizeBar(msg.bars[i]);
+            if (!b) continue;
+            state.barsMap.set(b.time, b);
+            if (i < msg.bars.length - 1) toSave.push(b);
+          }
+          if (toSave.length) {
+            await idbPutBars(state.symbol, state.tf, toSave);
+            state.savedCount = await idbCountSeries(state.symbol, state.tf);
+          }
+          fullRedrawChart();
+          updateConnectionUI();
+          showToast(`💾 Guardadas ${toSave.length} velas en ${state.symbol} ${state.tf}`, '#10b981');
+        }
+      };
+
+      ws.onclose = () => {
+        const wasConnected = state.connected;
+        state.ws = null;
+        state.connected = false;
+        state.connecting = false;
+        clearInterval(state.pingTimer);
+        clearInterval(state.countdownTimer);
+        updateConnectionUI();
+        emitEvent('status', { connected: false });
+
+        if (!state.manualDisconnect && state.isOpen) {
+          if (wasConnected) showToast('⚠️ Puente desconectado. Reintentando...', '#f59e0b');
+          clearTimeout(state.reconnectTimer);
+          state.reconnectTimer = setTimeout(connectBridge, 3500);
+        }
+      };
+
+      ws.onerror = () => {};
+    }
+
+    function disconnectBridge() {
+      state.manualDisconnect = true;
+      clearTimeout(state.reconnectTimer);
+      clearInterval(state.pingTimer);
+      clearInterval(state.countdownTimer);
+      if (state.ws) {
+        try { state.ws.close(); } catch (_) {}
+        state.ws = null;
+      }
+      state.connected = false;
+      state.connecting = false;
+      updateConnectionUI();
+      showToast('🔌 Desconectado del Puente MT5', '#94a3b8');
+    }
+
+    // ============================================================================
+    // 8. EXPORTAR CSV MT5 DESDE INDEXEDDB INDEPENDIENTE
+    // ============================================================================
+    async function exportCurrentSeriesCSV() {
+      try {
+        const stored = await idbLoadSeries(state.symbol, state.tf);
+        const bars = stored.length ? stored : state.sortedBars;
+        if (!bars.length) {
+          showToast('No hay velas grabadas para exportar aún', '#f59e0b');
+          return;
+        }
+        const lines = ['<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>'];
+        const pad = (n) => String(n).padStart(2, '0');
+        for (let i = 0; i < bars.length; i++) {
+          const b = bars[i];
+          const d = new Date(b.time * 1000);
+          const dtStr = `${d.getUTCFullYear()}.${pad(d.getUTCMonth() + 1)}.${pad(d.getUTCDate())}`;
+          const tmStr = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+          lines.push(`${dtStr}\t${tmStr}\t${b.open}\t${b.high}\t${b.low}\t${b.close}\t${b.volume || 0}\t0\t${b.spread || 0}`);
+        }
+        const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/tab-separated-values;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${state.symbol}_${state.tf}_SV5_LIVE_${bars.length}bars.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`⬇ Exportado CSV MT5 (${bars.length} velas)`, '#10b981');
+      } catch (e) {
+        showToast('Error al exportar CSV', '#ef4444');
+      }
+    }
+
+    // ============================================================================
+    // 9. ABRIR / MINIMIZAR / CERRAR + EVENTOS DE BOTONES
+    // ============================================================================
+    function openLiveWindow() {
+      mountOverlayDOM();
+      const overlay = document.getElementById('sv5-mt5live-overlay');
+      if (!overlay) return;
+      state.isOpen = true;
+      overlay.classList.add('sv5-open');
+
+      const symInp = document.getElementById('sv5-live-symbol-input');
+      if (symInp) symInp.value = state.symbol;
+      const chkAsk = document.getElementById('sv5-live-chk-ask');
+      if (chkAsk) chkAsk.checked = state.showAskLine;
+      const chkVol = document.getElementById('sv5-live-chk-vol');
+      if (chkVol) chkVol.checked = state.showVolume;
+      const chkScroll = document.getElementById('sv5-live-chk-scroll');
+      if (chkScroll) chkScroll.checked = state.autoScroll;
+
+      setTimeout(() => {
+        ensureLiveChart();
+        if (state.chart) {
+          const cont = document.getElementById('sv5-live-chart-container');
+          if (cont) {
+            state.chart.applyOptions({
+              width: Math.max(320, cont.clientWidth),
+              height: Math.max(240, cont.clientHeight)
+            });
+          }
+        }
+        if (!state.connected && !state.connecting) {
+          connectBridge();
+        } else {
+          fullRedrawChart();
+          updateConnectionUI();
+        }
+      }, 30);
+    }
+
+    function minimizeLiveWindow() {
+      const overlay = document.getElementById('sv5-mt5live-overlay');
+      if (overlay) overlay.classList.remove('sv5-open');
+      state.isOpen = false;
+      updateConnectionUI();
+      if (state.connected) {
+        showToast(`📡 MT5 Live sigue grabando ${state.symbol} ${state.tf} en segundo plano`, '#10b981');
+      }
+    }
+
+    function closeLiveWindow() {
+      disconnectBridge();
+      const overlay = document.getElementById('sv5-mt5live-overlay');
+      if (overlay) overlay.classList.remove('sv5-open');
+      state.isOpen = false;
+      updateConnectionUI();
+    }
+
+    function bindUIEvents() {
+      const byId = (id) => document.getElementById(id);
+
+      byId('sv5-live-toggle-conn-btn').addEventListener('click', () => {
+        if (state.connected || state.connecting) disconnectBridge();
+        else connectBridge();
+      });
+
+      byId('sv5-live-retry-btn').addEventListener('click', () => connectBridge());
+      byId('sv5-live-min-btn').addEventListener('click', () => minimizeLiveWindow());
+      byId('sv5-live-close-btn').addEventListener('click', () => closeLiveWindow());
+
+      const applySymbol = () => {
+        const val = (byId('sv5-live-symbol-input').value || '').trim();
+        if (!val) return;
+        state.symbol = val;
+        if (state.connected) subscribeCurrentSeries('from_zero', 0);
+        else savePrefs();
+      };
+      byId('sv5-live-go-sym-btn').addEventListener('click', applySymbol);
+      byId('sv5-live-symbol-input').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') applySymbol();
+      });
+
+      byId('sv5-live-tf-bar').addEventListener('click', (e) => {
+        const btn = e.target.closest('.sv5-tf-btn');
+        if (!btn) return;
+        const newTf = btn.getAttribute('data-tf');
+        if (!newTf || newTf === state.tf) return;
+        state.tf = newTf;
+        if (state.connected) subscribeCurrentSeries('from_zero', 0);
+        else {
+          savePrefs();
+          updateConnectionUI();
+        }
+      });
+
+      byId('sv5-live-preload-btn').addEventListener('click', () => {
+        if (!state.connected) {
+          showToast('Conecta primero al puente MT5', '#f59e0b');
+          return;
+        }
+        const n = Number(byId('sv5-live-preload-count').value || 300);
+        wsSend({ cmd: 'get_history', symbol: state.symbol, tf: state.tf, count: n });
+        showToast(`📥 Solicitando ${n} velas a MT5...`, '#38bdf8');
+      });
+
+      byId('sv5-live-fillgap-btn').addEventListener('click', () => {
+        if (!state.connected) {
+          showToast('Conecta primero al puente MT5', '#f59e0b');
+          return;
+        }
+        const last = state.sortedBars.length >= 2 ? state.sortedBars[state.sortedBars.length - 2] : state.sortedBars[0];
+        if (!last) {
+          showToast('No hay velas previas para rellenar hueco', '#f59e0b');
+          return;
+        }
+        wsSend({ cmd: 'fill_gap', symbol: state.symbol, tf: state.tf, from_time: last.time });
+        showToast('🩹 Buscando velas faltantes en MT5...', '#38bdf8');
+      });
+
+      byId('sv5-live-export-btn').addEventListener('click', exportCurrentSeriesCSV);
+
+      byId('sv5-live-clear-btn').addEventListener('click', async () => {
+        const ok = window.confirm(`¿Borrar las velas grabadas de ${state.symbol} ${state.tf} en la base MT5 Live para empezar literalmente desde 0?\n(NO afecta tus backtests estáticos ni el CSV de tu disco)`);
+        if (!ok) return;
+        await idbClearSeries(state.symbol, state.tf);
+        clearBidAskPriceLines();
+        state.barsMap.clear();
+        state.sortedBars = [];
+        state.savedCount = 0;
+        state.lastClosedInfo = 'Serie reiniciada desde 0.';
+        fullRedrawChart();
+        updateConnectionUI();
+        if (state.connected) subscribeCurrentSeries('from_zero', 0);
+        showToast(`🗑️ ${state.symbol} ${state.tf} reiniciado desde 0`, '#f59e0b');
+      });
+
+      byId('sv5-live-chk-ask').addEventListener('change', (e) => {
+        state.showAskLine = !!e.target.checked;
+        savePrefs();
+        updateBidAskPriceLines();
+      });
+
+      byId('sv5-live-chk-vol').addEventListener('change', (e) => {
+        state.showVolume = !!e.target.checked;
+        savePrefs();
+        if (state.volSeries) state.volSeries.applyOptions({ visible: state.showVolume });
+        if (state.chart) {
+          state.chart.priceScale('right').applyOptions({
+            scaleMargins: { top: 0.08, bottom: state.showVolume ? 0.20 : 0.08 }
+          });
+        }
+      });
+
+      byId('sv5-live-chk-scroll').addEventListener('change', (e) => {
+        state.autoScroll = !!e.target.checked;
+        savePrefs();
+        if (state.autoScroll && state.chart) state.chart.timeScale().scrollToRealTime();
+      });
+    }
+
+    // ============================================================================
+    // 10. API PUBLICA (LISTA PARA FASE L3: INDICADORES TV + ROBOTS EN VIVO)
+    // ============================================================================
+    window.SV5MT5Live = {
+      open: openLiveWindow,
+      minimize: minimizeLiveWindow,
+      close: closeLiveWindow,
+      connect: connectBridge,
+      disconnect: disconnectBridge,
+      getCandles: () => state.sortedBars.map((b) => ({ ...b })),
+      getChart: () => state.chart,
+      getCandleSeries: () => state.candleSeries,
+      getState: () => ({
+        isOpen: state.isOpen,
+        connected: state.connected,
+        broker: state.broker,
+        server: state.server,
+        symbol: state.symbol,
+        tf: state.tf,
+        digits: state.digits,
+        bid: state.bid,
+        ask: state.ask,
+        spreadPts: state.spreadPts,
+        savedCount: state.savedCount
+      }),
+      on: onEvent,
+      off: offEvent
+    };
+
+    function boot() {
+      loadPrefs();
+      injectStyles();
+      mountLauncherButton();
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', boot);
+    } else {
+      boot();
+    }
+  })();
+  </script>
 </body>
 </html>
       
