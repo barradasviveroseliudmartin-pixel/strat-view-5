@@ -22270,7 +22270,7 @@ const _isTVInd = (folderKey === 'indicators') || (typeof window.isSV5IndicatorCo
     }
 
     function compileIndicator(code, opts) {
-      const bars = getChartCandles();
+const bars = (opts && Array.isArray(opts.bars)) ? opts.bars : getChartCandles();
       if (!bars.length) {
         return { ok: false, error: 'No hay velas cargadas en el gráfico principal.' };
       }
@@ -22579,7 +22579,7 @@ const inputDefs = [];
         tables.push({ position: position || 'bottom-right', rows, title: cfg.title || '' });
       };
 
-      const _Symbol = (document.getElementById('symbolSelect') && document.getElementById('symbolSelect').value) || 'EURUSD';
+   const _Symbol = (opts && opts.symbol) ? String(opts.symbol) : ((document.getElementById('symbolSelect') && document.getElementById('symbolSelect').value) || 'EURUSD');
 
       const argNames = [
         'bars', 'len', 'time', 'open', 'high', 'low', 'close', 'volume',
@@ -26621,6 +26621,1188 @@ plotTable('bottom-right', [
     }
   })();
   </script>
+  <script id="sv5-mt5-live-indicators-module">
+(function initSV5MT5LiveIndicatorsModule() {
+  'use strict';
+  if (window.SV5MT5LiveIndicators) return;
+
+  const MOUNTED_KEY = 'sv5_mt5live_ind_mounted_v1';
+  const SETTINGS_KEY = 'sv5_mt5live_ind_settings_v1';
+  const BACKTEST_SETTINGS_KEY = 'sv5_ind_inputs_v1';
+
+  const state = {
+    mounted: new Map(),
+    boundChart: null,
+    resizeObserver: null,
+    rafId: 0,
+    tickThrottleTimer: null,
+    lastTickRecompileTs: 0,
+    dirtyWhileMinimized: false,
+    restoredOnce: false,
+    oscCounter: 0
+  };
+
+  // 1. PERSISTENCIA 100% AISLADA PARA MT5 LIVE
+  function readAllLiveSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      const p = raw ? JSON.parse(raw) : {};
+      return (p && typeof p === 'object') ? p : {};
+    } catch (_) { return {}; }
+  }
+
+  function normalizeCfg(rec) {
+    if (!rec || typeof rec !== 'object') {
+      return { inputs: {}, style: { showCanvas: true, showTables: true, series: {} } };
+    }
+    return {
+      inputs: (rec.inputs && typeof rec.inputs === 'object') ? Object.assign({}, rec.inputs) : {},
+      style: Object.assign(
+        { showCanvas: true, showTables: true, series: {} },
+        (rec.style && typeof rec.style === 'object') ? rec.style : {},
+        { series: (rec.style && rec.style.series && typeof rec.style.series === 'object') ? JSON.parse(JSON.stringify(rec.style.series)) : {} }
+      )
+    };
+  }
+
+  function loadLiveSettings(id) { return normalizeCfg(readAllLiveSettings()[id]); }
+
+  function saveLiveSettings(id, cfg) {
+    try {
+      const all = readAllLiveSettings();
+      all[id] = {
+        inputs: (cfg && cfg.inputs) ? cfg.inputs : {},
+        style: (cfg && cfg.style) ? cfg.style : { showCanvas: true, showTables: true, series: {} }
+      };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
+
+  function resetLiveSettings(id) {
+    try {
+      const all = readAllLiveSettings();
+      delete all[id];
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
+
+  function readBacktestSettingsFor(id) {
+    try {
+      const raw = localStorage.getItem(BACKTEST_SETTINGS_KEY);
+      const all = raw ? JSON.parse(raw) : {};
+      return (all && all[id] && typeof all[id] === 'object') ? normalizeCfg(all[id]) : null;
+    } catch (_) { return null; }
+  }
+
+  function hasCustomLiveSettings(id) {
+    const cfg = loadLiveSettings(id);
+    if (Object.keys(cfg.inputs || {}).length > 0) return true;
+    if (cfg.style && (cfg.style.showCanvas === false || cfg.style.showTables === false)) return true;
+    return !!(cfg.style && cfg.style.series && Object.keys(cfg.style.series).length > 0);
+  }
+
+  function saveMountedIds() {
+    try { localStorage.setItem(MOUNTED_KEY, JSON.stringify(Array.from(state.mounted.keys()))); } catch (_) {}
+  }
+
+  function readSavedMountedIds() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(MOUNTED_KEY) || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) { return []; }
+  }
+
+  // 2. UTILIDADES
+  function escHtml(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function resolveLwcLineStyle(st) {
+    const LS = (window.LightweightCharts && window.LightweightCharts.LineStyle) || { Solid: 0, Dotted: 1, Dashed: 2, LargeDashed: 3, SparseDotted: 4 };
+    if (typeof st === 'number') return st;
+    const s = String(st || 'solid').toLowerCase().replace(/_/g, '');
+    if (s === 'dotted') return LS.Dotted;
+    if (s === 'dashed') return LS.Dashed;
+    if (s === 'largedashed') return LS.LargeDashed;
+    if (s === 'sparsedotted') return LS.SparseDotted;
+    return LS.Solid;
+  }
+
+  function parseColorToHexAlpha(col) {
+    const s = String(col || '#38bdf8').trim();
+    let r = 56, g = 189, b = 248, a = 1;
+    if (s.startsWith('#')) {
+      const h = s.slice(1);
+      if (h.length === 3) { r = parseInt(h[0] + h[0], 16); g = parseInt(h[1] + h[1], 16); b = parseInt(h[2] + h[2], 16); }
+      else if (h.length === 6) { r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); }
+      else if (h.length === 8) { r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); a = parseInt(h.slice(6, 8), 16) / 255; }
+    } else {
+      const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+      if (m) {
+        r = Math.max(0, Math.min(255, Math.round(Number(m[1]))));
+        g = Math.max(0, Math.min(255, Math.round(Number(m[2]))));
+        b = Math.max(0, Math.min(255, Math.round(Number(m[3]))));
+        a = m[4] !== undefined ? Math.max(0, Math.min(1, Number(m[4]))) : 1;
+      }
+    }
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) { r = 56; g = 189; b = 248; }
+    const hx = (n) => n.toString(16).padStart(2, '0');
+    return { hex: `#${hx(r)}${hx(g)}${hx(b)}`, alpha: Math.round((Number.isFinite(a) ? a : 1) * 100) };
+  }
+
+  function hexAlphaToCss(hex, alphaPct) {
+    const a = Math.max(0, Math.min(100, Number(alphaPct)));
+    if (a >= 100) return hex;
+    const h = String(hex || '#38bdf8').replace('#', '');
+    return `rgba(${parseInt(h.slice(0, 2), 16) || 56},${parseInt(h.slice(2, 4), 16) || 189},${parseInt(h.slice(4, 6), 16) || 248},${(a / 100).toFixed(2)})`;
+  }
+
+  function showLiveToast(msg, borderColor) {
+    let el = document.getElementById('sv5-live-ind-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'sv5-live-ind-toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.borderColor = borderColor || '#38bdf8';
+    el.classList.add('sv5-show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('sv5-show'), 3200);
+  }
+
+  // 3. ESTILOS CSS AUTOCONTENIDOS
+  function injectStyles() {
+    if (document.getElementById('sv5-mt5live-ind-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'sv5-mt5live-ind-styles';
+    st.textContent = `
+      #sv5-live-ind-btn{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid rgba(250,204,21,.45);background:linear-gradient(135deg,rgba(234,179,8,.18),rgba(56,189,248,.12));color:#fde047;transition:all .15s ease;margin-left:8px;white-space:nowrap}
+      #sv5-live-ind-btn:hover{background:linear-gradient(135deg,rgba(234,179,8,.30),rgba(56,189,248,.22));border-color:#facc15;transform:translateY(-1px)}
+      #sv5-live-ind-btn .sv5-ind-badge{background:#10b981;color:#022c22;font-size:10px;font-weight:800;padding:1px 6px;border-radius:999px;display:none}
+      #sv5-live-ind-btn .sv5-ind-badge.has-items{display:inline-block}
+      #sv5-live-ind-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:15}
+      #sv5-live-ind-tables{position:absolute;inset:0;pointer-events:none;z-index:20;overflow:hidden}
+      .sv5-live-tbl-box{position:absolute;background:rgba(9,14,26,.88);border:1px solid rgba(56,189,248,.35);border-radius:8px;backdrop-filter:blur(6px);box-shadow:0 8px 24px rgba(0,0,0,.45);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:#e2e8f0;overflow:hidden;max-width:440px}
+      .sv5-live-tbl-title{padding:4px 8px;background:rgba(30,41,59,.9);border-bottom:1px solid rgba(148,163,184,.2);font-weight:700;font-size:11px;color:#38bdf8}
+      .sv5-live-tbl-box table{border-collapse:collapse;width:100%}
+      .sv5-live-tbl-box td{padding:3px 7px;border-bottom:1px solid rgba(148,163,184,.12);white-space:nowrap}
+      .sv5-live-tbl-box tr:last-child td{border-bottom:none}
+      #sv5-live-ind-legend{position:absolute;top:44px;left:10px;z-index:25;display:flex;flex-direction:column;gap:5px;max-width:520px;pointer-events:none}
+      .sv5-live-ind-chip{pointer-events:auto;display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:7px;background:rgba(10,15,28,.84);border:1px solid rgba(56,189,248,.32);backdrop-filter:blur(6px);color:#e2e8f0;font-size:11.5px;width:fit-content;box-shadow:0 4px 12px rgba(0,0,0,.35)}
+      .sv5-live-ind-chip.is-hidden{opacity:.55;border-color:rgba(148,163,184,.25)}
+      .sv5-live-ind-chip.has-err{border-color:rgba(244,63,94,.6)}
+      .sv5-live-ind-chip .sv5-chip-name{font-weight:700;color:#f8fafc;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sv5-live-ind-chip .sv5-chip-meta{font-size:10px;color:#38bdf8;font-family:ui-monospace,monospace}
+      .sv5-live-ind-chip .sv5-chip-warn{font-size:10px;color:#fbbf24}
+      .sv5-live-ind-chip .sv5-chip-err{font-size:10px;color:#fb7185;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .sv5-live-chip-btn{background:rgba(30,41,59,.8);border:1px solid rgba(148,163,184,.25);color:#cbd5e1;border-radius:5px;padding:2px 5px;font-size:11px;cursor:pointer;position:relative;line-height:1.1}
+      .sv5-live-chip-btn:hover{background:rgba(56,189,248,.22);border-color:#38bdf8;color:#fff}
+      .sv5-live-chip-btn.del:hover{background:rgba(244,63,94,.25);border-color:#f43f5e;color:#fecdd3}
+      .sv5-live-chip-btn .sv5-custom-dot{position:absolute;top:-2px;right:-2px;width:6px;height:6px;border-radius:50%;background:#38bdf8}
+      .sv5-live-modal-backdrop{position:fixed;inset:0;background:rgba(2,6,23,.72);backdrop-filter:blur(4px);z-index:9450;display:flex;align-items:center;justify-content:center;padding:16px}
+      .sv5-live-modal-box{width:100%;max-width:680px;max-height:86vh;display:flex;flex-direction:column;background:#0b1120;border:1px solid rgba(56,189,248,.42);border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.72);color:#e2e8f0;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+      .sv5-live-modal-box.is-settings{max-width:780px}
+      .sv5-live-modal-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;background:linear-gradient(90deg,#0f172a,#111c33);border-bottom:1px solid rgba(148,163,184,.2)}
+      .sv5-live-modal-title{font-weight:800;font-size:14px;color:#f8fafc;display:flex;align-items:center;gap:8px}
+      .sv5-live-modal-close{background:rgba(244,63,94,.16);border:1px solid rgba(244,63,94,.45);color:#fda4af;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer}
+      .sv5-live-modal-close:hover{background:rgba(244,63,94,.35);color:#fff}
+      .sv5-live-modal-subbar{display:flex;align-items:center;gap:8px;padding:10px 16px;background:#0f172a;border-bottom:1px solid rgba(148,163,184,.14);flex-wrap:wrap}
+      .sv5-live-search-inp{flex:1;min-width:180px;background:#020617;border:1px solid rgba(148,163,184,.3);border-radius:7px;padding:7px 11px;color:#f8fafc;font-size:12.5px;outline:none}
+      .sv5-live-search-inp:focus{border-color:#38bdf8}
+      .sv5-live-modal-body{flex:1;overflow-y:auto;padding:12px 16px;scrollbar-width:thin;scrollbar-color:#38bdf8 #0f172a}
+      .sv5-live-modal-body::-webkit-scrollbar{width:9px}
+      .sv5-live-modal-body::-webkit-scrollbar-track{background:#0f172a}
+      .sv5-live-modal-body::-webkit-scrollbar-thumb{background:rgba(56,189,248,.55);border-radius:999px}
+      .sv5-live-modal-ftr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 16px;background:#0f172a;border-top:1px solid rgba(148,163,184,.18);flex-wrap:wrap}
+      .sv5-live-picker-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;margin-bottom:8px;border-radius:9px;background:rgba(15,23,42,.85);border:1px solid rgba(148,163,184,.18)}
+      .sv5-live-picker-row.is-active{border-color:rgba(16,185,129,.55);background:rgba(6,78,59,.18)}
+      .sv5-live-picker-info{min-width:0;flex:1}
+      .sv5-live-picker-name{font-weight:700;font-size:13px;color:#f8fafc}
+      .sv5-live-picker-meta{font-size:11px;color:#94a3b8;margin-top:2px}
+      .sv5-live-picker-acts{display:flex;align-items:center;gap:6px}
+      .sv5-lm-btn{padding:6px 11px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid rgba(148,163,184,.3);background:#1e293b;color:#e2e8f0}
+      .sv5-lm-btn:hover{background:#334155}
+      .sv5-lm-btn.primary{background:#0284c7;border-color:#38bdf8;color:#fff}
+      .sv5-lm-btn.primary:hover{background:#0369a1}
+      .sv5-lm-btn.ok{background:#059669;border-color:#10b981;color:#fff}
+      .sv5-lm-btn.danger{background:rgba(190,18,60,.25);border-color:rgba(244,63,94,.55);color:#fda4af}
+      .sv5-lm-btn.danger:hover{background:rgba(225,29,72,.45);color:#fff}
+      .sv5-set-tabs{display:flex;gap:6px}
+      .sv5-set-tab{padding:6px 13px;border-radius:7px;font-size:12px;font-weight:700;cursor:pointer;background:#1e293b;border:1px solid rgba(148,163,184,.22);color:#94a3b8}
+      .sv5-set-tab.active{background:rgba(56,189,248,.18);border-color:#38bdf8;color:#38bdf8}
+      .sv5-set-group{margin-bottom:12px;border:1px solid rgba(148,163,184,.18);border-radius:9px;background:rgba(15,23,42,.6);overflow:hidden}
+      .sv5-set-group-hdr{padding:7px 12px;background:rgba(30,41,59,.85);font-size:11.5px;font-weight:800;color:#38bdf8;letter-spacing:.03em;text-transform:uppercase}
+      .sv5-set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 12px;border-top:1px solid rgba(148,163,184,.1);font-size:12.5px}
+      .sv5-set-label{flex:1;color:#e2e8f0;display:flex;flex-direction:column;gap:1px}
+      .sv5-set-tip{font-size:10.5px;color:#64748b}
+      .sv5-set-ctrl{display:flex;align-items:center;gap:6px}
+      .sv5-set-ctrl input[type="number"],.sv5-set-ctrl input[type="text"],.sv5-set-ctrl select{background:#020617;border:1px solid rgba(148,163,184,.35);border-radius:6px;color:#f8fafc;padding:4px 8px;font-size:12px;min-width:110px;max-width:190px}
+      .sv5-set-ctrl input[type="checkbox"]{width:16px;height:16px;accent-color:#38bdf8;cursor:pointer}
+      .sv5-set-ctrl input[type="color"]{width:34px;height:26px;padding:0;border:1px solid rgba(148,163,184,.4);border-radius:5px;background:transparent;cursor:pointer}
+      #sv5-live-ind-toast{position:fixed;bottom:22px;right:22px;z-index:9800;background:rgba(15,23,42,.96);border:1px solid #38bdf8;color:#f8fafc;padding:9px 14px;border-radius:9px;font-size:12.5px;font-weight:600;box-shadow:0 12px 30px rgba(0,0,0,.55);opacity:0;transform:translateY(10px);pointer-events:none;transition:all .2s ease}
+      #sv5-live-ind-toast.sv5-show{opacity:1;transform:translateY(0)}
+    `;
+    document.head.appendChild(st);
+  }
+
+  // 4. INYECCION LIMPIA DE UI EN LA 2ª VENTANA MT5 LIVE
+  function ensureLiveContainers() {
+    const overlay = document.getElementById('sv5-mt5live-overlay');
+    const chartCont = document.getElementById('sv5-live-chart-container');
+    if (!overlay || !chartCont) return false;
+
+    const closeBtn = document.getElementById('sv5-live-close-btn');
+    if (closeBtn && !document.getElementById('sv5-live-ind-btn')) {
+      const btn = document.createElement('button');
+      btn.id = 'sv5-live-ind-btn';
+      btn.type = 'button';
+      btn.title = 'Añadir Indicadores de tu Carpeta TV al gráfico MT5 Live (100% aislado del backtest)';
+      btn.innerHTML = '<span>fx Indicadores TV</span><span class="sv5-ind-badge" id="sv5-live-ind-count-badge">0</span>';
+      btn.addEventListener('click', openPickerModal);
+      closeBtn.insertAdjacentElement('afterend', btn);
+      updateButtonBadge();
+    }
+
+    if (!document.getElementById('sv5-live-ind-canvas')) {
+      const cv = document.createElement('canvas');
+      cv.id = 'sv5-live-ind-canvas';
+      chartCont.appendChild(cv);
+    }
+    if (!document.getElementById('sv5-live-ind-tables')) {
+      const tb = document.createElement('div');
+      tb.id = 'sv5-live-ind-tables';
+      chartCont.appendChild(tb);
+    }
+    if (!document.getElementById('sv5-live-ind-legend')) {
+      const lg = document.createElement('div');
+      lg.id = 'sv5-live-ind-legend';
+      chartCont.appendChild(lg);
+    }
+
+    if (!state.resizeObserver && typeof ResizeObserver === 'function') {
+      state.resizeObserver = new ResizeObserver(() => scheduleCanvasRedraw());
+      state.resizeObserver.observe(chartCont);
+    }
+
+    bindChartListenersIfNeeded();
+    return true;
+  }
+
+  function bindChartListenersIfNeeded() {
+    const chart = window.SV5MT5Live && window.SV5MT5Live.getChart();
+    if (!chart || chart === state.boundChart) return;
+
+    state.mounted.forEach((entry) => {
+      entry.seriesHandles = [];
+      entry.hlineHandles = [];
+    });
+    state.boundChart = chart;
+    try {
+      chart.timeScale().subscribeVisibleLogicalRangeChange(() => scheduleCanvasRedraw());
+      chart.timeScale().subscribeSizeChange(() => scheduleCanvasRedraw());
+    } catch (_) {}
+
+    if (state.mounted.size > 0) recompileAll(true);
+  }
+
+  function updateButtonBadge() {
+    const badge = document.getElementById('sv5-live-ind-count-badge');
+    if (!badge) return;
+    const n = state.mounted.size;
+    badge.textContent = String(n);
+    badge.classList.toggle('has-items', n > 0);
+  }
+
+  // 5. SERIES / HLINES EN LIVECHART (REUSO SIN PARPADEO)
+  function clearEntryChartPrimitives(entry) {
+    const chart = window.SV5MT5Live && window.SV5MT5Live.getChart();
+    const candleSeries = window.SV5MT5Live && window.SV5MT5Live.getCandleSeries();
+    if (chart && Array.isArray(entry.seriesHandles)) {
+      for (const h of entry.seriesHandles) { try { chart.removeSeries(h.series); } catch (_) {} }
+    }
+    entry.seriesHandles = [];
+    if (candleSeries && Array.isArray(entry.hlineHandles)) {
+      for (const pl of entry.hlineHandles) { try { candleSeries.removePriceLine(pl); } catch (_) {} }
+    }
+    entry.hlineHandles = [];
+  }
+
+  function buildPlotPoints(bars, seriesArr, opts, styleOverride) {
+    const out = [];
+    const len = bars.length;
+    const offset = Number(opts.offset) || 0;
+    const isColorArr = Array.isArray(opts.color);
+    const forcedCol = (styleOverride && styleOverride.color) ? styleOverride.color : null;
+
+    for (let i = 0; i < len; i++) {
+      const srcIdx = i - offset;
+      const t = bars[i].time;
+      if (srcIdx < 0 || srcIdx >= seriesArr.length) { out.push({ time: t }); continue; }
+      const raw = seriesArr[srcIdx];
+      const v = (raw && typeof raw === 'object') ? Number(raw.value) : Number(raw);
+      if (!Number.isFinite(v)) { out.push({ time: t }); continue; }
+      const pt = { time: t, value: v };
+      if (forcedCol) {
+        if (opts.kind === 'histogram') pt.color = forcedCol;
+      } else if (raw && typeof raw === 'object' && raw.color) {
+        pt.color = raw.color;
+      } else if (isColorArr && opts.color[srcIdx]) {
+        pt.color = opts.color[srcIdx];
+      }
+      out.push(pt);
+    }
+    return out;
+  }
+
+  function applyCompiledResultToChart(entry, compiled, forceRecreate) {
+    const chart = window.SV5MT5Live && window.SV5MT5Live.getChart();
+    const candleSeries = window.SV5MT5Live && window.SV5MT5Live.getCandleSeries();
+    if (!chart || !candleSeries) return;
+
+    const cfg = loadLiveSettings(entry.id);
+    const styleSeriesMap = (cfg.style && cfg.style.series) ? cfg.style.series : {};
+    const plots = compiled.plots || [];
+    const bars = compiled.bars || [];
+
+    let canReuse = !forceRecreate && Array.isArray(entry.seriesHandles) && entry.seriesHandles.length === plots.length;
+    if (canReuse) {
+      for (let i = 0; i < plots.length; i++) {
+        const p = plots[i], h = entry.seriesHandles[i];
+        if (!h || h.kind !== ((p.opts && p.opts.kind) || 'line') || h.isOverlay !== (!(p.opts && p.opts.overlay === false))) {
+          canReuse = false; break;
+        }
+      }
+    }
+
+    if (!canReuse) {
+      clearEntryChartPrimitives(entry);
+      if (!entry.oscScaleId) { state.oscCounter += 1; entry.oscScaleId = `sv5-live-osc-${state.oscCounter}`; }
+      let usedOsc = false;
+
+      for (let i = 0; i < plots.length; i++) {
+        const p = plots[i], o = p.opts || {}, kind = o.kind || 'line', isOverlay = o.overlay !== false;
+        const sOvr = styleSeriesMap[`p_${i}`] || {};
+        const visible = entry.visible && (sOvr.visible !== false);
+        const priceScaleId = isOverlay ? 'right' : entry.oscScaleId;
+        if (!isOverlay) usedOsc = true;
+
+        let lwcSeries = null;
+        if (kind === 'histogram') {
+          lwcSeries = chart.addHistogramSeries({
+            color: sOvr.color || (typeof o.color === 'string' ? o.color : '#10b981'),
+            priceLineVisible: !!o.priceLineVisible, lastValueVisible: o.lastValueVisible !== false, priceScaleId, visible
+          });
+        } else if (kind === 'area') {
+          lwcSeries = chart.addAreaSeries({
+            lineColor: sOvr.color || o.lineColor || (typeof o.color === 'string' ? o.color : '#38bdf8'),
+            topColor: o.topColor || 'rgba(56,189,248,0.28)', bottomColor: o.bottomColor || 'rgba(56,189,248,0.02)',
+            lineWidth: Number(sOvr.lineWidth || o.lineWidth || 2),
+            lineStyle: resolveLwcLineStyle(sOvr.lineStyle || o.lineStyle || 'solid'),
+            priceLineVisible: !!o.priceLineVisible, lastValueVisible: o.lastValueVisible !== false,
+            crosshairMarkerVisible: o.crosshairMarkerVisible !== false, priceScaleId, visible
+          });
+        } else {
+          lwcSeries = chart.addLineSeries({
+            color: sOvr.color || (typeof o.color === 'string' ? o.color : '#38bdf8'),
+            lineWidth: Number(sOvr.lineWidth || o.lineWidth || 2),
+            lineStyle: resolveLwcLineStyle(sOvr.lineStyle || o.lineStyle || 'solid'),
+            priceLineVisible: !!o.priceLineVisible, lastValueVisible: o.lastValueVisible !== false,
+            crosshairMarkerVisible: o.crosshairMarkerVisible !== false, priceScaleId, visible
+          });
+        }
+
+        try { lwcSeries.setData(buildPlotPoints(bars, p.series, o, sOvr)); } catch (_) {}
+        entry.seriesHandles.push({ series: lwcSeries, kind, isOverlay, idx: i });
+      }
+
+      if (usedOsc) {
+        try { chart.priceScale(entry.oscScaleId).applyOptions({ scaleMargins: { top: 0.74, bottom: 0.02 }, borderVisible: false }); } catch (_) {}
+      }
+    } else {
+      for (let i = 0; i < plots.length; i++) {
+        const p = plots[i], o = p.opts || {}, h = entry.seriesHandles[i];
+        const sOvr = styleSeriesMap[`p_${i}`] || {};
+        const visible = entry.visible && (sOvr.visible !== false);
+        try {
+          if (h.kind === 'histogram') {
+            h.series.applyOptions({ color: sOvr.color || (typeof o.color === 'string' ? o.color : '#10b981'), visible });
+          } else if (h.kind === 'area') {
+            h.series.applyOptions({
+              lineColor: sOvr.color || o.lineColor || (typeof o.color === 'string' ? o.color : '#38bdf8'),
+              lineWidth: Number(sOvr.lineWidth || o.lineWidth || 2),
+              lineStyle: resolveLwcLineStyle(sOvr.lineStyle || o.lineStyle || 'solid'), visible
+            });
+          } else {
+            h.series.applyOptions({
+              color: sOvr.color || (typeof o.color === 'string' ? o.color : '#38bdf8'),
+              lineWidth: Number(sOvr.lineWidth || o.lineWidth || 2),
+              lineStyle: resolveLwcLineStyle(sOvr.lineStyle || o.lineStyle || 'solid'), visible
+            });
+          }
+          h.series.setData(buildPlotPoints(bars, p.series, o, sOvr));
+        } catch (_) {}
+      }
+    }
+
+    if (Array.isArray(entry.hlineHandles)) {
+      for (const pl of entry.hlineHandles) { try { candleSeries.removePriceLine(pl); } catch (_) {} }
+    }
+    entry.hlineHandles = [];
+    if (entry.visible && Array.isArray(compiled.hlines)) {
+      for (const hl of compiled.hlines) {
+        try {
+          entry.hlineHandles.push(candleSeries.createPriceLine({
+            price: Number(hl.price), color: hl.color || '#64748b', lineWidth: hl.lineWidth || 1,
+            lineStyle: resolveLwcLineStyle(hl.lineStyle), axisLabelVisible: hl.axisLabelVisible !== false, title: hl.title || ''
+          }));
+        } catch (_) {}
+      }
+    }
+  }
+
+  // 6. COMPILAR / MONTAR / DESMONTAR
+  function runCompileForEntry(entry, forceRecreate) {
+    if (!window.SV5IndicatorEngine || typeof window.SV5IndicatorEngine.compile !== 'function') {
+      entry.error = 'Motor SV5IndicatorEngine no disponible';
+      return false;
+    }
+    if (!window.SV5MT5Live) return false;
+    const bars = window.SV5MT5Live.getCandles();
+    const liveSt = window.SV5MT5Live.getState();
+
+    if (!bars || !bars.length) {
+      entry.compiled = null; entry.error = null; entry.compileMs = 0; entry.barCount = 0;
+      clearEntryChartPrimitives(entry);
+      return true;
+    }
+
+    const cfg = loadLiveSettings(entry.id);
+    const res = window.SV5IndicatorEngine.compile(entry.code, {
+      name: entry.name,
+      bars,
+      symbol: liveSt.symbol || 'EURUSD',
+      overrides: cfg.inputs || {}
+    });
+
+    if (!res || !res.ok) {
+      entry.error = (res && res.error) ? String(res.error) : 'Error al compilar indicador';
+      entry.compiled = null;
+      clearEntryChartPrimitives(entry);
+      return false;
+    }
+
+    entry.error = null;
+    entry.compiled = res;
+    entry.compileMs = res.compileMs || 0;
+    entry.barCount = bars.length;
+    applyCompiledResultToChart(entry, res, !!forceRecreate);
+    return true;
+  }
+
+  function mountIndicator(id, name, code, opts = {}) {
+    if (!id || !code) return false;
+    ensureLiveContainers();
+
+    let entry = state.mounted.get(id);
+    if (entry) {
+      entry.name = name || entry.name;
+      entry.code = code;
+      if (opts.visible !== undefined) entry.visible = !!opts.visible;
+    } else {
+      entry = { id, name: name || 'Indicador TV', code, visible: opts.visible !== false, compiled: null, error: null, compileMs: 0, barCount: 0, seriesHandles: [], hlineHandles: [], oscScaleId: '' };
+      state.mounted.set(id, entry);
+    }
+
+    const ok = runCompileForEntry(entry, true);
+    saveMountedIds(); updateButtonBadge(); renderLegend(); renderTables(); scheduleCanvasRedraw();
+
+    if (!opts.silent) {
+      if (ok) {
+        const tip = (entry.barCount || 0) < 50 ? ' (Tip: usa Precargar 300+ velas para EMAs largas)' : '';
+        showLiveToast(`📈 Live: "${entry.name}" activo (${entry.compileMs} ms)${tip}`, '#10b981');
+      } else {
+        showLiveToast(`⚠️ Error en "${entry.name}": ${entry.error}`, '#f43f5e');
+      }
+    }
+    return ok;
+  }
+
+  function unmountIndicator(id, silent) {
+    const entry = state.mounted.get(id);
+    if (!entry) return;
+    clearEntryChartPrimitives(entry);
+    state.mounted.delete(id);
+    saveMountedIds(); updateButtonBadge(); renderLegend(); renderTables(); scheduleCanvasRedraw();
+    if (!silent) showLiveToast(`🗑️ "${entry.name}" quitado de MT5 Live`, '#f59e0b');
+  }
+
+  function unmountAllIndicators() {
+    for (const entry of state.mounted.values()) clearEntryChartPrimitives(entry);
+    state.mounted.clear();
+    saveMountedIds(); updateButtonBadge(); renderLegend(); renderTables(); scheduleCanvasRedraw();
+    showLiveToast('🧹 Todos los indicadores quitados de MT5 Live', '#f59e0b');
+  }
+
+  function toggleVisibility(id) {
+    const entry = state.mounted.get(id);
+    if (!entry) return;
+    entry.visible = !entry.visible;
+    if (entry.compiled) applyCompiledResultToChart(entry, entry.compiled, false);
+    renderLegend(); renderTables(); scheduleCanvasRedraw();
+  }
+
+  function recompileAll(forceRecreate) {
+    if (!state.mounted.size) { renderLegend(); renderTables(); scheduleCanvasRedraw(); return; }
+    ensureLiveContainers();
+    for (const entry of state.mounted.values()) runCompileForEntry(entry, !!forceRecreate);
+    renderLegend(); renderTables(); scheduleCanvasRedraw();
+  }
+
+  function scheduleTickRecompile() {
+    if (!state.mounted.size) return;
+    const liveSt = window.SV5MT5Live && window.SV5MT5Live.getState();
+    if (liveSt && !liveSt.isOpen) { state.dirtyWhileMinimized = true; return; }
+    const now = performance.now(), minGap = 260, elapsed = now - state.lastTickRecompileTs;
+    if (elapsed >= minGap) {
+      state.lastTickRecompileTs = now;
+      recompileAll(false);
+    } else if (!state.tickThrottleTimer) {
+      state.tickThrottleTimer = setTimeout(() => {
+        state.tickThrottleTimer = null;
+        state.lastTickRecompileTs = performance.now();
+        recompileAll(false);
+      }, Math.max(40, minGap - elapsed));
+    }
+  }
+
+  // 7. MOTOR DE DIBUJO 2D SOBRE LIVECHART (bg, fill, box, line, shape, label)
+  function scheduleCanvasRedraw() {
+    if (state.rafId) return;
+    state.rafId = requestAnimationFrame(() => { state.rafId = 0; drawCanvasNow(); });
+  }
+
+  function setDashByStyle(ctx, style) {
+    const s = String(style || 'solid').toLowerCase().replace(/_/g, '');
+    if (s === 'dashed' || s === 'largedashed') ctx.setLineDash([6, 4]);
+    else if (s === 'dotted' || s === 'sparsedotted') ctx.setLineDash([2, 3]);
+    else ctx.setLineDash([]);
+  }
+
+  function drawCanvasNow() {
+    const cv = document.getElementById('sv5-live-ind-canvas');
+    const cont = document.getElementById('sv5-live-chart-container');
+    if (!cv || !cont) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = cont.clientWidth || 0, h = cont.clientHeight || 0;
+    if (w < 10 || h < 10) return;
+
+    const tw = Math.round(w * dpr), th = Math.round(h * dpr);
+    if (cv.width !== tw || cv.height !== th) { cv.width = tw; cv.height = th; }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!state.mounted.size) return;
+
+    const chart = window.SV5MT5Live && window.SV5MT5Live.getChart();
+    const candleSeries = window.SV5MT5Live && window.SV5MT5Live.getCandleSeries();
+    if (!chart || !candleSeries) return;
+
+    const ts = chart.timeScale();
+    let rightAxisW = 68, bottomAxisH = 28;
+    try {
+      const ps = chart.priceScale('right');
+      if (ps && typeof ps.width === 'function') { const pw = ps.width(); if (pw > 10 && pw < w * 0.4) rightAxisW = pw; }
+      if (ts && typeof ts.height === 'function') { const th2 = ts.height(); if (th2 > 10 && th2 < h * 0.4) bottomAxisH = th2; }
+    } catch (_) {}
+
+    const plotW = Math.max(10, w - rightAxisW), plotH = Math.max(10, h - bottomAxisH);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, plotW, plotH); ctx.clip();
+
+    const visRange = ts.getVisibleLogicalRange();
+    const visFrom = visRange ? Math.floor(visRange.from) - 5 : 0;
+    const visTo = visRange ? Math.ceil(visRange.to) + 5 : 999999;
+
+    for (const entry of state.mounted.values()) {
+      if (!entry.visible || !entry.compiled) continue;
+      const cfg = loadLiveSettings(entry.id);
+      if (cfg.style && cfg.style.showCanvas === false) continue;
+
+      const bars = entry.compiled.bars || [], ops = entry.compiled.canvasOps || [];
+      if (!bars.length || !ops.length) continue;
+
+      const xOf = (idx) => {
+        if (!Number.isFinite(idx)) return null;
+        const i = Math.round(idx);
+        if (i >= 0 && i < bars.length) {
+          const c = ts.timeToCoordinate(bars[i].time);
+          if (c !== null && c !== undefined) return c;
+        }
+        try { const lc = ts.logicalToCoordinate(idx); return (lc !== null && lc !== undefined) ? lc : null; } catch (_) { return null; }
+      };
+      const yOf = (price) => {
+        if (!Number.isFinite(price)) return null;
+        const c = candleSeries.priceToCoordinate(price);
+        return (c !== null && c !== undefined) ? c : null;
+      };
+
+      let barStep = 8;
+      if (bars.length >= 2) {
+        const x1 = xOf(bars.length - 1), x0 = xOf(bars.length - 2);
+        if (x1 !== null && x0 !== null && Math.abs(x1 - x0) > 0.5) barStep = Math.abs(x1 - x0);
+      }
+
+      const iStart = Math.max(0, visFrom), iEnd = Math.min(bars.length - 1, visTo);
+
+      for (let oi = 0; oi < ops.length; oi++) {
+        const op = ops[oi];
+        if (!op || !op.type) continue;
+
+        if (op.type === 'bg' && op.colors) {
+          const bw = Math.max(2, barStep);
+          for (let i = iStart; i <= iEnd; i++) {
+            const col = op.colors[i]; if (!col) continue;
+            const x = xOf(i); if (x === null) continue;
+            ctx.fillStyle = col;
+            ctx.fillRect(x - bw * 0.5, 0, bw, plotH);
+          }
+        } else if (op.type === 'fill' && op.seriesA && op.seriesB) {
+          for (let i = Math.max(1, iStart); i <= iEnd; i++) {
+            const a0 = Number(op.seriesA[i - 1]), b0 = Number(op.seriesB[i - 1]);
+            const a1 = Number(op.seriesA[i]), b1 = Number(op.seriesB[i]);
+            if (!Number.isFinite(a0) || !Number.isFinite(b0) || !Number.isFinite(a1) || !Number.isFinite(b1)) continue;
+            const x0 = xOf(i - 1), x1 = xOf(i), ya0 = yOf(a0), yb0 = yOf(b0), ya1 = yOf(a1), yb1 = yOf(b1);
+            if (x0 === null || x1 === null || ya0 === null || yb0 === null || ya1 === null || yb1 === null) continue;
+            ctx.fillStyle = op.color || (a1 >= b1 ? (op.bullColor || 'rgba(16,185,129,0.18)') : (op.bearColor || 'rgba(244,63,94,0.18)'));
+            ctx.beginPath(); ctx.moveTo(x0, ya0); ctx.lineTo(x1, ya1); ctx.lineTo(x1, yb1); ctx.lineTo(x0, yb0); ctx.closePath(); ctx.fill();
+          }
+        } else if (op.type === 'box') {
+          const x1 = xOf(op.startIdx), x2 = op.extendRight ? plotW : xOf(op.endIdx);
+          const y1 = yOf(Number(op.top)), y2 = yOf(Number(op.bottom));
+          if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+          const rx = Math.min(x1, x2), ry = Math.min(y1, y2), rw = Math.max(2, Math.abs(x2 - x1)), rh = Math.max(2, Math.abs(y2 - y1));
+          if (rx + rw < 0 || rx > plotW || ry + rh < 0 || ry > plotH) continue;
+          ctx.fillStyle = op.bgColor || 'rgba(56,189,248,0.16)';
+          ctx.fillRect(rx, ry, rw, rh);
+          if (op.borderWidth > 0 && op.borderColor) {
+            ctx.save(); ctx.strokeStyle = op.borderColor; ctx.lineWidth = op.borderWidth; setDashByStyle(ctx, op.borderStyle);
+            ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1); ctx.restore();
+          }
+          if (op.text) {
+            ctx.save(); ctx.font = `600 ${op.textSize || 11}px system-ui,sans-serif`; ctx.fillStyle = op.textColor || '#e2e8f0';
+            ctx.textBaseline = 'middle'; const align = op.textAlign || 'center'; ctx.textAlign = align;
+            const tx = align === 'left' ? rx + 6 : (align === 'right' ? rx + rw - 6 : rx + rw * 0.5);
+            ctx.fillText(String(op.text), tx, ry + rh * 0.5); ctx.restore();
+          }
+        } else if (op.type === 'line') {
+          let x1 = xOf(op.x1), y1 = yOf(Number(op.y1)), x2 = xOf(op.x2), y2 = yOf(Number(op.y2));
+          if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+          const dx = x2 - x1, dy = y2 - y1;
+          if (op.extendRight) { if (Math.abs(dx) > 0.001) y2 = y1 + (dy / dx) * (plotW - x1); x2 = plotW; }
+          if (op.extendLeft && Math.abs(dx) > 0.001) { y1 = y2 + (dy / dx) * (0 - x2); x1 = 0; }
+          ctx.save(); ctx.strokeStyle = op.color || '#f59e0b'; ctx.lineWidth = op.width || 1.5; setDashByStyle(ctx, op.style);
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          if (op.text) {
+            ctx.setLineDash([]); ctx.font = '700 10.5px system-ui,sans-serif'; ctx.fillStyle = op.textColor || op.color || '#f59e0b';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillText(String(op.text), (x1 + x2) * 0.5, (y1 + y2) * 0.5 - 3);
+          }
+          ctx.restore();
+        } else if (op.type === 'shape' && Array.isArray(op.indices)) {
+          const r = ({ tiny: 4, small: 5.5, normal: 7, large: 9, huge: 11 })[op.size] || 7;
+          const st = String(op.style || 'triangleUp').toLowerCase().replace(/_/g, '');
+          ctx.save(); ctx.fillStyle = op.color || '#10b981'; ctx.strokeStyle = op.color || '#10b981';
+          ctx.font = '700 10px system-ui,sans-serif'; ctx.textAlign = 'center';
+          for (let k = 0; k < op.indices.length; k++) {
+            const idx = op.indices[k];
+            if (idx < iStart || idx > iEnd || idx < 0 || idx >= bars.length) continue;
+            const x = xOf(idx); if (x === null) continue;
+            const b = bars[idx]; let y = null;
+            if (op.prices && Number.isFinite(Number(op.prices[idx]))) y = yOf(Number(op.prices[idx]));
+            else if (op.location === 'abovebar') { const yh = yOf(b.high); y = yh !== null ? yh - r - 5 : null; }
+            else if (op.location === 'top') y = 18;
+            else if (op.location === 'bottom') y = plotH - 18;
+            else { const yl = yOf(b.low); y = yl !== null ? yl + r + 5 : null; }
+            if (y === null) continue;
+
+            ctx.beginPath();
+            if (st === 'triangledown' || st === 'arrowdown' || st === 'labeldown') {
+              ctx.moveTo(x, y + r); ctx.lineTo(x - r, y - r * 0.75); ctx.lineTo(x + r, y - r * 0.75); ctx.closePath(); ctx.fill();
+            } else if (st === 'circle') {
+              ctx.arc(x, y, r * 0.68, 0, Math.PI * 2); ctx.fill();
+            } else if (st === 'square') {
+              ctx.fillRect(x - r * 0.65, y - r * 0.65, r * 1.3, r * 1.3);
+            } else if (st === 'diamond') {
+              ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.85, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.85, y); ctx.closePath(); ctx.fill();
+            } else if (st === 'cross' || st === 'xcross') {
+              ctx.lineWidth = 2;
+              if (st === 'xcross') { ctx.moveTo(x - r * 0.7, y - r * 0.7); ctx.lineTo(x + r * 0.7, y + r * 0.7); ctx.moveTo(x + r * 0.7, y - r * 0.7); ctx.lineTo(x - r * 0.7, y + r * 0.7); }
+              else { ctx.moveTo(x - r * 0.8, y); ctx.lineTo(x + r * 0.8, y); ctx.moveTo(x, y - r * 0.8); ctx.lineTo(x, y + r * 0.8); }
+              ctx.stroke();
+            } else {
+              ctx.moveTo(x, y - r); ctx.lineTo(x - r, y + r * 0.75); ctx.lineTo(x + r, y + r * 0.75); ctx.closePath(); ctx.fill();
+            }
+            if (op.text) {
+              ctx.fillStyle = op.textColor || op.color || '#e2e8f0';
+              ctx.textBaseline = op.location === 'abovebar' ? 'bottom' : 'top';
+              ctx.fillText(String(op.text), x, op.location === 'abovebar' ? (y - r - 2) : (y + r + 2));
+              ctx.fillStyle = op.color || '#10b981';
+            }
+          }
+          ctx.restore();
+        } else if (op.type === 'label') {
+          if (op.idx < iStart - 5 || op.idx > iEnd + 5) continue;
+          const x = xOf(op.idx), y = yOf(Number(op.price));
+          if (x === null || y === null) continue;
+          const lines = String(op.text || '').split('\n'), fs = op.fontSize || 11;
+          ctx.save(); ctx.font = `700 ${fs}px system-ui,sans-serif`;
+          let maxW = 0; for (const ln of lines) maxW = Math.max(maxW, ctx.measureText(ln).width);
+          const padX = 7, padY = 4, lh = fs + 3, bw = maxW + padX * 2, bh = lines.length * lh + padY * 2;
+          const st = String(op.style || 'up').toLowerCase().replace(/_/g, '');
+          let bx = x - bw * 0.5, by = y - bh - 7;
+          if (st === 'up' || st === 'labelup') by = y + 7;
+          else if (st === 'down' || st === 'labeldown') by = y - bh - 7;
+          else if (st === 'left' || st === 'labelleft') { bx = x + 7; by = y - bh * 0.5; }
+          else if (st === 'right' || st === 'labelright') { bx = x - bw - 7; by = y - bh * 0.5; }
+          else by = y - bh * 0.5;
+
+          const rad = 5;
+          ctx.beginPath();
+          ctx.moveTo(bx + rad, by); ctx.lineTo(bx + bw - rad, by); ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + rad);
+          ctx.lineTo(bx + bw, by + bh - rad); ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - rad, by + bh);
+          ctx.lineTo(bx + rad, by + bh); ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - rad);
+          ctx.lineTo(bx, by + rad); ctx.quadraticCurveTo(bx, by, bx + rad, by); ctx.closePath();
+          ctx.fillStyle = op.color || '#0284c7'; ctx.fill();
+          if (op.borderColor) { ctx.strokeStyle = op.borderColor; ctx.lineWidth = 1; ctx.stroke(); }
+          ctx.fillStyle = op.textColor || '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+          for (let li = 0; li < lines.length; li++) ctx.fillText(lines[li], bx + bw * 0.5, by + padY + li * lh);
+          ctx.restore();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // 8. TABLAS HTML Y LEYENDA FLOTANTE
+  function renderTables() {
+    const host = document.getElementById('sv5-live-ind-tables');
+    if (!host) return;
+    host.innerHTML = '';
+    const posStyle = (pos) => {
+      const p = String(pos || 'bottom-right').toLowerCase().replace(/_/g, '-');
+      if (p === 'top-left') return 'top:48px;left:12px;';
+      if (p === 'top-center') return 'top:48px;left:50%;transform:translateX(-50%);';
+      if (p === 'top-right') return 'top:48px;right:78px;';
+      if (p === 'middle-left') return 'top:50%;left:12px;transform:translateY(-50%);';
+      if (p === 'middle-right') return 'top:50%;right:78px;transform:translateY(-50%);';
+      if (p === 'bottom-left') return 'bottom:36px;left:12px;';
+      if (p === 'bottom-center') return 'bottom:36px;left:50%;transform:translateX(-50%);';
+      return 'bottom:36px;right:78px;';
+    };
+
+    for (const entry of state.mounted.values()) {
+      if (!entry.visible || !entry.compiled) continue;
+      const cfg = loadLiveSettings(entry.id);
+      if (cfg.style && cfg.style.showTables === false) continue;
+      for (const tb of (entry.compiled.tables || [])) {
+        if (!tb || !Array.isArray(tb.rows) || !tb.rows.length) continue;
+        const box = document.createElement('div');
+        box.className = 'sv5-live-tbl-box';
+        box.setAttribute('style', posStyle(tb.position));
+        let html = tb.title ? `<div class="sv5-live-tbl-title">${escHtml(tb.title)}</div>` : '';
+        html += '<table><tbody>';
+        for (const row of tb.rows) {
+          const cells = Array.isArray(row) ? row : (row && Array.isArray(row.cells) ? row.cells : [row]);
+          html += '<tr>';
+          for (const c of cells) {
+            if (c && typeof c === 'object') {
+              const txt = c.text != null ? c.text : (c.value != null ? c.value : (c.label != null ? c.label : ''));
+              const st = `${(c.textColor || c.color) ? `color:${c.textColor || c.color};` : ''}${(c.bgColor || c.bg || c.background) ? `background:${c.bgColor || c.bg || c.background};` : ''}${c.align ? `text-align:${c.align};` : ''}${(c.bold || c.fontWeight === 'bold') ? 'font-weight:700;' : (c.fontWeight ? `font-weight:${c.fontWeight};` : '')}`;
+              html += `<td${c.colspan ? ` colspan="${Number(c.colspan)}"` : ''}${st ? ` style="${st}"` : ''}>${escHtml(txt)}</td>`;
+            } else {
+              html += `<td>${escHtml(c)}</td>`;
+            }
+          }
+          html += '</tr>';
+        }
+        html += '</tbody></table>';
+        box.innerHTML = html;
+        host.appendChild(box);
+      }
+    }
+  }
+
+  function renderLegend() {
+    const host = document.getElementById('sv5-live-ind-legend');
+    if (!host) return;
+    host.innerHTML = '';
+    for (const entry of state.mounted.values()) {
+      const chip = document.createElement('div');
+      chip.className = `sv5-live-ind-chip${entry.visible ? '' : ' is-hidden'}${entry.error ? ' has-err' : ''}`;
+      const dot = hasCustomLiveSettings(entry.id) ? '<span class="sv5-custom-dot"></span>' : '';
+      const stHtml = entry.error
+        ? `<span class="sv5-chip-err" title="${escHtml(entry.error)}">⚠ ${escHtml(entry.error)}</span>`
+        : (entry.barCount === 0 ? '<span class="sv5-chip-warn">⏳ Esperando velas...</span>' : `<span class="sv5-chip-meta">⚡${entry.compileMs}ms · ${entry.barCount}v</span>`);
+      chip.innerHTML = `
+        <span class="sv5-chip-name" title="${escHtml(entry.name)}">📈 ${escHtml(entry.name)}</span>
+        ${stHtml}
+        <button type="button" class="sv5-live-chip-btn" data-act="vis" title="${entry.visible ? 'Ocultar' : 'Mostrar'}">${entry.visible ? '👁' : '🙈'}</button>
+        <button type="button" class="sv5-live-chip-btn" data-act="cfg" title="Configuración 1:1 TradingView">⚙️${dot}</button>
+        <button type="button" class="sv5-live-chip-btn del" data-act="del" title="Quitar de MT5 Live">🗑️</button>
+      `;
+      chip.querySelector('[data-act="vis"]').addEventListener('click', () => toggleVisibility(entry.id));
+      chip.querySelector('[data-act="cfg"]').addEventListener('click', () => openSettingsModal(entry.id));
+      chip.querySelector('[data-act="del"]').addEventListener('click', () => unmountIndicator(entry.id));
+      host.appendChild(chip);
+    }
+  }
+
+  // 9. MODAL SELECTOR "fx INDICADORES TV" (CARPETA TV)
+  async function openPickerModal() {
+    const prev = document.getElementById('sv5-live-ind-picker-backdrop');
+    if (prev) prev.remove();
+    if (window.SV5ScriptFolders && typeof window.SV5ScriptFolders.refreshAll === 'function') {
+      try { await window.SV5ScriptFolders.refreshAll(); } catch (_) {}
+    }
+    const items = (window.SV5ScriptFolders && typeof window.SV5ScriptFolders.getItems === 'function')
+      ? window.SV5ScriptFolders.getItems('indicators') : [];
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'sv5-live-ind-picker-backdrop';
+    backdrop.className = 'sv5-live-modal-backdrop';
+    backdrop.innerHTML = `
+      <div class="sv5-live-modal-box">
+        <div class="sv5-live-modal-hdr">
+          <div class="sv5-live-modal-title">📈 Indicadores TV en MT5 Live <span style="font-size:11px;font-weight:600;color:#10b981;background:rgba(16,185,129,.15);padding:2px 8px;border-radius:999px;border:1px solid rgba(16,185,129,.4);">100% Aislado del Backtest</span></div>
+          <button type="button" class="sv5-live-modal-close" id="sv5-live-picker-close">✕ Cerrar</button>
+        </div>
+        <div class="sv5-live-modal-subbar">
+          <input type="text" class="sv5-live-search-inp" id="sv5-live-picker-search" placeholder="🔍 Buscar indicador de tu Carpeta TV..." />
+          <button type="button" class="sv5-lm-btn danger" id="sv5-live-picker-clearall">🧹 Quitar todos (${state.mounted.size})</button>
+        </div>
+        <div class="sv5-live-modal-body" id="sv5-live-picker-list"></div>
+        <div class="sv5-live-modal-ftr">
+          <span style="font-size:11.5px;color:#94a3b8;">💡 Tip: Para EMAs largas (ej. EMA 200), pulsa <b>Precargar 300+ velas</b> en la barra de MT5 Live.</span>
+          <button type="button" class="sv5-lm-btn" id="sv5-live-picker-done">Listo</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const close = () => backdrop.remove();
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+    backdrop.querySelector('#sv5-live-picker-close').addEventListener('click', close);
+    backdrop.querySelector('#sv5-live-picker-done').addEventListener('click', close);
+
+    const clearBtn = backdrop.querySelector('#sv5-live-picker-clearall');
+    const listEl = backdrop.querySelector('#sv5-live-picker-list');
+    const searchEl = backdrop.querySelector('#sv5-live-picker-search');
+
+    const drawList = () => {
+      const q = (searchEl.value || '').trim().toLowerCase();
+      clearBtn.textContent = `🧹 Quitar todos (${state.mounted.size})`;
+      const filtered = items.filter((it) => !q || String(it.name || '').toLowerCase().includes(q));
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="text-align:center;padding:30px 14px;color:#94a3b8;font-size:13px;">${items.length ? 'Sin coincidencias.' : 'Tu Carpeta TV de Indicadores está vacía.'}</div>`;
+        return;
+      }
+      listEl.innerHTML = '';
+      for (const it of filtered) {
+        const isActive = state.mounted.has(it.id);
+        const row = document.createElement('div');
+        row.className = `sv5-live-picker-row${isActive ? ' is-active' : ''}`;
+        row.innerHTML = `
+          <div class="sv5-live-picker-info">
+            <div class="sv5-live-picker-name">${isActive ? '✅ ' : '📈 '}${escHtml(it.name || 'Sin nombre')}</div>
+            <div class="sv5-live-picker-meta">${String(it.code || '').split('\n').length} líneas JS · ID: ${escHtml(it.id)}</div>
+          </div>
+          <div class="sv5-live-picker-acts">
+            ${isActive ? '<button type="button" class="sv5-lm-btn" data-act="cfg">⚙️ Configurar</button>' : ''}
+            <button type="button" class="sv5-lm-btn ${isActive ? 'danger' : 'ok'}" data-act="toggle">${isActive ? '🗑️ Quitar' : '➕ Añadir a Live'}</button>
+          </div>
+        `;
+        row.querySelector('[data-act="toggle"]').addEventListener('click', () => {
+          if (state.mounted.has(it.id)) unmountIndicator(it.id);
+          else mountIndicator(it.id, it.name, it.code);
+          drawList();
+        });
+        const cfgBtn = row.querySelector('[data-act="cfg"]');
+        if (cfgBtn) cfgBtn.addEventListener('click', () => { close(); openSettingsModal(it.id); });
+        listEl.appendChild(row);
+      }
+    };
+
+    clearBtn.addEventListener('click', () => { unmountAllIndicators(); drawList(); });
+    searchEl.addEventListener('input', drawList);
+    drawList();
+    searchEl.focus();
+  }
+
+  // 10. MODAL ⚙️ "OPCIONES DE CONFIGURACION 1:1 TRADINGVIEW" (AISLADO LIVE)
+  function openSettingsModal(id) {
+    const entry = state.mounted.get(id);
+    if (!entry) return;
+    const prev = document.getElementById('sv5-live-ind-settings-backdrop');
+    if (prev) prev.remove();
+
+    const cfg = loadLiveSettings(id);
+    const draftInputs = Object.assign({}, cfg.inputs || {});
+    const draftStyle = {
+      showCanvas: cfg.style.showCanvas !== false,
+      showTables: cfg.style.showTables !== false,
+      series: JSON.parse(JSON.stringify((cfg.style && cfg.style.series) || {}))
+    };
+
+    const inputDefs = (entry.compiled && Array.isArray(entry.compiled.inputDefs)) ? entry.compiled.inputDefs : [];
+    const plots = (entry.compiled && Array.isArray(entry.compiled.plots)) ? entry.compiled.plots : [];
+    const hasBacktestCfg = !!readBacktestSettingsFor(id);
+    let activeTab = 'inputs';
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'sv5-live-ind-settings-backdrop';
+    backdrop.className = 'sv5-live-modal-backdrop';
+    backdrop.style.zIndex = '9550';
+    backdrop.innerHTML = `
+      <div class="sv5-live-modal-box is-settings">
+        <div class="sv5-live-modal-hdr">
+          <div class="sv5-live-modal-title">⚙️ ${escHtml(entry.name)} <span style="font-size:11px;color:#38bdf8;font-weight:600;">(${inputDefs.length} entradas · Live)</span></div>
+          <button type="button" class="sv5-live-modal-close" id="sv5-lset-close">✕</button>
+        </div>
+        <div class="sv5-live-modal-subbar">
+          <div class="sv5-set-tabs">
+            <button type="button" class="sv5-set-tab active" data-tab="inputs">🎛️ Entradas (${inputDefs.length})</button>
+            <button type="button" class="sv5-set-tab" data-tab="style">🎨 Estilo (${plots.length})</button>
+          </div>
+          <input type="text" class="sv5-live-search-inp" id="sv5-lset-search" placeholder="🔍 Filtrar parámetro o grupo..." />
+        </div>
+        <div class="sv5-live-modal-body" id="sv5-lset-body"></div>
+        <div class="sv5-live-modal-ftr">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="sv5-lm-btn danger" id="sv5-lset-reset">↺ Por defecto</button>
+            ${hasBacktestCfg ? '<button type="button" class="sv5-lm-btn" id="sv5-lset-import-bt">📥 Importar del Backtest</button>' : ''}
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="sv5-lm-btn" id="sv5-lset-cancel">Cancelar</button>
+            <button type="button" class="sv5-lm-btn primary" id="sv5-lset-apply">💾 Aplicar en Vivo</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const close = () => backdrop.remove();
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+    backdrop.querySelector('#sv5-lset-close').addEventListener('click', close);
+    backdrop.querySelector('#sv5-lset-cancel').addEventListener('click', close);
+
+    const bodyEl = backdrop.querySelector('#sv5-lset-body');
+    const searchEl = backdrop.querySelector('#sv5-lset-search');
+    const tabs = backdrop.querySelectorAll('.sv5-set-tab');
+
+    const renderBody = () => {
+      const q = (searchEl.value || '').trim().toLowerCase();
+      bodyEl.innerHTML = '';
+
+      if (activeTab === 'inputs') {
+        if (!inputDefs.length) {
+          bodyEl.innerHTML = '<div style="text-align:center;padding:30px;color:#94a3b8;">Este indicador no declara <code>input.*</code> o aún no hay velas cargadas.</div>';
+          return;
+        }
+        const groups = new Map();
+        for (const def of inputDefs) {
+          if (q && !String(def.title || '').toLowerCase().includes(q) && !String(def.group || '').toLowerCase().includes(q)) continue;
+          const g = def.group || 'General';
+          if (!groups.has(g)) groups.set(g, []);
+          groups.get(g).push(def);
+        }
+        if (!groups.size) { bodyEl.innerHTML = '<div style="text-align:center;padding:24px;color:#94a3b8;">Sin coincidencias.</div>'; return; }
+
+        for (const [gName, defs] of groups.entries()) {
+          const gBox = document.createElement('div');
+          gBox.className = 'sv5-set-group';
+          gBox.innerHTML = `<div class="sv5-set-group-hdr">${escHtml(gName)} (${defs.length})</div>`;
+          for (const def of defs) {
+            const curVal = Object.prototype.hasOwnProperty.call(draftInputs, def.key) ? draftInputs[def.key] : def.value;
+            const row = document.createElement('div');
+            row.className = 'sv5-set-row';
+            row.innerHTML = `<div class="sv5-set-label"><span>${escHtml(def.title)}</span>${def.tooltip ? `<span class="sv5-set-tip">${escHtml(def.tooltip)}</span>` : ''}</div><div class="sv5-set-ctrl"></div>`;
+            const ctrl = row.querySelector('.sv5-set-ctrl');
+
+            if (def.type === 'bool') {
+              const inp = document.createElement('input'); inp.type = 'checkbox'; inp.checked = Boolean(curVal);
+              inp.addEventListener('change', () => { draftInputs[def.key] = inp.checked; });
+              ctrl.appendChild(inp);
+            } else if (def.type === 'int' || def.type === 'float') {
+              const inp = document.createElement('input'); inp.type = 'number'; inp.value = String(curVal);
+              if (def.min != null) inp.min = String(def.min);
+              if (def.max != null) inp.max = String(def.max);
+              inp.step = String(def.step != null ? def.step : (def.type === 'int' ? 1 : 0.1));
+              inp.addEventListener('input', () => { const n = Number(inp.value); if (Number.isFinite(n)) draftInputs[def.key] = def.type === 'int' ? Math.round(n) : n; });
+              ctrl.appendChild(inp);
+            } else if (def.type === 'source') {
+              const sel = document.createElement('select');
+              for (const sOpt of ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4']) {
+                const op = document.createElement('option'); op.value = sOpt; op.textContent = sOpt;
+                if (String(curVal) === sOpt) op.selected = true; sel.appendChild(op);
+              }
+              sel.addEventListener('change', () => { draftInputs[def.key] = sel.value; });
+              ctrl.appendChild(sel);
+            } else if (def.type === 'color') {
+              const parsed = parseColorToHexAlpha(curVal);
+              const colInp = document.createElement('input'); colInp.type = 'color'; colInp.value = parsed.hex;
+              const opInp = document.createElement('input'); opInp.type = 'number'; opInp.min = '0'; opInp.max = '100'; opInp.step = '5';
+              opInp.value = String(parsed.alpha); opInp.style.minWidth = '62px'; opInp.style.maxWidth = '68px'; opInp.title = 'Opacidad (%)';
+              const syncCol = () => { draftInputs[def.key] = hexAlphaToCss(colInp.value, opInp.value); };
+              colInp.addEventListener('input', syncCol); opInp.addEventListener('input', syncCol);
+              ctrl.appendChild(colInp); ctrl.appendChild(opInp);
+            } else if (Array.isArray(def.options) && def.options.length) {
+              const sel = document.createElement('select');
+              for (const optVal of def.options) {
+                const op = document.createElement('option'); op.value = String(optVal); op.textContent = String(optVal);
+                if (String(curVal) === String(optVal)) op.selected = true; sel.appendChild(op);
+              }
+              sel.addEventListener('change', () => { draftInputs[def.key] = sel.value; });
+              ctrl.appendChild(sel);
+            } else {
+              const inp = document.createElement('input'); inp.type = 'text'; inp.value = String(curVal == null ? '' : curVal);
+              inp.addEventListener('input', () => { draftInputs[def.key] = inp.value; });
+              ctrl.appendChild(inp);
+            }
+            gBox.appendChild(row);
+          }
+          bodyEl.appendChild(gBox);
+        }
+      } else {
+        const capBox = document.createElement('div');
+        capBox.className = 'sv5-set-group';
+        capBox.innerHTML = '<div class="sv5-set-group-hdr">Capas Visuales en MT5 Live</div>';
+        const mkToggle = (lbl, checked, onChange) => {
+          const r = document.createElement('div'); r.className = 'sv5-set-row';
+          r.innerHTML = `<div class="sv5-set-label"><span>${escHtml(lbl)}</span></div><div class="sv5-set-ctrl"></div>`;
+          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = checked;
+          cb.addEventListener('change', () => onChange(cb.checked));
+          r.querySelector('.sv5-set-ctrl').appendChild(cb); capBox.appendChild(r);
+        };
+        mkToggle('Mostrar dibujos 2D (Nubes, Cajas, Líneas, Shapes, Labels, Fondos)', draftStyle.showCanvas, (v) => { draftStyle.showCanvas = v; });
+        mkToggle('Mostrar Tablas / Paneles informativos (plotTable)', draftStyle.showTables, (v) => { draftStyle.showTables = v; });
+        bodyEl.appendChild(capBox);
+
+        if (plots.length) {
+          const pBox = document.createElement('div');
+          pBox.className = 'sv5-set-group';
+          pBox.innerHTML = `<div class="sv5-set-group-hdr">Series y Trazos (${plots.length})</div>`;
+          for (let i = 0; i < plots.length; i++) {
+            const p = plots[i], o = p.opts || {}, title = o.title || `Serie #${i + 1} (${o.kind || 'line'})`;
+            if (q && !title.toLowerCase().includes(q)) continue;
+            const sKey = `p_${i}`, cur = draftStyle.series[sKey] || {};
+            const parsed = parseColorToHexAlpha(cur.color || (typeof o.color === 'string' ? o.color : (o.lineColor || '#38bdf8')));
+            const r = document.createElement('div'); r.className = 'sv5-set-row';
+            r.innerHTML = `<div class="sv5-set-label"><span>${escHtml(title)}</span></div><div class="sv5-set-ctrl"></div>`;
+            const ctrl = r.querySelector('.sv5-set-ctrl');
+            const visCb = document.createElement('input'); visCb.type = 'checkbox'; visCb.checked = cur.visible !== false;
+            const colInp = document.createElement('input'); colInp.type = 'color'; colInp.value = parsed.hex;
+            const wSel = document.createElement('select'); wSel.style.minWidth = '68px';
+            for (const lw of [1, 2, 3, 4]) {
+              const op = document.createElement('option'); op.value = String(lw); op.textContent = `${lw}px`;
+              if (Number(cur.lineWidth || o.lineWidth || 2) === lw) op.selected = true; wSel.appendChild(op);
+            }
+            const ensureObj = () => (draftStyle.series[sKey] || (draftStyle.series[sKey] = {}));
+            visCb.addEventListener('change', () => { ensureObj().visible = visCb.checked; });
+            colInp.addEventListener('input', () => { ensureObj().color = colInp.value; });
+            wSel.addEventListener('change', () => { ensureObj().lineWidth = Number(wSel.value); });
+            ctrl.appendChild(visCb); ctrl.appendChild(colInp); if (o.kind !== 'histogram') ctrl.appendChild(wSel);
+            pBox.appendChild(r);
+          }
+          bodyEl.appendChild(pBox);
+        }
+      }
+    };
+
+    tabs.forEach((t) => t.addEventListener('click', () => {
+      tabs.forEach((x) => x.classList.remove('active'));
+      t.classList.add('active'); activeTab = t.getAttribute('data-tab') || 'inputs'; renderBody();
+    }));
+    searchEl.addEventListener('input', renderBody);
+
+    backdrop.querySelector('#sv5-lset-reset').addEventListener('click', () => {
+      resetLiveSettings(id); runCompileForEntry(entry, true); renderLegend(); renderTables(); scheduleCanvasRedraw(); close();
+      showLiveToast(`↺ "${entry.name}" restablecido en MT5 Live`, '#f59e0b');
+    });
+
+    const importBtn = backdrop.querySelector('#sv5-lset-import-bt');
+    if (importBtn) {
+      importBtn.addEventListener('click', () => {
+        const bt = readBacktestSettingsFor(id); if (!bt) return;
+        saveLiveSettings(id, bt); runCompileForEntry(entry, true); renderLegend(); renderTables(); scheduleCanvasRedraw(); close();
+        showLiveToast(`📥 Ajustes importados del Backtest a "${entry.name}" (Live)`, '#38bdf8');
+      });
+    }
+
+    backdrop.querySelector('#sv5-lset-apply').addEventListener('click', () => {
+      saveLiveSettings(id, { inputs: draftInputs, style: draftStyle });
+      runCompileForEntry(entry, true); renderLegend(); renderTables(); scheduleCanvasRedraw(); close();
+      showLiveToast(`✅ Configuración aplicada en vivo (${entry.compileMs} ms)`, '#10b981');
+    });
+
+    renderBody();
+  }
+
+  // 11. AUTO-RESTAURACION Y SUSCRIPCION EN TIEMPO REAL
+  async function restoreSavedLiveIndicators() {
+    if (state.restoredOnce || !window.SV5MT5Live || !window.SV5ScriptFolders) return;
+    if (!window.SV5MT5Live.getChart()) return;
+    state.restoredOnce = true;
+    const savedIds = readSavedMountedIds();
+    if (!savedIds.length) return;
+    try { await window.SV5ScriptFolders.refreshAll(); } catch (_) {}
+    for (const id of savedIds) {
+      const item = window.SV5ScriptFolders.getItemById('indicators', id);
+      if (item && item.code) mountIndicator(item.id, item.name, item.code, { silent: true });
+    }
+  }
+
+  function wireMT5LiveEvents() {
+    if (!window.SV5MT5Live || typeof window.SV5MT5Live.on !== 'function') return false;
+    window.SV5MT5Live.on('candles_changed', () => { ensureLiveContainers(); restoreSavedLiveIndicators(); recompileAll(true); });
+    window.SV5MT5Live.on('bar_closed', () => { ensureLiveContainers(); recompileAll(false); });
+    window.SV5MT5Live.on('bar_update', () => { ensureLiveContainers(); scheduleTickRecompile(); });
+    return true;
+  }
+
+  window.SV5MT5LiveIndicators = {
+    openPicker: openPickerModal,
+    mount: mountIndicator,
+    unmount: unmountIndicator,
+    unmountAll: unmountAllIndicators,
+    toggleVisibility,
+    openSettings: openSettingsModal,
+    recompileAll,
+    redraw: scheduleCanvasRedraw,
+    getMounted: () => Array.from(state.mounted.values()).map((e) => ({
+      id: e.id, name: e.name, visible: e.visible, compileMs: e.compileMs, barCount: e.barCount, error: e.error
+    }))
+  };
+
+  function boot() {
+    injectStyles();
+    let wired = wireMT5LiveEvents();
+    setInterval(() => {
+      if (!wired) wired = wireMT5LiveEvents();
+      if (ensureLiveContainers()) {
+        restoreSavedLiveIndicators();
+        const st = window.SV5MT5Live && window.SV5MT5Live.getState();
+        if (st && st.isOpen && state.dirtyWhileMinimized) {
+          state.dirtyWhileMinimized = false;
+          recompileAll(false);
+        }
+      }
+    }, 500);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
+</script>
 </body>
 </html>
       
