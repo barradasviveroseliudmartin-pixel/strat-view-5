@@ -27828,6 +27828,942 @@ plotTable('bottom-right', [
   else boot();
 })();
 </script>
+  <!-- ==================== FASE L3-B1: MOTOR BOTS PAPER LIVE + PANEL TRADINGVIEW ==================== -->
+<script id="sv5-mt5-live-bots-module">
+(function () {
+  'use strict';
+  if (window.__SV5_MT5LIVE_BOTS_INIT__) return;
+  window.__SV5_MT5LIVE_BOTS_INIT__ = true;
+
+  const STORAGE_KEY = 'sv5_mt5live_bots_state_v1';
+  const listeners = { trade_closed: new Set(), bot_updated: new Set(), bot_selected: new Set() };
+  const tabExtensions = {};
+  const emit = (ev, p) => { if (listeners[ev]) listeners[ev].forEach(fn => { try { fn(p); } catch (e) { console.error('[SV5 LiveBots]', e); } }); };
+
+  // ==================== FALLBACKS INDICADORES (PARIDAD M3) ====================
+  function fbEMA(a, p) {
+    const n = a.length, out = new Array(n).fill(NaN);
+    if (!n || p <= 0) return out;
+    const k = 2 / (p + 1);
+    let s = 0, c = 0, prev = NaN;
+    for (let i = 0; i < n; i++) {
+      const v = a[i]; if (!Number.isFinite(v)) continue;
+      if (Number.isNaN(prev)) { s += v; if (++c === p) { prev = s / p; out[i] = prev; } }
+      else { prev = v * k + prev * (1 - k); out[i] = prev; }
+    }
+    return out;
+  }
+  function fbSMA(a, p) {
+    const n = a.length, out = new Array(n).fill(NaN);
+    if (!n || p <= 0) return out;
+    let s = 0;
+    for (let i = 0; i < n; i++) { s += a[i]; if (i >= p) s -= a[i - p]; if (i >= p - 1) out[i] = s / p; }
+    return out;
+  }
+  function fbRSI(a, p) {
+    const n = a.length, out = new Array(n).fill(NaN);
+    if (n <= p) return out;
+    let ag = 0, al = 0;
+    for (let i = 1; i <= p; i++) { const d = a[i] - a[i - 1]; if (d > 0) ag += d; else al -= d; }
+    ag /= p; al /= p; out[p] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+    for (let i = p + 1; i < n; i++) {
+      const d = a[i] - a[i - 1];
+      ag = (ag * (p - 1) + (d > 0 ? d : 0)) / p; al = (al * (p - 1) + (d < 0 ? -d : 0)) / p;
+      out[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al);
+    }
+    return out;
+  }
+  function fbBB(a, p, m) {
+    const mid = fbSMA(a, p), n = a.length, upper = new Array(n).fill(NaN), lower = new Array(n).fill(NaN), k = m || 2;
+    for (let i = p - 1; i < n; i++) {
+      let sq = 0; for (let j = i - p + 1; j <= i; j++) { const d = a[j] - mid[i]; sq += d * d; }
+      const sd = Math.sqrt(sq / p); upper[i] = mid[i] + k * sd; lower[i] = mid[i] - k * sd;
+    }
+    return { upper, middle: mid, lower };
+  }
+  function fbATR(h, l, c, p) {
+    const n = c.length, tr = new Array(n).fill(0), out = new Array(n).fill(NaN);
+    for (let i = 0; i < n; i++) tr[i] = i === 0 ? (h[i] - l[i]) : Math.max(h[i] - l[i], Math.abs(h[i] - c[i - 1]), Math.abs(l[i] - c[i - 1]));
+    let s = 0;
+    for (let i = 0; i < n; i++) { if (i < p) { s += tr[i]; if (i === p - 1) out[i] = s / p; } else out[i] = (out[i - 1] * (p - 1) + tr[i]) / p; }
+    return out;
+  }
+
+  const fastEMA = (a, p) => typeof window.calcFastEMAArray === 'function' ? window.calcFastEMAArray(a, p) : fbEMA(a, p);
+  const fastSMA = (a, p) => typeof window.calcFastSMAArray === 'function' ? window.calcFastSMAArray(a, p) : fbSMA(a, p);
+  const fastRSI = (a, p) => typeof window.calcFastRSIArray === 'function' ? window.calcFastRSIArray(a, p) : fbRSI(a, p);
+  const fastBB = (a, p, m) => typeof window.calcFastBBArray === 'function' ? window.calcFastBBArray(a, p, m) : fbBB(a, p, m);
+  const fastATR = (h, l, c, p) => typeof window.calcFastATRArray === 'function' ? window.calcFastATRArray(h, l, c, p) : fbATR(h, l, c, p);
+  const getPipUnit = ref => ref < 5 ? 0.0001 : ref < 500 ? 0.01 : 1.0;
+
+  function calcUnits(bot, refPrice, pipUnit) {
+    const rm = String(bot.config.riskMode || 'pct'), sl = +bot.config.sl || 0;
+    const lots = +bot.config.lots || 0.1, initCap = +bot.config.initialCapital || 10000;
+    if (rm === 'pct' || rm.startsWith('pct_')) {
+      const pct = rm === 'pct' ? 0.015 : (parseFloat(rm.slice(4)) || 1.5) / 100;
+      return (Math.max(1, bot.balance) * pct) / Math.max(sl > 0 ? sl * pipUnit : 20 * pipUnit, pipUnit);
+    }
+    return (lots * (initCap / 100)) / (refPrice || 1);
+  }
+
+  // ==================== MOTOR STRATSCRIPT (PARIDAD 1:1 M3) ====================
+  function evaluateStratScript(rawCode, bars, cfg, symbol) {
+    if (!bars || bars.length < 5) return { signals: [], trendEMA200: [], error: null };
+    const n = bars.length, open = new Array(n), high = new Array(n), low = new Array(n), close = new Array(n), time = new Array(n);
+    for (let i = 0; i < n; i++) { open[i] = +bars[i].open; high[i] = +bars[i].high; low[i] = +bars[i].low; close[i] = +bars[i].close; time[i] = +bars[i].time; }
+
+    const ema = (p, src) => fastEMA(src || close, p);
+    const sma = (p, src) => fastSMA(src || close, p);
+    const rsi = (p, src) => fastRSI(src || close, p);
+    const bb = (p, m, src) => fastBB(src || close, p, m || 2);
+    const atr = p => fastATR(high, low, close, p || 14);
+    const atrMA = (p, mp) => fastSMA(atr(p || 14), mp || p || 14);
+    const iMA = (_s, _t, p, sh, meth) => { const a = meth === 1 ? ema(p) : sma(p); return sh ? a.map((_, k) => k - sh >= 0 ? a[k - sh] : NaN) : a; };
+    const iRSI = (_s, _t, p) => rsi(p);
+    const iBands = (_s, _t, p, dev) => bb(p, dev || 2);
+    const gv = (x, k) => Array.isArray(x) ? x[k] : x;
+    const crossover = (a, b, i) => i >= 1 && i < n && Number.isFinite(gv(a, i - 1)) && Number.isFinite(gv(b, i - 1)) && Number.isFinite(gv(a, i)) && Number.isFinite(gv(b, i)) && gv(a, i - 1) <= gv(b, i - 1) && gv(a, i) > gv(b, i);
+    const crossunder = (a, b, i) => i >= 1 && i < n && Number.isFinite(gv(a, i - 1)) && Number.isFinite(gv(b, i - 1)) && Number.isFinite(gv(a, i)) && Number.isFinite(gv(b, i)) && gv(a, i - 1) >= gv(b, i - 1) && gv(a, i) < gv(b, i);
+    const inSession = (tOrIdx, startH, endH) => {
+      const ts = (typeof tOrIdx === 'number' && tOrIdx >= 0 && tOrIdx < n && tOrIdx < 1e7) ? time[tOrIdx] : tOrIdx;
+      const h = new Date(ts > 1e12 ? ts : ts * 1000).getUTCHours();
+      return startH <= endH ? (h >= startH && h < endH) : (h >= startH || h < endH);
+    };
+    const input = d => d;
+    input.int = input.float = input.bool = input.string = input.source = input.timeframe = input.session = d => d;
+
+    const signals = [];
+    const normDir = d => (d === 'LONG' || d === 0 || d === 'BUY' || d === 'long') ? 'LONG' : 'SHORT';
+    const pushSig = (barIdx, dir, kind, id) => {
+      if (typeof barIdx !== 'number' || !Number.isFinite(barIdx)) return;
+      const idx = Math.floor(barIdx);
+      if (idx >= 0 && idx < n) signals.push({ index: idx, dir, kind: kind || 'ENTRY', id: id || '' });
+    };
+    const strategy = {
+      long: 'LONG', short: 'SHORT',
+      entry: (id, dir, a3, a4) => pushSig(typeof a4 === 'number' ? a4 : (typeof a3 === 'number' ? a3 : (a3 && typeof a3.bar === 'number' ? a3.bar : null)), normDir(dir), 'ENTRY', id),
+      close: (id, idx) => pushSig(idx, null, 'CLOSE', id),
+      close_all: idx => pushSig(idx, null, 'CLOSE', 'ALL'),
+      signal: (dir, idx) => pushSig(idx, normDir(dir), 'ENTRY', 'sig')
+    };
+    let lastMatch = 0;
+    const OrderSend = (_sym, cmd, _lots, price, _slip, _sl, _tp, comment, _mag, _exp, _col, barIdx) => {
+      let idx = typeof barIdx === 'number' ? barIdx : (typeof comment === 'number' && Number.isInteger(comment) && comment >= 0 && comment < n ? comment : -1);
+      if (idx < 0 && typeof price === 'number') {
+        for (let k = lastMatch; k < n; k++) if (Math.abs(close[k] - price) < 1e-9) { idx = k; lastMatch = k; break; }
+      }
+      pushSig(idx, normDir(cmd), 'ENTRY', 'OrderSend');
+      return signals.length;
+    };
+
+    const compiled = typeof window.preprocessStrategyCode === 'function' ? window.preprocessStrategyCode(rawCode) : rawCode;
+    try {
+      const fn = new Function(
+        'bars','open','high','low','close','time','ema','sma','rsi','bb','iMA','iRSI','iBands',
+        'crossover','crossunder','strategy','OrderSend','LONG','SHORT','OP_BUY','OP_SELL','_Symbol',
+        'Lots','TakeProfit','StopLoss','TrailingStop','Slippage','input','atr','atrMA','inSession', compiled
+      );
+      const res = fn(
+        bars, open, high, low, close, time, ema, sma, rsi, bb, iMA, iRSI, iBands,
+        crossover, crossunder, strategy, OrderSend, 'LONG', 'SHORT', 0, 1, symbol || 'EURUSD',
+        +cfg.lots || 0.1, +cfg.tp || 0, +cfg.sl || 0, +cfg.ts || 0, 2, input, atr, atrMA, inSession
+      );
+      if (Array.isArray(res) && !signals.length) res.forEach(s => { if (s && typeof s.index === 'number') pushSig(s.index, normDir(s.dir), 'ENTRY', s.id); });
+      signals.sort((a, b) => a.index - b.index);
+      return { signals, trendEMA200: ema(200), error: null };
+    } catch (err) {
+      return { signals: [], trendEMA200: [], error: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  // ==================== ESTADO & PERSISTENCIA ====================
+  const state = {
+    bots: [], selectedBotId: null, dockMode: 'hidden', dockHeight: 295, activeTab: 'summary',
+    modalOpen: false, modalSource: 'vault', modalCatalog: [], modalSelectedItem: null,
+    spreadSamples: { sum: 0, count: 0 }, priceLines: [], lastUiTick: 0
+  };
+  const getLiveAPI = () => window.SV5MT5Live || null;
+  const getLiveState = () => { const a = getLiveAPI(); return a && a.getState ? a.getState() : { connected: false, symbol: 'EURUSD', tf: 'M15', digits: 5, bid: 0, ask: 0, spreadPts: 0 }; };
+  const getLiveCandles = () => { const a = getLiveAPI(); return a && a.getCandles ? (a.getCandles() || []) : []; };
+  const getSelectedBot = () => state.bots.find(b => b.id === state.selectedBotId) || state.bots[0] || null;
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        selectedBotId: state.selectedBotId,
+        dockMode: state.dockMode === 'max' ? 'normal' : state.dockMode,
+        dockHeight: state.dockHeight,
+        bots: state.bots.map(b => ({ ...b, trades: (b.trades || []).slice(-2000) }))
+      }));
+    } catch (e) {}
+  }
+  function loadState() {
+    try {
+      const d = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (!d) return;
+      if (Array.isArray(d.bots)) state.bots = d.bots;
+      if (d.selectedBotId) state.selectedBotId = d.selectedBotId;
+      if (d.dockHeight >= 160) state.dockHeight = d.dockHeight;
+      if (state.bots.length && !state.selectedBotId) state.selectedBotId = state.bots[0].id;
+    } catch (e) {}
+  }
+
+  // ==================== MOTOR PAPER LIVE (BARRA CERRADA + TICK BID/ASK) ====================
+  function openPosition(bot, dir, entryPrice, barTime, isPreSim, spreadPts) {
+    const pipUnit = getPipUnit(entryPrice), units = calcUnits(bot, entryPrice, pipUnit);
+    const slP = +bot.config.sl || 0, tpP = +bot.config.tp || 0;
+    bot.openPos = {
+      id: 'T' + (bot.trades.length + 1), dir, entryPrice, entryTime: barTime, units, pipUnit,
+      slPrice: slP > 0 ? (dir === 'LONG' ? entryPrice - slP * pipUnit : entryPrice + slP * pipUnit) : null,
+      tpPrice: tpP > 0 ? (dir === 'LONG' ? entryPrice + tpP * pipUnit : entryPrice - tpP * pipUnit) : null,
+      trailingActive: false, spreadPts: +spreadPts || 0, isPreSim: !!isPreSim, floatingPnl: 0, floatingPips: 0
+    };
+  }
+
+  function closePosition(bot, exitPrice, exitTime, reason, barIdxCount) {
+    const pos = bot.openPos; if (!pos) return null;
+    const diff = pos.dir === 'LONG' ? (exitPrice - pos.entryPrice) : (pos.entryPrice - exitPrice);
+    const pnl = diff * pos.units, pips = diff / (pos.pipUnit || 0.0001), balBefore = bot.balance;
+    bot.balance = +(bot.balance + pnl).toFixed(4);
+    const trade = {
+      id: bot.trades.length + 1, dir: pos.dir, entryPrice: pos.entryPrice, exitPrice,
+      entryTime: pos.entryTime, exitTime, units: pos.units, pips: +pips.toFixed(2),
+      pnl: +pnl.toFixed(2), pnlPct: +(balBefore > 0 ? (pnl / balBefore) * 100 : 0).toFixed(3),
+      balanceBefore: +balBefore.toFixed(2), balanceAfter: +bot.balance.toFixed(2),
+      reason: reason || 'CLOSE', spreadPts: pos.spreadPts || 0, isPreSim: !!pos.isPreSim
+    };
+    bot.trades.push(trade); bot.openPos = null;
+    bot.lastExitBarCount = barIdxCount != null ? barIdxCount : bot.barCounter;
+    emit('trade_closed', { bot, trade });
+    return trade;
+  }
+
+  function runPreSimulation(bot, candles) {
+    if (!candles || candles.length < 10) return;
+    const closedBars = candles.length > 1 ? candles.slice(0, -1) : candles.slice();
+    const res = evaluateStratScript(bot.code, closedBars, bot.config, bot.symbol);
+    bot.lastError = res.error; if (res.error) return;
+    const sigMap = new Map(); res.signals.forEach(s => { if (!sigMap.has(s.index)) sigMap.set(s.index, s); });
+    const hasSLTP = (+bot.config.sl > 0 || +bot.config.tp > 0 || +bot.config.ts > 0);
+    const useE200 = !!bot.config.useTrendEMA200, tsP = +bot.config.ts || 0, sp = getLiveState().spreadPts || 0;
+    let lastExit = -999;
+
+    for (let i = 0; i < closedBars.length; i++) {
+      const b = closedBars[i];
+      if (bot.openPos) {
+        const pos = bot.openPos, pu = pos.pipUnit, td = tsP * pu;
+        if (pos.dir === 'LONG') {
+          if (tsP > 0 && b.high - pos.entryPrice >= td) { const c = Math.max(pos.entryPrice + 2 * pu, b.high - td); if (!pos.slPrice || c > pos.slPrice) { pos.slPrice = c; pos.trailingActive = true; } }
+          if (pos.slPrice && b.low <= pos.slPrice) { closePosition(bot, pos.slPrice, b.time, pos.trailingActive ? 'TS' : 'SL', i); lastExit = i; }
+          else if (pos.tpPrice && b.high >= pos.tpPrice) { closePosition(bot, pos.tpPrice, b.time, 'TP', i); lastExit = i; }
+        } else {
+          if (tsP > 0 && pos.entryPrice - b.low >= td) { const c = Math.min(pos.entryPrice - 2 * pu, b.low + td); if (!pos.slPrice || c < pos.slPrice) { pos.slPrice = c; pos.trailingActive = true; } }
+          if (pos.slPrice && b.high >= pos.slPrice) { closePosition(bot, pos.slPrice, b.time, pos.trailingActive ? 'TS' : 'SL', i); lastExit = i; }
+          else if (pos.tpPrice && b.low <= pos.tpPrice) { closePosition(bot, pos.tpPrice, b.time, 'TP', i); lastExit = i; }
+        }
+      }
+      const sig = sigMap.get(i); if (!sig) continue;
+      if (sig.kind === 'CLOSE') { if (bot.openPos) { closePosition(bot, b.close, b.time, 'EXIT', i); lastExit = i; } continue; }
+      if (useE200 && Number.isFinite(res.trendEMA200[i])) {
+        if ((sig.dir === 'LONG' && b.close < res.trendEMA200[i]) || (sig.dir === 'SHORT' && b.close > res.trendEMA200[i])) continue;
+      }
+      if (bot.openPos) {
+        if (!hasSLTP && bot.openPos.dir !== sig.dir) { closePosition(bot, b.close, b.time, 'REV', i); lastExit = i; openPosition(bot, sig.dir, b.close, b.time, true, sp); }
+      } else if (i - lastExit >= 6) openPosition(bot, sig.dir, b.close, b.time, true, sp);
+    }
+    bot.barCounter = closedBars.length; bot.lastExitBarCount = lastExit < 0 ? -999 : lastExit;
+    bot.lastEvaluatedBarTime = closedBars[closedBars.length - 1].time;
+  }
+
+  function onLiveBarClosed(payload) {
+    const candles = getLiveCandles(); if (!candles.length) return;
+    const ls = getLiveState();
+    let closedIdx = candles.length >= 2 ? candles.length - 2 : candles.length - 1;
+    if (payload && payload.time != null) { const f = candles.findIndex(c => c.time === payload.time); if (f >= 0) closedIdx = f; }
+    const evalBars = candles.slice(0, closedIdx + 1), closedBar = evalBars[evalBars.length - 1];
+    if (!closedBar) return;
+
+    let changed = false;
+    state.bots.forEach(bot => {
+      if (!bot.active || closedBar.time <= bot.lastEvaluatedBarTime) return;
+      bot.lastEvaluatedBarTime = closedBar.time; bot.barCounter = (bot.barCounter || 0) + 1;
+      const res = evaluateStratScript(bot.code, evalBars, bot.config, ls.symbol || bot.symbol);
+      bot.lastError = res.error; if (res.error) { changed = true; return; }
+      const tIdx = evalBars.length - 1, sigs = res.signals.filter(s => s.index === tIdx);
+      if (!sigs.length) return;
+      const sig = sigs[sigs.length - 1], bid = ls.bid > 0 ? ls.bid : closedBar.close, ask = ls.ask > 0 ? ls.ask : closedBar.close;
+      const hasSLTP = (+bot.config.sl > 0 || +bot.config.tp > 0 || +bot.config.ts > 0);
+      if (sig.kind === 'CLOSE') {
+        if (bot.openPos) { closePosition(bot, bot.openPos.dir === 'LONG' ? bid : ask, closedBar.time, 'EXIT', bot.barCounter); changed = true; }
+        return;
+      }
+      if (bot.config.useTrendEMA200 && Number.isFinite(res.trendEMA200[tIdx])) {
+        if ((sig.dir === 'LONG' && closedBar.close < res.trendEMA200[tIdx]) || (sig.dir === 'SHORT' && closedBar.close > res.trendEMA200[tIdx])) return;
+      }
+      if (bot.openPos) {
+        if (!hasSLTP && bot.openPos.dir !== sig.dir) {
+          closePosition(bot, bot.openPos.dir === 'LONG' ? bid : ask, closedBar.time, 'REV', bot.barCounter);
+          openPosition(bot, sig.dir, sig.dir === 'LONG' ? ask : bid, closedBar.time, false, ls.spreadPts);
+          changed = true;
+        }
+      } else if (bot.barCounter - (bot.lastExitBarCount ?? -999) >= 6) {
+        openPosition(bot, sig.dir, sig.dir === 'LONG' ? ask : bid, closedBar.time, false, ls.spreadPts);
+        changed = true;
+      }
+    });
+    if (changed) { saveState(); syncChartOverlays(); renderDock(); emit('bot_updated', getSelectedBot()); }
+  }
+
+  function onLiveTick() {
+    const ls = getLiveState(), bid = +ls.bid || 0, ask = +ls.ask || 0;
+    if (ls.spreadPts > 0) { state.spreadSamples.sum += ls.spreadPts; state.spreadSamples.count++; }
+    if (!bid && !ask) return;
+    const nowTs = Math.floor(Date.now() / 1000);
+    let closedAny = false, movedSL = false;
+
+    state.bots.forEach(bot => {
+      if (!bot.active) return;
+      if (ls.spreadPts > 0) { bot.spreadSum = (bot.spreadSum || 0) + ls.spreadPts; bot.spreadCount = (bot.spreadCount || 0) + 1; }
+      const pos = bot.openPos; if (!pos) return;
+      const pu = pos.pipUnit || getPipUnit(pos.entryPrice), tsP = +bot.config.ts || 0, td = tsP * pu;
+      if (pos.dir === 'LONG') {
+        const px = bid || ask;
+        pos.floatingPnl = (px - pos.entryPrice) * pos.units; pos.floatingPips = (px - pos.entryPrice) / pu;
+        if (tsP > 0 && px - pos.entryPrice >= td) { const c = Math.max(pos.entryPrice + 2 * pu, px - td); if (!pos.slPrice || c > pos.slPrice + 1e-10) { pos.slPrice = c; pos.trailingActive = true; movedSL = true; } }
+        if (pos.slPrice && px <= pos.slPrice) { closePosition(bot, px, nowTs, pos.trailingActive ? 'TS' : 'SL', bot.barCounter); closedAny = true; }
+        else if (pos.tpPrice && px >= pos.tpPrice) { closePosition(bot, px, nowTs, 'TP', bot.barCounter); closedAny = true; }
+      } else {
+        const px = ask || bid;
+        pos.floatingPnl = (pos.entryPrice - px) * pos.units; pos.floatingPips = (pos.entryPrice - px) / pu;
+        if (tsP > 0 && pos.entryPrice - px >= td) { const c = Math.min(pos.entryPrice - 2 * pu, px + td); if (!pos.slPrice || c < pos.slPrice - 1e-10) { pos.slPrice = c; pos.trailingActive = true; movedSL = true; } }
+        if (pos.slPrice && px >= pos.slPrice) { closePosition(bot, px, nowTs, pos.trailingActive ? 'TS' : 'SL', bot.barCounter); closedAny = true; }
+        else if (pos.tpPrice && px <= pos.tpPrice) { closePosition(bot, px, nowTs, 'TP', bot.barCounter); closedAny = true; }
+      }
+    });
+    if (closedAny || movedSL) { if (closedAny) saveState(); syncChartOverlays(); }
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (closedAny || now - state.lastUiTick > 260) { state.lastUiTick = now; updateLiveHeaderAndTab(closedAny); }
+  }
+
+  // ==================== KPIs INSTITUCIONALES & CALCULADORA MT5 ====================
+  function computeStats(bot) {
+    const initCap = +bot.config.initialCapital || 10000, trades = bot.trades || [];
+    const floating = bot.openPos ? (+bot.openPos.floatingPnl || 0) : 0;
+    const balance = +bot.balance || initCap, equity = balance + floating, netProfit = equity - initCap;
+    const returnPct = initCap > 0 ? (netProfit / initCap) * 100 : 0;
+    let wins = 0, losses = 0, gp = 0, gl = 0, cw = 0, cl = 0, maxWinStreak = 0, maxLossStreak = 0, peak = initCap, maxDDUsd = 0, maxDDPct = 0;
+    const rets = [], curve = [{ t: bot.startedAt || 0, eq: initCap }];
+
+    trades.forEach(tr => {
+      const p = +tr.pnl || 0;
+      if (p > 0) { wins++; gp += p; cw++; cl = 0; if (cw > maxWinStreak) maxWinStreak = cw; }
+      else { losses++; gl += Math.abs(p); cl++; cw = 0; if (cl > maxLossStreak) maxLossStreak = cl; }
+      const bA = +tr.balanceAfter; if (bA > peak) peak = bA;
+      const dd = peak - bA, ddP = peak > 0 ? (dd / peak) * 100 : 0;
+      if (dd > maxDDUsd) maxDDUsd = dd; if (ddP > maxDDPct) maxDDPct = ddP;
+      rets.push(tr.balanceBefore > 0 ? p / tr.balanceBefore : 0);
+      curve.push({ t: tr.exitTime, eq: bA });
+    });
+    if (equity > peak) peak = equity;
+    const cDD = peak - equity, cDDP = peak > 0 ? (cDD / peak) * 100 : 0;
+    if (cDD > maxDDUsd) maxDDUsd = cDD; if (cDDP > maxDDPct) maxDDPct = cDDP;
+    if (bot.openPos) curve.push({ t: Math.floor(Date.now() / 1000), eq: equity });
+
+    const total = trades.length, winRate = total ? (wins / total) * 100 : 0;
+    const profitFactor = gl > 0 ? gp / gl : (gp > 0 ? 99.99 : 0);
+    const avgWin = wins ? gp / wins : 0, avgLoss = losses ? gl / losses : 0;
+    const payoff = avgLoss > 0 ? avgWin / avgLoss : 0, expectancy = total ? (gp - gl) / total : 0;
+    const recovery = maxDDUsd > 0 ? netProfit / maxDDUsd : 0;
+    let sharpe = 0, sortino = 0;
+    if (rets.length >= 2) {
+      const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+      const sd = Math.sqrt(rets.reduce((a, r) => a + (r - mean) ** 2, 0) / (rets.length - 1));
+      const dsd = Math.sqrt(rets.reduce((a, r) => a + (r < 0 ? r * r : 0), 0) / rets.length);
+      const sc = Math.sqrt(Math.min(rets.length, 252));
+      sharpe = sd > 0 ? (mean / sd) * sc : 0; sortino = dsd > 0 ? (mean / dsd) * sc : 0;
+    }
+
+    const pW = winRate / 100, fullKelly = payoff > 0 ? (pW - (1 - pW) / payoff) * 100 : (wins > 0 && losses === 0 ? 100 : 0);
+    const quarterKelly = Math.max(0, fullKelly / 4);
+    const suggestedRiskPct = fullKelly > 0 ? Math.min(2.0, Math.max(0.25, +quarterKelly.toFixed(2))) : 0;
+    const slRef = +bot.config.sl > 0 ? +bot.config.sl : 20;
+    const suggestedLot = suggestedRiskPct > 0 ? Math.max(0.01, Math.floor(((balance * suggestedRiskPct / 100) / (slRef * 10)) * 100) / 100) : 0;
+    const avgSpreadPts = bot.spreadCount > 0 ? bot.spreadSum / bot.spreadCount : (state.spreadSamples.count > 0 ? state.spreadSamples.sum / state.spreadSamples.count : (getLiveState().spreadPts || 0));
+
+    let verdict = { label: `⏳ Muestra insuficiente (${total}/15 ops)`, color: '#f59e0b', detail: 'Acumula ≥15 trades cerrados para certificar robustez.' };
+    if (total >= 15) {
+      if (profitFactor >= 1.25 && expectancy > 0 && maxDDPct <= 15 && fullKelly > 0)
+        verdict = { label: '🏆 ROBUSTO — Apto para MT5', color: '#00e676', detail: `Edge positivo. Riesgo sugerido ≤ ${suggestedRiskPct.toFixed(2)}% (${suggestedLot.toFixed(2)} lot).` };
+      else if (profitFactor >= 1.05 && expectancy > 0 && maxDDPct <= 25)
+        verdict = { label: '⚠️ MODERADO — Solo Micro-Lote 0.01', color: '#f59e0b', detail: 'Margen estrecho frente al spread real MT5.' };
+      else
+        verdict = { label: '🛑 NO ROBUSTO — No operar en Real', color: '#ff5252', detail: 'Expectancy negativa o Drawdown excesivo.' };
+    }
+    return {
+      initCap, balance, floating, equity, netProfit, returnPct, total, wins, losses, winRate, profitFactor,
+      avgWin, avgLoss, payoff, expectancy, maxDDUsd, maxDDPct, sharpe, sortino, recovery, maxWinStreak, maxLossStreak, curve,
+      mt5: { fullKelly, quarterKelly, suggestedRiskPct, suggestedLot, avgSpreadPts, slRef, verdict }
+    };
+  }
+
+  // ==================== PRICELINES, MARKERS, EQUITY CANVAS & RESIZE ====================
+  function syncChartOverlays() {
+    const api = getLiveAPI(), series = api && api.getCandleSeries ? api.getCandleSeries() : null;
+    if (!series) return;
+    state.priceLines.forEach(pl => { try { series.removePriceLine(pl); } catch (e) {} });
+    state.priceLines = [];
+    const bot = getSelectedBot();
+    if (!bot) { try { if (series.setMarkers) series.setMarkers([]); } catch (e) {} return; }
+    const pos = bot.openPos;
+    if (pos && series.createPriceLine) {
+      try {
+        state.priceLines.push(series.createPriceLine({ price: pos.entryPrice, color: pos.dir === 'LONG' ? '#00e676' : '#ff5252', lineWidth: 2, lineStyle: 0, axisLabelVisible: true, title: `${pos.dir} ENTRY` }));
+        if (pos.slPrice) state.priceLines.push(series.createPriceLine({ price: pos.slPrice, color: pos.trailingActive ? '#f59e0b' : '#ff5252', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: pos.trailingActive ? 'TRAILING SL' : 'SL' }));
+        if (pos.tpPrice) state.priceLines.push(series.createPriceLine({ price: pos.tpPrice, color: '#2962ff', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'TP' }));
+      } catch (e) {}
+    }
+    if (series.setMarkers) {
+      try {
+        const candles = getLiveCandles(), minT = candles.length ? candles[0].time : 0, mk = [];
+        bot.trades.slice(-80).forEach(tr => {
+          if (tr.entryTime >= minT) mk.push({ time: tr.entryTime, position: tr.dir === 'LONG' ? 'belowBar' : 'aboveBar', color: tr.dir === 'LONG' ? '#00e676' : '#ff5252', shape: tr.dir === 'LONG' ? 'arrowUp' : 'arrowDown', text: tr.dir === 'LONG' ? 'B' : 'S' });
+          if (tr.exitTime >= minT) mk.push({ time: tr.exitTime, position: tr.dir === 'LONG' ? 'aboveBar' : 'belowBar', color: tr.pnl >= 0 ? '#00e676' : '#ff5252', shape: 'circle', text: `${tr.reason} ${tr.pnl >= 0 ? '+' : ''}${tr.pnl.toFixed(0)}$` });
+        });
+        if (pos && pos.entryTime >= minT) mk.push({ time: pos.entryTime, position: pos.dir === 'LONG' ? 'belowBar' : 'aboveBar', color: '#2962ff', shape: pos.dir === 'LONG' ? 'arrowUp' : 'arrowDown', text: `LIVE ${pos.dir}` });
+        mk.sort((a, b) => a.time - b.time);
+        series.setMarkers(mk);
+      } catch (e) {}
+    }
+  }
+
+  function drawEquityCanvas(canvas, stats) {
+    if (!canvas) return;
+    const r = canvas.getBoundingClientRect(), w = Math.max(240, Math.floor(r.width || 440)), h = Math.max(120, Math.floor(r.height || 150)), dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, w, h);
+    const pts = stats.curve || [], base = stats.initCap, pad = { l: 56, r: 12, t: 12, b: 20 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+    let minV = base, maxV = base; pts.forEach(p => { if (p.eq < minV) minV = p.eq; if (p.eq > maxV) maxV = p.eq; });
+    if (maxV - minV < 1) { maxV += 50; minV -= 50; }
+    const rng = maxV - minV; minV -= rng * 0.08; maxV += rng * 0.08;
+    const mx = i => pad.l + (pts.length > 1 ? (i / (pts.length - 1)) * pw : pw / 2);
+    const my = v => pad.t + ph - ((v - minV) / (maxV - minV)) * ph;
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.fillStyle = '#787b86'; ctx.font = '10px ui-monospace,monospace'; ctx.textAlign = 'right';
+    for (let g = 0; g <= 4; g++) {
+      const v = minV + ((maxV - minV) * g) / 4, y = my(v);
+      ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+      ctx.fillText('$' + v.toFixed(0), pad.l - 5, y + 3);
+    }
+    const baseY = my(base);
+    ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(245,158,11,0.55)';
+    ctx.beginPath(); ctx.moveTo(pad.l, baseY); ctx.lineTo(w - pad.r, baseY); ctx.stroke(); ctx.restore();
+    if (pts.length < 2) { ctx.fillStyle = '#8b949e'; ctx.textAlign = 'center'; ctx.font = '11px system-ui,sans-serif'; ctx.fillText('Esperando operaciones para trazar curva...', pad.l + pw / 2, pad.t + ph / 2); return; }
+    for (let i = 1; i < pts.length; i++) {
+      const x1 = mx(i - 1), y1 = my(pts[i - 1].eq), x2 = mx(i), y2 = my(pts[i].eq), up = (pts[i].eq + pts[i - 1].eq) / 2 >= base;
+      ctx.fillStyle = up ? 'rgba(0,230,118,0.16)' : 'rgba(255,82,82,0.16)';
+      ctx.beginPath(); ctx.moveTo(x1, baseY); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x2, baseY); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = up ? '#00e676' : '#ff5252'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+    ctx.fillStyle = pts[pts.length - 1].eq >= base ? '#00e676' : '#ff5252';
+    ctx.beginPath(); ctx.arc(mx(pts.length - 1), my(pts[pts.length - 1].eq), 3.5, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function triggerChartAndIndicatorsResize() {
+    const sync = () => {
+      try {
+        const api = getLiveAPI(), chart = api && api.getChart ? api.getChart() : null, box = document.getElementById('sv5-live-chart-container');
+        if (chart && box && box.clientWidth > 0 && box.clientHeight > 0) {
+          if (chart.resize) chart.resize(box.clientWidth, box.clientHeight);
+          else if (chart.applyOptions) chart.applyOptions({ width: box.clientWidth, height: box.clientHeight });
+        }
+      } catch (e) {}
+      try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+      try { if (window.SV5MT5LiveIndicators && window.SV5MT5LiveIndicators.redraw) window.SV5MT5LiveIndicators.redraw(); } catch (e) {}
+    };
+    requestAnimationFrame(sync); setTimeout(sync, 80);
+  }
+
+  // ==================== UI: CSS, DOCK TRADINGVIEW & MODAL SELECTOR DOBLE ====================
+  function injectStyles() {
+    if (document.getElementById('sv5-live-bots-css')) return;
+    const s = document.createElement('style'); s.id = 'sv5-live-bots-css';
+    s.textContent = `#sv5-live-bots-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;border:1px solid rgba(41,98,255,.55);background:linear-gradient(135deg,#132240,#1c2b4a);color:#e6edf3;font-size:12px;font-weight:600;cursor:pointer;margin-left:6px}#sv5-live-bots-btn:hover{border-color:#00e676;background:#1a3057}#sv5-live-bots-btn .sv5-lb-badge{background:#2962ff;color:#fff;font-size:10px;padding:1px 6px;border-radius:10px;font-weight:700}#sv5-live-bot-dock{position:relative;display:none;flex-direction:column;background:#131722;border-top:2px solid #2a2e39;color:#d1d4dc;font-family:system-ui,-apple-system,sans-serif;font-size:12px;flex-shrink:0;z-index:25}#sv5-live-bot-dock.mode-min{display:flex;height:36px!important}#sv5-live-bot-dock.mode-normal{display:flex}#sv5-live-bot-dock.mode-max{display:flex;position:absolute;inset:0;height:100%!important;z-index:45;border-top:none}#sv5-live-bot-resizer{height:5px;cursor:ns-resize;position:absolute;top:-3px;left:0;right:0;z-index:30}#sv5-live-bot-resizer:hover{background:rgba(41,98,255,.55)}.sv5-lbd-header{display:flex;align-items:center;justify-content:space-between;gap:8px;height:36px;padding:0 10px;background:#1e222d;border-bottom:1px solid #2a2e39;flex-shrink:0;overflow-x:auto}.sv5-lbd-left,.sv5-lbd-tabs,.sv5-lbd-right{display:flex;align-items:center;gap:6px;white-space:nowrap}.sv5-lbd-select{background:#131722;color:#e6edf3;border:1px solid #363c4e;border-radius:5px;padding:3px 7px;font-size:11px;max-width:210px}.sv5-lbd-pill{padding:2px 7px;border-radius:10px;font-size:10px;font-weight:700}.sv5-lbd-tab{background:transparent;border:none;color:#8b949e;padding:6px 10px;font-size:11.5px;font-weight:600;cursor:pointer;border-bottom:2px solid transparent}.sv5-lbd-tab:hover{color:#e6edf3}.sv5-lbd-tab.active{color:#2962ff;border-bottom-color:#2962ff}.sv5-lbd-winbtn{background:#2a2e39;border:1px solid #363c4e;color:#d1d4dc;border-radius:4px;width:24px;height:22px;cursor:pointer;font-size:11px;display:inline-flex;align-items:center;justify-content:center}.sv5-lbd-winbtn:hover{background:#363c4e;color:#fff}.sv5-lbd-body{flex:1;overflow:auto;padding:10px 12px}#sv5-live-bot-dock.mode-min .sv5-lbd-body{display:none}.sv5-lb-kpi-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:7px;margin-bottom:10px}.sv5-lb-kpi{background:#1a1e29;border:1px solid #2a2e39;border-radius:6px;padding:7px 9px}.sv5-lb-kpi .k{font-size:10px;color:#8b949e;margin-bottom:2px}.sv5-lb-kpi .v{font-size:13px;font-weight:700;font-family:ui-monospace,monospace}.sv5-lb-split{display:grid;grid-template-columns:1.35fr 1fr;gap:10px}@media(max-width:960px){.sv5-lb-split{grid-template-columns:1fr}}.sv5-lb-card{background:#1a1e29;border:1px solid #2a2e39;border-radius:8px;padding:10px}.sv5-lb-card h4{margin:0 0 8px;font-size:12px;color:#e6edf3;display:flex;justify-content:space-between;align-items:center}.sv5-lb-eq-wrap{width:100%;height:155px}.sv5-lb-eq-wrap canvas{width:100%;height:100%;display:block;border-radius:6px}.sv5-lb-rob-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px}.sv5-lb-rob-item{background:#131722;border:1px solid #262b38;border-radius:5px;padding:6px}.sv5-lb-rob-item .k{font-size:10px;color:#8b949e}.sv5-lb-rob-item .v{font-size:12px;font-weight:700;font-family:ui-monospace,monospace;color:#e6edf3}.sv5-lb-verdict{padding:8px 10px;border-radius:6px;background:#131722;border-left:3px solid #f59e0b}.sv5-lb-table{width:100%;border-collapse:collapse;font-size:11.5px;font-family:ui-monospace,monospace}.sv5-lb-table th{text-align:left;padding:6px 8px;background:#1e222d;color:#8b949e;position:sticky;top:0;border-bottom:1px solid #2a2e39}.sv5-lb-table td{padding:5px 8px;border-bottom:1px solid #222634}.sv5-lb-open-pos{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:7px;background:#162033;border:1px solid #2962ff;margin-bottom:10px}.sv5-lb-btn{border:none;border-radius:5px;padding:5px 10px;font-size:11.5px;font-weight:600;cursor:pointer;color:#fff}.sv5-lb-btn-blue{background:#2962ff}.sv5-lb-btn-green{background:#00a859}.sv5-lb-btn-red{background:#d32f2f}.sv5-lb-btn-gray{background:#363c4e}#sv5-live-bots-modal{position:fixed;inset:0;background:rgba(5,8,14,.78);z-index:99999;display:none;align-items:center;justify-content:center;padding:16px}#sv5-live-bots-modal.open{display:flex}.sv5-lbm-box{width:min(920px,96vw);max-height:88vh;background:#131722;border:1px solid #2a2e39;border-radius:10px;display:flex;flex-direction:column;overflow:hidden;color:#d1d4dc;box-shadow:0 20px 60px rgba(0,0,0,.65)}.sv5-lbm-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#1e222d;border-bottom:1px solid #2a2e39}.sv5-lbm-body{display:grid;grid-template-columns:1.1fr 1fr;gap:14px;padding:14px;overflow:auto;flex:1}@media(max-width:760px){.sv5-lbm-body{grid-template-columns:1fr}}.sv5-lbm-list{max-height:390px;overflow:auto;border:1px solid #2a2e39;border-radius:7px;background:#0d1117}.sv5-lbm-item{padding:9px 11px;border-bottom:1px solid #1e222d;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px}.sv5-lbm-item:hover{background:#182030}.sv5-lbm-item.selected{background:#1b2c4d;border-left:3px solid #2962ff}.sv5-lbm-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.sv5-lbm-field label{display:block;font-size:10.5px;color:#8b949e;margin-bottom:3px}.sv5-lbm-field input,.sv5-lbm-field select{width:100%;box-sizing:border-box;background:#0d1117;border:1px solid #363c4e;color:#e6edf3;border-radius:5px;padding:6px 8px;font-size:12px}`;
+    document.head.appendChild(s);
+  }
+
+  const fmtDate = ts => ts ? new Date(ts > 1e12 ? ts : ts * 1000).toISOString().replace('T', ' ').slice(0, 16) : '—';
+  const fmtNum = (v, d) => Number.isFinite(v) ? v.toFixed(d == null ? 2 : d) : '0.00';
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const updateBadge = () => { const b = document.querySelector('#sv5-live-bots-btn .sv5-lb-badge'); if (b) b.textContent = String(state.bots.filter(x => x.active).length); };
+
+  function setDockMode(mode) {
+    state.dockMode = mode;
+    const dock = document.getElementById('sv5-live-bot-dock');
+    if (dock) {
+      dock.classList.remove('mode-min', 'mode-normal', 'mode-max');
+      if (mode !== 'hidden') dock.classList.add('mode-' + mode);
+      if (mode === 'normal') dock.style.height = state.dockHeight + 'px';
+    }
+    saveState();
+    if (mode !== 'hidden') renderDock();
+    triggerChartAndIndicatorsResize();
+  }
+
+  function renderDock() {
+    const dock = document.getElementById('sv5-live-bot-dock');
+    if (!dock || state.dockMode === 'hidden') return;
+    const bot = getSelectedBot(), sel = dock.querySelector('#sv5-lbd-bot-select');
+    if (sel) sel.innerHTML = state.bots.length ? state.bots.map(b => `<option value="${esc(b.id)}" ${b.id === (bot && bot.id) ? 'selected' : ''}>${b.active ? '🟢' : '⏸'} ${esc(b.title)} (${esc(b.symbol || 'LIVE')})</option>`).join('') : '<option value="">Sin bots activos</option>';
+    dock.querySelectorAll('.sv5-lbd-tab').forEach(btn => btn.classList.toggle('active', btn.dataset.tab === state.activeTab));
+    updateLiveHeaderAndTab(true);
+  }
+
+  function updateLiveHeaderAndTab(forceFull) {
+    const dock = document.getElementById('sv5-live-bot-dock');
+    if (!dock || state.dockMode === 'hidden') return;
+    const bot = getSelectedBot(), pill = dock.querySelector('#sv5-lbd-status-pill'), quick = dock.querySelector('#sv5-lbd-quick-stats');
+    if (!bot) {
+      if (pill) { pill.textContent = 'SIN BOTS'; pill.style.background = '#363c4e'; pill.style.color = '#ccc'; }
+      if (quick) quick.innerHTML = '';
+      if (forceFull) { const bd = dock.querySelector('.sv5-lbd-body'); if (bd) bd.innerHTML = `<div style="text-align:center;padding:28px;color:#8b949e">Pulsa <b>🤖 Bots Paper Live</b> arriba para arrancar un bot.</div>`; }
+      return;
+    }
+    const s = computeStats(bot);
+    if (pill) {
+      if (bot.lastError) { pill.textContent = '⚠ ERROR'; pill.style.background = '#5c1f1f'; pill.style.color = '#ff8a80'; }
+      else if (bot.openPos) { pill.textContent = `EN ${bot.openPos.dir}`; pill.style.background = bot.openPos.dir === 'LONG' ? '#0e4429' : '#5c1f1f'; pill.style.color = bot.openPos.dir === 'LONG' ? '#00e676' : '#ff5252'; }
+      else if (bot.active) { pill.textContent = '● ESCANEANDO'; pill.style.background = '#132a4f'; pill.style.color = '#60a5fa'; }
+      else { pill.textContent = 'PAUSADO'; pill.style.background = '#363c4e'; pill.style.color = '#ccc'; }
+    }
+    if (quick) {
+      const fc = s.floating >= 0 ? '#00e676' : '#ff5252', rc = s.returnPct >= 0 ? '#00e676' : '#ff5252';
+      quick.innerHTML = `<span>Bal: <b>$${fmtNum(s.balance)}</b></span> <span>Eq: <b>$${fmtNum(s.equity)}</b></span> <span style="color:${fc}">Flot: <b>${s.floating >= 0 ? '+' : ''}$${fmtNum(s.floating)}</b></span> <span style="color:${rc}">(${s.returnPct >= 0 ? '+' : ''}${fmtNum(s.returnPct)}%)</span>`;
+    }
+    if (state.dockMode === 'min') return;
+    const body = dock.querySelector('.sv5-lbd-body'); if (!body) return;
+
+    if (state.activeTab === 'summary') {
+      if (forceFull || bot.openPos) renderSummaryTab(body, bot, s);
+    } else if (state.activeTab === 'trades') {
+      if (forceFull || !body.querySelector('.sv5-lb-table')) renderTradesTab(body, bot);
+      else if (bot.openPos) {
+        const dig = getLiveState().digits || 5, pos = bot.openPos;
+        const fl = body.querySelector('#sv5-lb-open-float'), slEl = body.querySelector('#sv5-lb-open-sl');
+        if (fl) { fl.style.color = pos.floatingPnl >= 0 ? '#00e676' : '#ff5252'; fl.textContent = `${pos.floatingPnl >= 0 ? '+' : ''}$${fmtNum(pos.floatingPnl)} (${pos.floatingPips >= 0 ? '+' : ''}${fmtNum(pos.floatingPips, 1)}p)`; }
+        if (slEl) slEl.textContent = `${pos.slPrice ? fmtNum(pos.slPrice, dig) : '—'} ${pos.trailingActive ? '(TS)' : ''}`;
+      }
+    } else if (tabExtensions[state.activeTab]) {
+      if (forceFull) try { tabExtensions[state.activeTab](body, bot, s); } catch (e) { body.innerHTML = `<div style="color:#ff5252">Error: ${esc(e.message)}</div>`; }
+    } else if (forceFull) {
+      body.innerHTML = `<div class="sv5-lb-card" style="text-align:center;padding:24px"><h4 style="justify-content:center">${state.activeTab === 'periods' ? '📅 Semanal / Mensual / Anual (3 Gráficas HD)' : '📁 Archivo Mensual IndexedDB & Exportador Multi-Formato'}</h4><p style="color:#8b949e;margin:6px 0">Listo para acoplarse automáticamente al pegar <b>FASE L3-B2</b>.</p></div>`;
+    }
+  }
+
+  function renderSummaryTab(body, bot, s) {
+    const cp = v => v >= 0 ? '#00e676' : '#ff5252';
+    const err = bot.lastError ? `<div style="background:#3b1518;border:1px solid #ff5252;color:#ffb4b4;padding:6px 10px;border-radius:6px;margin-bottom:8px">⚠ Script: ${esc(bot.lastError)}</div>` : '';
+    body.innerHTML = `${err}<div class="sv5-lb-kpi-grid">
+      <div class="sv5-lb-kpi"><div class="k">Balance</div><div class="v">$${fmtNum(s.balance)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Equity</div><div class="v" style="color:${cp(s.netProfit)}">$${fmtNum(s.equity)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Flotante</div><div class="v" style="color:${cp(s.floating)}">${s.floating >= 0 ? '+' : ''}$${fmtNum(s.floating)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Retorno %</div><div class="v" style="color:${cp(s.returnPct)}">${s.returnPct >= 0 ? '+' : ''}${fmtNum(s.returnPct)}%</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Win Rate (${s.wins}W/${s.losses}L)</div><div class="v">${fmtNum(s.winRate, 1)}%</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Profit Factor</div><div class="v" style="color:${s.profitFactor >= 1.2 ? '#00e676' : '#f59e0b'}">${fmtNum(s.profitFactor)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Payoff Ratio</div><div class="v">${fmtNum(s.payoff)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Expectancy</div><div class="v" style="color:${cp(s.expectancy)}">$${fmtNum(s.expectancy)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Max DD ($ / %)</div><div class="v" style="color:#ff5252">-$${fmtNum(s.maxDDUsd)} (${fmtNum(s.maxDDPct, 1)}%)</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Sharpe / Sortino</div><div class="v">${fmtNum(s.sharpe)} / ${fmtNum(s.sortino)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Recovery Factor</div><div class="v">${fmtNum(s.recovery)}</div></div>
+      <div class="sv5-lb-kpi"><div class="k">Rachas (W / L)</div><div class="v">${s.maxWinStreak} / ${s.maxLossStreak}</div></div>
+    </div>
+    <div class="sv5-lb-split">
+      <div class="sv5-lb-card">
+        <h4><span>📈 Curva de Equity Bicolor (Base $${fmtNum(s.initCap, 0)})</span><span style="font-size:10.5px;color:#8b949e">${s.total} ops | ${bot.mode === 'presim' ? 'Pre-Sim + Live' : 'Live Puro'}</span></h4>
+        <div class="sv5-lb-eq-wrap"><canvas id="sv5-lb-equity-canvas"></canvas></div>
+      </div>
+      <div class="sv5-lb-card">
+        <h4><span>🛡 Robustez & Configuración Segura MT5</span><span style="font-size:10px;color:#8b949e">SL Ref: ${s.mt5.slRef}p</span></h4>
+        <div class="sv5-lb-rob-grid">
+          <div class="sv5-lb-rob-item"><div class="k">Kelly Completo</div><div class="v">${fmtNum(s.mt5.fullKelly, 1)}%</div></div>
+          <div class="sv5-lb-rob-item"><div class="k">Quarter-Kelly</div><div class="v" style="color:#60a5fa">${fmtNum(s.mt5.quarterKelly, 2)}%</div></div>
+          <div class="sv5-lb-rob-item"><div class="k">Riesgo Sugerido</div><div class="v" style="color:#00e676">${fmtNum(s.mt5.suggestedRiskPct, 2)}%</div></div>
+          <div class="sv5-lb-rob-item"><div class="k">Lote MT5 Sugerido</div><div class="v" style="color:#00e676">${fmtNum(s.mt5.suggestedLot, 2)} lot</div></div>
+          <div class="sv5-lb-rob-item"><div class="k">Spread Medio MT5</div><div class="v">${fmtNum(s.mt5.avgSpreadPts, 1)} pts</div></div>
+          <div class="sv5-lb-rob-item"><div class="k">Filtro EMA200</div><div class="v">${bot.config.useTrendEMA200 ? 'ACTIVO' : 'OFF'}</div></div>
+        </div>
+        <div class="sv5-lb-verdict" style="border-left-color:${s.mt5.verdict.color}">
+          <div style="font-weight:700;color:${s.mt5.verdict.color};margin-bottom:2px">${s.mt5.verdict.label}</div>
+          <div style="font-size:11px;color:#9da5b4">${s.mt5.verdict.detail}</div>
+        </div>
+      </div>
+    </div>`;
+    drawEquityCanvas(body.querySelector('#sv5-lb-equity-canvas'), s);
+  }
+
+  function renderTradesTab(body, bot) {
+    const dig = getLiveState().digits || 5, pos = bot.openPos;
+    const openHtml = pos ? `<div class="sv5-lb-open-pos">
+      <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+        <span style="font-weight:800;font-size:13px;color:${pos.dir === 'LONG' ? '#00e676' : '#ff5252'}">● ${pos.dir} LIVE</span>
+        <span>Entrada: <b>${fmtNum(pos.entryPrice, dig)}</b></span>
+        <span>SL: <b id="sv5-lb-open-sl">${pos.slPrice ? fmtNum(pos.slPrice, dig) : '—'} ${pos.trailingActive ? '(TS)' : ''}</b></span>
+        <span>TP: <b>${pos.tpPrice ? fmtNum(pos.tpPrice, dig) : '—'}</b></span>
+        <span id="sv5-lb-open-float" style="color:${pos.floatingPnl >= 0 ? '#00e676' : '#ff5252'};font-weight:700">${pos.floatingPnl >= 0 ? '+' : ''}$${fmtNum(pos.floatingPnl)} (${pos.floatingPips >= 0 ? '+' : ''}${fmtNum(pos.floatingPips, 1)}p)</span>
+      </div>
+      <button class="sv5-lb-btn sv5-lb-btn-red" id="sv5-lb-close-manual-btn">✕ Cerrar Manual</button>
+    </div>` : `<div style="padding:8px 12px;border-radius:6px;background:#1a1e29;border:1px solid #2a2e39;color:#8b949e;margin-bottom:10px">Sin posición abierta. Esperando señal confirmada al cierre de vela.</div>`;
+    const rows = bot.trades.slice().reverse().map(tr => {
+      const c = tr.pnl >= 0 ? '#00e676' : '#ff5252';
+      return `<tr><td>#${tr.id}${tr.isPreSim ? '⚡' : ''}</td><td style="color:${tr.dir === 'LONG' ? '#00e676' : '#ff5252'};font-weight:700">${tr.dir}</td><td>${fmtDate(tr.entryTime)}</td><td>${fmtDate(tr.exitTime)}</td><td>${fmtNum(tr.entryPrice, dig)}</td><td>${fmtNum(tr.exitPrice, dig)}</td><td>${esc(tr.reason)}</td><td>${fmtNum(tr.spreadPts, 1)}</td><td style="color:${c};font-weight:700">${tr.pnl >= 0 ? '+' : ''}$${fmtNum(tr.pnl)}</td><td style="color:${c}">${tr.pnlPct >= 0 ? '+' : ''}${fmtNum(tr.pnlPct, 2)}%</td><td>$${fmtNum(tr.balanceAfter)}</td></tr>`;
+    }).join('');
+    body.innerHTML = `${openHtml}<div style="overflow:auto;max-height:calc(100% - 62px);border:1px solid #2a2e39;border-radius:7px"><table class="sv5-lb-table"><thead><tr><th>ID</th><th>Dir</th><th>Apertura</th><th>Cierre</th><th>Entrada</th><th>Salida</th><th>Motivo</th><th>Sprd</th><th>P&L $</th><th>P&L %</th><th>Balance</th></tr></thead><tbody>${rows || '<tr><td colspan="11" style="text-align:center;color:#8b949e;padding:18px">Sin trades cerrados todavía.</td></tr>'}</tbody></table></div>`;
+    const btn = body.querySelector('#sv5-lb-close-manual-btn'); if (btn) btn.onclick = () => closeManualPosition(bot.id);
+  }
+
+  async function loadCatalog(source) {
+    state.modalSource = source;
+    let items = [];
+    try {
+      if (source === 'vault' && window.SV5BotVault && window.SV5BotVault.listBots) {
+        const res = await Promise.resolve(window.SV5BotVault.listBots());
+        items = (Array.isArray(res) ? res : []).map(b => ({ source: 'vault', sourceId: String(b.id), title: b.title || `Bot ${b.num || b.id}`, code: b.code || '', tp: +b.tp || 0, sl: +b.sl || 0, ts: +b.ts || 0, lots: +b.lots || 0.1, risk: b.risk || 'pct' }));
+      } else if (source === 'tv' && window.SV5ScriptFolders && window.SV5ScriptFolders.getItems) {
+        const res = await Promise.resolve(window.SV5ScriptFolders.getItems('strategies'));
+        items = (Array.isArray(res) ? res : []).map(it => ({ source: 'tv', sourceId: String(it.id || it.name), title: it.name || it.title || 'Estrategia TV', code: it.code || '', tp: 0, sl: 0, ts: 0, lots: 0.1, risk: 'pct' }));
+      } else if (source === 'active') {
+        items = state.bots.map(b => ({ source: 'active', sourceId: b.id, title: b.title, code: b.code, tp: b.config.tp, sl: b.config.sl, ts: b.config.ts, lots: b.config.lots, risk: b.config.riskMode, botRef: b }));
+      }
+    } catch (e) { console.error('[SV5 LiveBots] loadCatalog:', e); }
+    state.modalCatalog = items; state.modalSelectedItem = items[0] || null;
+    renderModalContent();
+  }
+
+  function renderModalContent() {
+    const modal = document.getElementById('sv5-live-bots-modal'); if (!modal) return;
+    modal.querySelectorAll('.sv5-lbm-src-btn').forEach(b => {
+      b.style.background = b.dataset.src === state.modalSource ? '#2962ff' : '#2a2e39';
+      if (b.dataset.src === 'active') b.textContent = `🟢 Bots Activos (${state.bots.length})`;
+    });
+    const q = (modal.querySelector('#sv5-lbm-search')?.value || '').toLowerCase();
+    const listEl = modal.querySelector('#sv5-lbm-list'), filtered = state.modalCatalog.filter(it => it.title.toLowerCase().includes(q));
+    if (listEl) {
+      listEl.innerHTML = filtered.length ? filtered.map((it, idx) => {
+        const sel = state.modalSelectedItem && state.modalSelectedItem.sourceId === it.sourceId && state.modalSelectedItem.source === it.source;
+        return `<div class="sv5-lbm-item ${sel ? 'selected' : ''}" data-idx="${idx}"><div><div style="font-weight:600;color:#e6edf3">${esc(it.title)}</div><div style="font-size:10.5px;color:#8b949e">${(it.code || '').split('\n').length} líneas | SL:${it.sl} TP:${it.tp} TS:${it.ts}</div></div><span style="font-size:10px;padding:2px 6px;border-radius:4px;background:#262b38;color:#9da5b4">${it.source.toUpperCase()}</span></div>`;
+      }).join('') : `<div style="padding:20px;text-align:center;color:#8b949e">Sin elementos disponibles.</div>`;
+      listEl.querySelectorAll('.sv5-lbm-item').forEach(el => { el.onclick = () => { state.modalSelectedItem = filtered[+el.dataset.idx]; renderModalContent(); }; });
+    }
+    const cfgEl = modal.querySelector('#sv5-lbm-cfg'), item = state.modalSelectedItem;
+    if (!cfgEl) return;
+    if (!item) { cfgEl.innerHTML = `<div style="padding:24px;color:#8b949e;text-align:center">Selecciona un Bot o Estrategia TV.</div>`; return; }
+
+    if (item.source === 'active' && item.botRef) {
+      const b = item.botRef, st = computeStats(b);
+      cfgEl.innerHTML = `<div class="sv5-lb-card"><h4>${esc(b.title)}</h4><div style="font-size:11.5px;color:#8b949e;margin-bottom:10px">${esc(b.symbol)} ${esc(b.tf)} | ${b.mode === 'presim' ? 'Pre-Sim + Live' : 'Live Puro'}</div><div style="margin-bottom:12px">Bal: <b>$${fmtNum(st.balance)}</b> | Eq: <b>$${fmtNum(st.equity)}</b> | Ops: <b>${st.total}</b></div><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="sv5-lb-btn sv5-lb-btn-blue" id="sv5-lbm-focus">📊 Ver Panel</button><button class="sv5-lb-btn sv5-lb-btn-gray" id="sv5-lbm-toggle">${b.active ? '⏸ Pausar' : '▶ Reanudar'}</button><button class="sv5-lb-btn sv5-lb-btn-gray" id="sv5-lbm-reset">🧹 Reiniciar</button><button class="sv5-lb-btn sv5-lb-btn-red" id="sv5-lbm-remove">🗑 Eliminar</button></div></div>`;
+      cfgEl.querySelector('#sv5-lbm-focus').onclick = () => { selectBot(b.id); closeModal(); if (state.dockMode === 'hidden') setDockMode('normal'); };
+      cfgEl.querySelector('#sv5-lbm-toggle').onclick = () => { b.active = !b.active; saveState(); updateBadge(); loadCatalog('active'); renderDock(); };
+      cfgEl.querySelector('#sv5-lbm-reset').onclick = () => { resetBotSession(b.id); loadCatalog('active'); };
+      cfgEl.querySelector('#sv5-lbm-remove').onclick = () => { removeBot(b.id); loadCatalog('active'); };
+      return;
+    }
+
+    const rOpts = ['pct', 'pct_0.5', 'pct_1', 'pct_2', 'pct_3', 'fixed'];
+    const rLabels = { pct: 'Riesgo 1.5% (M3)', 'pct_0.5': 'Riesgo 0.5%', pct_1: 'Riesgo 1.0%', pct_2: 'Riesgo 2.0%', pct_3: 'Riesgo 3.0%', fixed: 'Lotes Fijos' };
+    const curRisk = rOpts.includes(item.risk) ? item.risk : 'pct';
+    cfgEl.innerHTML = `<div class="sv5-lb-card"><h4>⚙ Configuración Paper Live Aislada</h4><div style="font-size:11.5px;color:#60a5fa;margin-bottom:6px;font-weight:600">${esc(item.title)}</div>
+      <div class="sv5-lbm-form-grid">
+        <div class="sv5-lbm-field"><label>Capital Inicial ($)</label><input id="sv5-cfg-cap" type="number" value="10000" min="100" step="100"></div>
+        <div class="sv5-lbm-field"><label>Modo Riesgo</label><select id="sv5-cfg-risk">${rOpts.map(r => `<option value="${r}" ${r === curRisk ? 'selected' : ''}>${rLabels[r]}</option>`).join('')}</select></div>
+        <div class="sv5-lbm-field"><label>Stop Loss (pips)</label><input id="sv5-cfg-sl" type="number" value="${item.sl}" min="0" step="1"></div>
+        <div class="sv5-lbm-field"><label>Take Profit (pips)</label><input id="sv5-cfg-tp" type="number" value="${item.tp}" min="0" step="1"></div>
+        <div class="sv5-lbm-field"><label>Trailing Stop (pips)</label><input id="sv5-cfg-ts" type="number" value="${item.ts}" min="0" step="1"></div>
+        <div class="sv5-lbm-field"><label>Lotes Fijos</label><input id="sv5-cfg-lots" type="number" value="${item.lots}" min="0.01" step="0.01"></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;margin:8px 0 12px;cursor:pointer"><input id="sv5-cfg-ema200" type="checkbox" checked> Filtro Tendencia EMA 200 (Paridad M3)</label>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button class="sv5-lb-btn sv5-lb-btn-green" id="sv5-start-live-pure" style="padding:8px">▶ Live Puro (desde 0)</button>
+        <button class="sv5-lb-btn sv5-lb-btn-blue" id="sv5-start-presim" style="padding:8px">⚡ Pre-Simular Velas Live + Live</button>
+      </div></div>`;
+    const launch = mode => {
+      startBot(item, {
+        initialCapital: Math.max(100, +cfgEl.querySelector('#sv5-cfg-cap').value || 10000),
+        riskMode: cfgEl.querySelector('#sv5-cfg-risk').value || 'pct',
+        sl: Math.max(0, +cfgEl.querySelector('#sv5-cfg-sl').value || 0),
+        tp: Math.max(0, +cfgEl.querySelector('#sv5-cfg-tp').value || 0),
+        ts: Math.max(0, +cfgEl.querySelector('#sv5-cfg-ts').value || 0),
+        lots: Math.max(0.01, +cfgEl.querySelector('#sv5-cfg-lots').value || 0.1),
+        useTrendEMA200: !!cfgEl.querySelector('#sv5-cfg-ema200').checked
+      }, mode);
+      closeModal();
+    };
+    cfgEl.querySelector('#sv5-start-live-pure').onclick = () => launch('pure');
+    cfgEl.querySelector('#sv5-start-presim').onclick = () => launch('presim');
+  }
+
+  function startBot(item, cfg, mode) {
+    const ls = getLiveState(), candles = getLiveCandles();
+    const lastClosed = candles.length >= 2 ? candles[candles.length - 2] : candles[candles.length - 1];
+    const bot = {
+      id: 'lb_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), source: item.source, sourceId: item.sourceId,
+      title: item.title, code: item.code, mode, symbol: ls.symbol || 'EURUSD', tf: ls.tf || 'M15', config: cfg, active: true,
+      balance: cfg.initialCapital, openPos: null, trades: [], lastEvaluatedBarTime: lastClosed ? lastClosed.time : 0,
+      lastExitBarCount: -999, barCounter: 0, spreadSum: 0, spreadCount: 0, startedAt: Math.floor(Date.now() / 1000), lastError: null
+    };
+    if (mode === 'presim') runPreSimulation(bot, candles);
+    state.bots.push(bot); state.selectedBotId = bot.id;
+    saveState(); updateBadge(); syncChartOverlays();
+    if (state.dockMode === 'hidden') setDockMode('normal'); else renderDock();
+    emit('bot_selected', bot);
+  }
+
+  function selectBot(botId) { state.selectedBotId = botId; saveState(); syncChartOverlays(); renderDock(); emit('bot_selected', getSelectedBot()); }
+  function closeManualPosition(botId) {
+    const bot = state.bots.find(b => b.id === botId); if (!bot || !bot.openPos) return;
+    const ls = getLiveState(), candles = getLiveCandles(), lastC = candles.length ? candles[candles.length - 1].close : bot.openPos.entryPrice;
+    closePosition(bot, bot.openPos.dir === 'LONG' ? (ls.bid || lastC) : (ls.ask || lastC), Math.floor(Date.now() / 1000), 'MANUAL', bot.barCounter);
+    saveState(); syncChartOverlays(); renderDock();
+  }
+  function resetBotSession(botId) {
+    const bot = state.bots.find(b => b.id === botId); if (!bot) return;
+    const c = getLiveCandles(), lc = c.length >= 2 ? c[c.length - 2] : c[c.length - 1];
+    Object.assign(bot, { balance: bot.config.initialCapital, openPos: null, trades: [], spreadSum: 0, spreadCount: 0, lastError: null, startedAt: Math.floor(Date.now() / 1000), lastEvaluatedBarTime: lc ? lc.time : 0, barCounter: 0, lastExitBarCount: -999 });
+    saveState(); syncChartOverlays(); renderDock();
+  }
+  function removeBot(botId) {
+    state.bots = state.bots.filter(b => b.id !== botId);
+    if (state.selectedBotId === botId) state.selectedBotId = state.bots[0] ? state.bots[0].id : null;
+    saveState(); updateBadge(); syncChartOverlays(); renderDock();
+  }
+  function importSessionJSON(data) {
+    if (!data || typeof data !== 'object') return false;
+    const target = data.botId ? state.bots.find(b => b.id === data.botId) : getSelectedBot();
+    if (target && Array.isArray(data.trades)) {
+      target.trades = data.trades.slice();
+      target.balance = Number.isFinite(+data.balance) ? +data.balance : ((+target.config.initialCapital || 10000) + target.trades.reduce((a, t) => a + (+t.pnl || 0), 0));
+      saveState(); syncChartOverlays(); renderDock(); emit('bot_updated', target); return true;
+    }
+    if (data.bot && data.bot.title && Array.isArray(data.bot.trades)) {
+      const nb = { ...data.bot, id: 'lb_imp_' + Date.now(), active: false, openPos: null };
+      state.bots.push(nb); state.selectedBotId = nb.id;
+      saveState(); updateBadge(); syncChartOverlays(); renderDock(); emit('bot_selected', nb); return true;
+    }
+    return false;
+  }
+
+  function openModal() {
+    if (!document.getElementById('sv5-live-bots-modal')) {
+      const m = document.createElement('div'); m.id = 'sv5-live-bots-modal';
+      m.innerHTML = `<div class="sv5-lbm-box"><div class="sv5-lbm-head"><div style="font-weight:700;font-size:14px">🤖 Bots Paper Live — Selector Dual</div><button class="sv5-lbd-winbtn" id="sv5-lbm-close">✕</button></div><div style="display:flex;gap:8px;padding:10px 14px 0;flex-wrap:wrap;align-items:center"><button class="sv5-lb-btn sv5-lbm-src-btn" data-src="vault">🏦 SV5 Bot Vault</button><button class="sv5-lb-btn sv5-lbm-src-btn" data-src="tv">📁 Carpeta TV Estrategias</button><button class="sv5-lb-btn sv5-lbm-src-btn" data-src="active">🟢 Bots Activos</button><input id="sv5-lbm-search" placeholder="🔍 Filtrar..." style="margin-left:auto;background:#0d1117;border:1px solid #363c4e;color:#e6edf3;border-radius:5px;padding:5px 9px;font-size:12px;width:190px"></div><div class="sv5-lbm-body"><div class="sv5-lbm-list" id="sv5-lbm-list"></div><div id="sv5-lbm-cfg"></div></div></div>`;
+      document.body.appendChild(m);
+      m.onclick = e => { if (e.target === m) closeModal(); };
+      m.querySelector('#sv5-lbm-close').onclick = closeModal;
+      m.querySelectorAll('.sv5-lbm-src-btn').forEach(btn => { btn.onclick = () => loadCatalog(btn.dataset.src); });
+      m.querySelector('#sv5-lbm-search').oninput = renderModalContent;
+    }
+    state.modalOpen = true;
+    document.getElementById('sv5-live-bots-modal').classList.add('open');
+    loadCatalog(state.modalSource || 'vault');
+  }
+  function closeModal() { state.modalOpen = false; const m = document.getElementById('sv5-live-bots-modal'); if (m) m.classList.remove('open'); }
+
+  function mountIntoLiveOverlay() {
+    const overlay = document.getElementById('sv5-mt5live-overlay'); if (!overlay) return false;
+    injectStyles();
+    if (!document.getElementById('sv5-live-bots-btn')) {
+      const btn = document.createElement('button'); btn.id = 'sv5-live-bots-btn'; btn.type = 'button';
+      btn.innerHTML = `🤖 Bots Paper Live <span class="sv5-lb-badge">0</span>`;
+      btn.onclick = () => { if (state.bots.length && state.dockMode === 'hidden') setDockMode('normal'); openModal(); };
+      const anchor = document.getElementById('sv5-live-ind-btn'), fb = document.getElementById('sv5-live-close-btn');
+      if (anchor && anchor.parentNode) anchor.insertAdjacentElement('afterend', btn);
+      else if (fb && fb.parentNode) fb.insertAdjacentElement('beforebegin', btn);
+    }
+    if (!document.getElementById('sv5-live-bot-dock')) {
+      const dock = document.createElement('div'); dock.id = 'sv5-live-bot-dock';
+      dock.innerHTML = `<div id="sv5-live-bot-resizer" title="Arrastrar para redimensionar"></div>
+        <div class="sv5-lbd-header">
+          <div class="sv5-lbd-left"><select id="sv5-lbd-bot-select" class="sv5-lbd-select"></select><span id="sv5-lbd-status-pill" class="sv5-lbd-pill">SIN BOTS</span><button class="sv5-lbd-winbtn" id="sv5-lbd-add-btn" style="width:auto;padding:0 7px">+ Bot</button></div>
+          <div class="sv5-lbd-tabs"><button class="sv5-lbd-tab active" data-tab="summary">📊 Resumen, Curva & MT5</button><button class="sv5-lbd-tab" data-tab="trades">📈 Trades</button><button class="sv5-lbd-tab" data-tab="periods">📅 Sem / Mes / Año</button><button class="sv5-lbd-tab" data-tab="archive">📁 Archivo & Export</button></div>
+          <div class="sv5-lbd-right"><span id="sv5-lbd-quick-stats" style="font-size:11px;display:flex;gap:8px;margin-right:4px"></span><button class="sv5-lbd-winbtn" data-mode="min" title="Minimizar">▾</button><button class="sv5-lbd-winbtn" data-mode="normal" title="Normal">◫</button><button class="sv5-lbd-winbtn" data-mode="max" title="Maximizar">⛶</button><button class="sv5-lbd-winbtn" data-mode="hidden" title="Ocultar">✕</button></div>
+        </div><div class="sv5-lbd-body"></div>`;
+      const footer = overlay.querySelector('.sv5-live-footer');
+      if (footer) overlay.insertBefore(dock, footer); else overlay.appendChild(dock);
+      dock.querySelector('#sv5-lbd-bot-select').onchange = e => selectBot(e.target.value);
+      dock.querySelector('#sv5-lbd-add-btn').onclick = openModal;
+      dock.querySelectorAll('.sv5-lbd-tab').forEach(t => { t.onclick = () => { state.activeTab = t.dataset.tab; if (state.dockMode === 'min') setDockMode('normal'); else renderDock(); }; });
+      dock.querySelectorAll('.sv5-lbd-winbtn[data-mode]').forEach(b => { b.onclick = () => setDockMode(b.dataset.mode); });
+      dock.querySelector('#sv5-live-bot-resizer').onmousedown = e => {
+        if (state.dockMode !== 'normal') return; e.preventDefault();
+        const sy = e.clientY, sh = dock.getBoundingClientRect().height;
+        const mv = ev => { state.dockHeight = Math.max(160, Math.min(Math.floor(window.innerHeight * 0.78), Math.round(sh + sy - ev.clientY))); dock.style.height = state.dockHeight + 'px'; triggerChartAndIndicatorsResize(); };
+        const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); saveState(); renderDock(); };
+        window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+      };
+    }
+    updateBadge();
+    if (state.bots.length && state.dockMode !== 'hidden') setDockMode(state.dockMode);
+    return true;
+  }
+
+  function bindLiveEvents() {
+    const api = getLiveAPI();
+    if (!api || typeof api.on !== 'function' || api.__sv5BotsBound) return;
+    api.__sv5BotsBound = true;
+    api.on('bar_closed', onLiveBarClosed);
+    api.on('bar_update', onLiveTick);
+    api.on('status', () => { mountIntoLiveOverlay(); onLiveTick(); });
+    api.on('candles_changed', syncChartOverlays);
+  }
+
+  function init() {
+    loadState(); mountIntoLiveOverlay(); bindLiveEvents();
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      new MutationObserver(() => { if (!document.getElementById('sv5-live-bot-dock')) mountIntoLiveOverlay(); bindLiveEvents(); }).observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  window.SV5MT5LiveBots = {
+    openModal, closeModal, setDockMode, getActiveBots: () => state.bots.slice(), getSelectedBot, selectBot,
+    closeManualPosition, resetBotSession, removeBot, computeStats, refreshDock: renderDock, importSessionJSON,
+    registerTabExtension: (k, fn) => { tabExtensions[k] = fn; if (state.activeTab === k && state.dockMode !== 'hidden') renderDock(); },
+    on: (ev, fn) => { if (listeners[ev]) listeners[ev].add(fn); },
+    off: (ev, fn) => { if (listeners[ev]) listeners[ev].delete(fn); }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+  const optArc = state.archives.map(a => `<option value="${esc(a.id)}" ${state.exportTarget === a.id ? 'selected' : ''}>📁 ${esc(a.month)} · ${esc(a.botTitle)} (${esc(a.symbol)} ${esc(a.tf)} · ${(a.trades || []).length} ops)</option>`).join('');
+
+    const treeHTML = years.length ? years.map(yr => {
+      const list = byYear.get(yr), open = !!state.expandedYears[yr];
+      const yPnl = list.reduce((s, a) => s + Number((a.stats && a.stats.netProfit) || 0), 0), yOps = list.reduce((s, a) => s + (a.trades ? a.trades.length : 0), 0);
+      const moHTML = open ? list.map(a => {
+        const st = a.stats || computeSubsetStats(a.trades, a.initialCapital, a.config);
+        const wks = Array.isArray(a.weeks) && a.weeks.length ? a.weeks : groupPeriods(a.trades, st.initCap).weekly;
+        const det = state.expandedDetailId === a.id;
+        return `<div class="sv5-lba-mo"><div class="sv5-lba-mot"><div class="sv5-lba-grp">` +
+          `<b style="font-size:13px;color:#f8fafc">📅 ${esc(a.month)}</b><span class="sv5-lba-pill">${esc(a.botTitle)} · ${esc(a.symbol)} ${esc(a.tf)}</span>` +
+          `<span class="sv5-lba-pill ${a.autoArchived ? 'sv5-lba-pauto' : ''}">${a.autoArchived ? '⚡ Auto' : '📦 Manual'}</span>` +
+          `<span class="sv5-lba-pill">${st.total} ops · WR ${st.winRate.toFixed(1)}% · PF ${st.profitFactor >= 99 ? '∞' : st.profitFactor.toFixed(2)}</span>` +
+          `<span class="sv5-lba-pill ${st.netProfit >= 0 ? 'sv5-lba-ppos' : 'sv5-lba-pneg'}">${fmtUsd(st.netProfit)} (${fmtPct(st.returnPct)})</span>` +
+          `<span class="sv5-lba-pill">DD -${st.maxDDPct.toFixed(2)}%</span></div><div class="sv5-lba-grp">` +
+          `<button class="sv5-lb-btn sv5-lb-btn-gray" data-act="det" data-id="${esc(a.id)}">${det ? '▲ Ocultar' : '👁️ Ver detalle'}</button>` +
+          `<button class="sv5-lb-btn sv5-lb-btn-blue" data-act="exp" data-id="${esc(a.id)}">📥 Exportar</button>` +
+          `<button class="sv5-lb-btn sv5-lb-btn-red" data-act="del" data-id="${esc(a.id)}" title="Eliminar archivo">🗑️</button></div></div>` +
+          `<div class="sv5-lba-wkgrid">${wks.map(w => `<div class="sv5-lba-wk"><span><b>${esc(w.shortLabel)}</b> <span class="sv5-lba-mut" style="font-family:monospace">${esc(w.start.slice(5))}→${esc(w.end.slice(5))}</span></span><span class="${w.pnl >= 0 ? 'sv5-lba-pos' : 'sv5-lba-neg'}">${fmtPct(w.pct)} (${fmtUsd(w.pnl)})</span></div>`).join('')}</div>` +
+          (det ? `<div class="sv5-lba-det"><div class="sv5-lb-kpi-grid" style="margin-bottom:8px">` +
+            `<div class="sv5-lb-kpi"><span>Cap. Inicial</span><b>${fmtMoney(st.initCap)}</b></div><div class="sv5-lb-kpi"><span>Balance Final</span><b>${fmtMoney(st.balance)}</b></div>` +
+            `<div class="sv5-lb-kpi"><span>Expectativa</span><b>${fmtUsd(st.expectancy)}</b></div><div class="sv5-lb-kpi"><span>Sharpe / Sortino</span><b>${st.sharpe.toFixed(2)} / ${st.sortino.toFixed(2)}</b></div>` +
+            `<div class="sv5-lb-kpi"><span>Racha Max G/P</span><b>${st.maxWinStreak} / ${st.maxLossStreak}</b></div><div class="sv5-lb-kpi"><span>Veredicto MT5</span><b style="color:${st.mt5.verdict.color}">${esc(st.mt5.verdict.label)}</b></div></div>` +
+            `<div class="sv5-lba-tbl"><table class="sv5-lb-table"><thead><tr><th>#</th><th>Dir</th><th>Entrada UTC</th><th>Salida UTC</th><th>Pips</th><th>P&amp;L $</th><th>Motivo</th></tr></thead><tbody>` +
+            (a.trades || []).map((t, i) => `<tr><td>${i + 1}</td><td>${esc(t.dir)}</td><td style="font-family:monospace">${esc(fmtDT(t.entryTime))}</td><td style="font-family:monospace">${esc(fmtDT(t.exitTime))}</td><td>${Number(t.pips || 0).toFixed(1)}</td><td class="${Number(t.pnl) >= 0 ? 'sv5-lba-pos' : 'sv5-lba-neg'}">${fmtUsd(t.pnl)}</td><td>${esc(t.reason || '')}</td></tr>`).join('') +
+            '</tbody></table></div></div>' : '') + '</div>';
+      }).join('') : '';
+      return `<div class="sv5-lba-yr"><div class="sv5-lba-yrh" data-yr="${esc(yr)}"><span>${open ? '📂' : '📁'} Año ${esc(yr)} <span class="sv5-lba-mut" style="font-weight:400">(${list.length} mes(es) · ${yOps} ops)</span></span><span class="${yPnl >= 0 ? 'sv5-lba-pos' : 'sv5-lba-neg'}">${fmtUsd(yPnl)} ${open ? '▾' : '▸'}</span></div>${moHTML}</div>`;
+    }).join('') : `<div class="sv5-lb-card" style="text-align:center;padding:20px;color:#94a3b8">Carpeta vacía en IndexedDB (<code>${DB_NAME}</code>). Al cerrarse un trade en un mes nuevo el mes completado se archiva automáticamente, o pulsa <b>"📦 Archivar Mes Actual"</b>.</div>`;
+
+    bodyEl.innerHTML = `<div class="sv5-lba-wrap">
+      ${state.toastMsg ? `<div class="sv5-lba-toast sv5-lba-t${state.toastType}">${esc(state.toastMsg)}</div>` : ''}
+      <div class="sv5-lba-bar">
+        <div class="sv5-lba-grp"><b>📁 Archivo Mensual IndexedDB</b><span class="sv5-lba-pill">${state.archives.length} mes(es)</span></div>
+        <div class="sv5-lba-grp">
+          <button id="sv5-lba-acurr" class="sv5-lb-btn sv5-lb-btn-green" ${!bot ? 'disabled' : ''}>📦 Archivar Mes Actual</button>
+          ${botMonths.length > 1 ? `<button id="sv5-lba-aall" class="sv5-lb-btn sv5-lb-btn-blue">📦 Archivar Todos (${botMonths.length})</button>` : ''}
+          <button id="sv5-lba-rel" class="sv5-lb-btn sv5-lb-btn-gray">🔄 Recargar DB</button>
+        </div>
+      </div>
+      <div class="sv5-lb-card">
+        <div class="sv5-lba-hdr"><span>📥 Centro de Exportación Multi-Formato &amp; Respaldo JSON</span><span class="sv5-lba-mut">Sesión Actual o Mes Archivado</span></div>
+        <div class="sv5-lba-grp" style="margin-bottom:8px">
+          <select id="sv5-lba-etgt" class="sv5-lba-sel" style="min-width:250px">${optLive}${optArc}</select>
+          <button id="sv5-lba-epdf" class="sv5-lb-btn sv5-lb-btn-red">📄 PDF Institucional</button>
+          <button id="sv5-lba-ecsv" class="sv5-lb-btn sv5-lb-btn-green">📊 CSV</button>
+          <button id="sv5-lba-ehtm" class="sv5-lb-btn sv5-lb-btn-blue">🌐 HTML Offline</button>
+          <button id="sv5-lba-ejsn" class="sv5-lb-btn sv5-lb-btn-gray">🧩 Respaldo JSON</button>
+        </div>
+        <div class="sv5-lba-grp">
+          <button id="sv5-lba-ibot" class="sv5-lb-btn sv5-lb-btn-gray">📥 Restaurar JSON → Bot Activo</button>
+          <button id="sv5-lba-iarc" class="sv5-lb-btn sv5-lb-btn-gray">📥 Importar JSON → Carpeta Archivo</button>
+          <input id="sv5-lba-fbot" type="file" accept=".json,application/json" style="display:none">
+          <input id="sv5-lba-farc" type="file" accept=".json,application/json" style="display:none">
+        </div>
+      </div>
+      ${treeHTML}
+    </div>`;
+
+    const bCurr = bodyEl.querySelector('#sv5-lba-acurr'), bAll = bodyEl.querySelector('#sv5-lba-aall');
+    if (bCurr) bCurr.addEventListener('click', async () => {
+      if (!bot || !botMonths.length) return showToast('El bot activo no tiene operaciones cerradas para archivar.', 'err');
+      const rec = await archiveBotMonth(bot, botMonths[botMonths.length - 1], false);
+      if (rec) { state.expandedYears[rec.year] = true; showToast(`📦 Mes ${rec.month} (${rec.trades.length} ops) archivado.`, 'ok'); }
+    });
+    if (bAll) bAll.addEventListener('click', async () => {
+      let c = 0; for (const ym of botMonths) { const r = await archiveBotMonth(bot, ym, false); if (r) { state.expandedYears[r.year] = true; c++; } }
+      showToast(`📦 ${c} mes(es) archivado(s) en IndexedDB.`, 'ok');
+    });
+    bodyEl.querySelector('#sv5-lba-rel').addEventListener('click', async () => { await reloadArchives(true); showToast(`🔄 Sincronizado (${state.archives.length} archivos).`, 'info'); });
+
+    const eSel = bodyEl.querySelector('#sv5-lba-etgt'); if (eSel) eSel.addEventListener('change', () => { state.exportTarget = eSel.value; });
+    const getDS = () => resolveDataset(state.exportTarget, bot, stats);
+    bodyEl.querySelector('#sv5-lba-epdf').addEventListener('click', () => exportPDF(getDS()));
+    bodyEl.querySelector('#sv5-lba-ecsv').addEventListener('click', () => exportCSV(getDS()));
+    bodyEl.querySelector('#sv5-lba-ehtm').addEventListener('click', () => exportHTML(getDS()));
+    bodyEl.querySelector('#sv5-lba-ejsn').addEventListener('click', () => exportJSON(getDS()));
+
+    const fBot = bodyEl.querySelector('#sv5-lba-fbot'), fArc = bodyEl.querySelector('#sv5-lba-farc');
+    bodyEl.querySelector('#sv5-lba-ibot').addEventListener('click', () => fBot.click());
+    bodyEl.querySelector('#sv5-lba-iarc').addEventListener('click', () => fArc.click());
+    fBot.addEventListener('change', () => { if (fBot.files[0]) restoreJSONFile(fBot.files[0], 'bot'); fBot.value = ''; });
+    fArc.addEventListener('change', () => { if (fArc.files[0]) restoreJSONFile(fArc.files[0], 'archive'); fArc.value = ''; });
+
+    bodyEl.querySelectorAll('.sv5-lba-yrh').forEach(h => h.addEventListener('click', () => {
+      const y = h.getAttribute('data-yr'); state.expandedYears[y] = !state.expandedYears[y]; renderArchiveTab(bodyEl, bot, stats);
+    }));
+    bodyEl.querySelectorAll('[data-act]').forEach(btn => btn.addEventListener('click', async () => {
+      const act = btn.getAttribute('data-act'), id = btn.getAttribute('data-id');
+      if (act === 'det') { state.expandedDetailId = state.expandedDetailId === id ? null : id; renderArchiveTab(bodyEl, bot, stats); }
+      else if (act === 'exp') { state.exportTarget = id; renderArchiveTab(bodyEl, bot, stats); showToast('📥 Archivo seleccionado en el Centro de Exportación.', 'info'); }
+      else if (act === 'del') {
+        const rec = state.archives.find(a => a.id === id);
+        if (!rec || !confirm(`¿Eliminar el archivo mensual ${rec.month} de "${rec.botTitle}"?`)) return;
+        await dbDel(id);
+        if (state.expandedDetailId === id) state.expandedDetailId = null;
+        if (state.exportTarget === id) state.exportTarget = 'LIVE';
+        if (state.periodsSource === id) state.periodsSource = 'LIVE';
+        await reloadArchives(true); showToast(`🗑️ Archivo ${rec.month} eliminado.`, 'ok');
+      }
+    }));
+  }
+
+  /* ==================== ACOPLAMIENTO SOBERANO CON L3-B1 ==================== */
+  function attachToL3B1() {
+    const api = window.SV5MT5LiveBots;
+    if (!api || typeof api.registerTabExtension !== 'function') return false;
+    injectStyles();
+    api.registerTabExtension('periods', renderPeriodsTab);
+    api.registerTabExtension('archive', renderArchiveTab);
+    api.on('trade_closed', handleTradeClosed);
+    api.on('bot_selected', () => { state.periodsSource = 'LIVE'; state.exportTarget = 'LIVE'; });
+    reloadArchives(true);
+    return true;
+  }
+
+  let tries = 0;
+  (function boot() { if (!attachToL3B1() && ++tries < 60) setTimeout(boot, 100); })();
+
+  window.SV5MT5LiveBotsAnalytics = {
+    getArchives: () => [...state.archives], reloadArchives: () => reloadArchives(true),
+    archiveBotMonth, groupPeriods, computeSubsetStats,
+    exportCSV: () => { const a = window.SV5MT5LiveBots, b = a && a.getSelectedBot(); exportCSV(resolveDataset(state.exportTarget, b, b && a.computeStats(b))); },
+    exportHTML: () => { const a = window.SV5MT5LiveBots, b = a && a.getSelectedBot(); exportHTML(resolveDataset(state.exportTarget, b, b && a.computeStats(b))); },
+    exportPDF: () => { const a = window.SV5MT5LiveBots, b = a && a.getSelectedBot(); exportPDF(resolveDataset(state.exportTarget, b, b && a.computeStats(b))); },
+    exportJSON: () => { const a = window.SV5MT5LiveBots, b = a && a.getSelectedBot(); exportJSON(resolveDataset(state.exportTarget, b, b && a.computeStats(b))); }
+  };
+})();
+</script>
 </body>
 </html>
       
