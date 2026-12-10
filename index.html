@@ -27267,16 +27267,41 @@ plotTable('bottom-right', [
             ctx.fillStyle = col;
             ctx.fillRect(x - bw * 0.5, 0, bw, plotH);
           }
-        } else if (op.type === 'fill' && op.seriesA && op.seriesB) {
-          for (let i = Math.max(1, iStart); i <= iEnd; i++) {
-            const a0 = Number(op.seriesA[i - 1]), b0 = Number(op.seriesB[i - 1]);
-            const a1 = Number(op.seriesA[i]), b1 = Number(op.seriesB[i]);
-            if (!Number.isFinite(a0) || !Number.isFinite(b0) || !Number.isFinite(a1) || !Number.isFinite(b1)) continue;
-            const x0 = xOf(i - 1), x1 = xOf(i), ya0 = yOf(a0), yb0 = yOf(b0), ya1 = yOf(a1), yb1 = yOf(b1);
-            if (x0 === null || x1 === null || ya0 === null || yb0 === null || ya1 === null || yb1 === null) continue;
-            ctx.fillStyle = op.color || (a1 >= b1 ? (op.bullColor || 'rgba(16,185,129,0.18)') : (op.bearColor || 'rgba(244,63,94,0.18)'));
-            ctx.beginPath(); ctx.moveTo(x0, ya0); ctx.lineTo(x1, ya1); ctx.lineTo(x1, yb1); ctx.lineTo(x0, yb0); ctx.closePath(); ctx.fill();
+  } else if (op.type === 'fill' && op.seriesA && op.seriesB) {
+          let ptsTop = [], ptsBot = [], segColor = null;
+          const flushFill = () => {
+            if (ptsTop.length >= 2 && segColor) {
+              ctx.beginPath();
+              ctx.moveTo(ptsTop[0].x, ptsTop[0].y);
+              for (let k = 1; k < ptsTop.length; k++) ctx.lineTo(ptsTop[k].x, ptsTop[k].y);
+              for (let k = ptsBot.length - 1; k >= 0; k--) ctx.lineTo(ptsBot[k].x, ptsBot[k].y);
+              ctx.closePath();
+              ctx.fillStyle = segColor;
+              ctx.fill();
+            }
+            ptsTop = []; ptsBot = [];
+          };
+          for (let i = Math.max(0, iStart); i <= iEnd; i++) {
+            const rawA = op.seriesA[i], rawB = op.seriesB[i];
+            if (rawA == null || rawB == null) { flushFill(); segColor = null; continue; }
+            const va = Number(rawA), vb = Number(rawB);
+            if (!Number.isFinite(va) || !Number.isFinite(vb)) { flushFill(); segColor = null; continue; }
+            const x = xOf(i), ya = yOf(va), yb = yOf(vb);
+            if (x === null || ya === null || yb === null) { flushFill(); segColor = null; continue; }
+            let col = null;
+            if (Array.isArray(op.color)) col = op.color[i];
+            else if (typeof op.color === 'string' && op.color) col = op.color;
+            else if (op.bullColor && op.bearColor) col = va >= vb ? op.bullColor : op.bearColor;
+            else col = va >= vb ? (op.bullColor || 'rgba(16,185,129,0.18)') : (op.bearColor || 'rgba(244,63,94,0.18)');
+            if (!col || typeof col !== 'string') { flushFill(); segColor = null; continue; }
+            if (segColor !== null && col !== segColor) {
+              ptsTop.push({ x, y: ya }); ptsBot.push({ x, y: yb });
+              flushFill();
+            }
+            segColor = col;
+            ptsTop.push({ x, y: ya }); ptsBot.push({ x, y: yb });
           }
+          flushFill();
         } else if (op.type === 'box') {
           const x1 = xOf(op.startIdx), x2 = op.extendRight ? plotW : xOf(op.endIdx);
           const y1 = yOf(Number(op.top)), y2 = yOf(Number(op.bottom));
