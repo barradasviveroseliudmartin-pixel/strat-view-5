@@ -27939,12 +27939,21 @@ plotTable('bottom-right', [
       const idx = Math.floor(barIdx);
       if (idx >= 0 && idx < n) signals.push({ index: idx, dir, kind: kind || 'ENTRY', id: id || '' });
     };
-    const strategy = {
+const strategy = {
       long: 'LONG', short: 'SHORT',
-      entry: (id, dir, a3, a4) => pushSig(typeof a4 === 'number' ? a4 : (typeof a3 === 'number' ? a3 : (a3 && typeof a3.bar === 'number' ? a3.bar : null)), normDir(dir), 'ENTRY', id),
-      close: (id, idx) => pushSig(idx, null, 'CLOSE', id),
+      entry: (a1, a2, a3, a4) => {
+        if (typeof a1 === 'number' && Number.isFinite(a1)) {
+          return pushSig(a1, normDir(a2), 'ENTRY', typeof a3 === 'string' ? a3 : '');
+        }
+        const barIdx = typeof a4 === 'number' ? a4 : (typeof a3 === 'number' ? a3 : (a3 && typeof a3.bar === 'number' ? a3.bar : null));
+        return pushSig(barIdx, normDir(a2), 'ENTRY', typeof a1 === 'string' ? a1 : '');
+      },
+      close: (a1, a2) => {
+        if (typeof a1 === 'number' && Number.isFinite(a1)) return pushSig(a1, null, 'CLOSE', typeof a2 === 'string' ? a2 : '');
+        return pushSig(a2, null, 'CLOSE', typeof a1 === 'string' ? a1 : '');
+      },
       close_all: idx => pushSig(idx, null, 'CLOSE', 'ALL'),
-      signal: (dir, idx) => pushSig(idx, normDir(dir), 'ENTRY', 'sig')
+      signal: (a1, a2) => (typeof a1 === 'number' && Number.isFinite(a1)) ? pushSig(a1, normDir(a2), 'ENTRY', 'sig') : pushSig(a2, normDir(a1), 'ENTRY', 'sig')
     };
     let lastMatch = 0;
     const OrderSend = (_sym, cmd, _lots, price, _slip, _sl, _tp, comment, _mag, _exp, _col, barIdx) => {
