@@ -30733,6 +30733,282 @@ const strategy = {
   else setTimeout(boot, 0);
 })();
 </script>
+  <script id="sv5-mt5-live-drawings-l41-patch">
+(function () {
+  'use strict';
+  if (window.__SV5_L41_PATCH_APPLIED) return;
+  window.__SV5_L41_PATCH_APPLIED = true;
+
+  function getPts(d) {
+    if (!d) return null;
+    if (Array.isArray(d.anchors) && d.anchors.length >= 2) return d.anchors;
+    if (Array.isArray(d.points) && d.points.length >= 2) return d.points;
+    return null;
+  }
+
+  function getTextObj(d, st) {
+    if (d && d.text && typeof d.text === 'object' && d.text.content) return d.text;
+    if (d && typeof d.text === 'string' && d.text) return { content: d.text };
+    if (st && typeof st.text === 'string' && st.text) return { content: st.text };
+    return null;
+  }
+
+  function patchTools() {
+    const D = window.SV5MT5LiveDrawings;
+    if (!D || typeof D.getTool !== 'function' || !D.geometry) return false;
+    const geom = D.geometry;
+
+    const applyPatch = (id, patch) => {
+      const orig = D.getTool(id);
+      if (!orig) return;
+      Object.assign(orig, patch);
+      const check = D.getTool(id);
+      if (check && check.draw !== patch.draw && typeof D.registerTool === 'function') {
+        const merged = Object.assign({}, orig, patch, { id });
+        if (D.registerTool.length >= 2) D.registerTool(id, merged);
+        else D.registerTool(merged);
+      }
+    };
+
+    applyPatch('base_trendline', {
+      defaultStyle: {
+        color: '#38bdf8',
+        lineWidth: 2,
+        lineStyle: 'solid',
+        fillColor: '#38bdf8',
+        fillOpacity: 0.16,
+        extendLeft: false,
+        extendRight: false,
+        showMidline: false
+      },
+      draw(ctx, d, h) {
+        const pts = getPts(d);
+        if (!pts) return;
+        const p1 = h.toXY(pts[0]), p2 = h.toXY(pts[1]);
+        if (!p1 || !p2) return;
+        const st = d.style || {};
+        const color = st.color || st.stroke || '#38bdf8';
+        const lw = Math.max(0.5, Number(st.lineWidth || st.strokeWidth || 2));
+        const seg = geom.clipExtendedLine(
+          p1.x, p1.y, p2.x, p2.y,
+          h.plotW, h.plotH,
+          !!st.extendLeft, !!st.extendRight
+        );
+        if (!seg || !Number.isFinite(seg.ax) || !Number.isFinite(seg.ay) || !Number.isFinite(seg.bx) || !Number.isFinite(seg.by)) return;
+        ctx.save();
+        ctx.strokeStyle = h.isEraserHover ? '#fb7185' : color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        ctx.setLineDash(geom.getDashPattern(st.lineStyle || 'solid', lw));
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(seg.ax, seg.ay);
+        ctx.lineTo(seg.bx, seg.by);
+        ctx.stroke();
+        if (st.showMidline) {
+          const mx = (p1.x + p2.x) * 0.5, my = (p1.y + p2.y) * 0.5;
+          ctx.setLineDash([]);
+          ctx.fillStyle = h.isEraserHover ? '#fb7185' : color;
+          ctx.beginPath();
+          ctx.arc(mx, my, Math.max(3, lw + 1), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+        const txt = getTextObj(d, st);
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, txt, (p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5, st, Math.atan2(p2.y - p1.y, p2.x - p1.x));
+        }
+      },
+      hitTest(px, py, d, h) {
+        const pts = getPts(d);
+        if (!pts) return false;
+        const p1 = h.toXY(pts[0]), p2 = h.toXY(pts[1]);
+        if (!p1 || !p2) return false;
+        const st = d.style || {};
+        const lw = Math.max(1, Number(st.lineWidth || st.strokeWidth || 2));
+        const seg = geom.clipExtendedLine(
+          p1.x, p1.y, p2.x, p2.y,
+          h.plotW, h.plotH,
+          !!st.extendLeft, !!st.extendRight
+        );
+        if (!seg || !Number.isFinite(seg.ax) || !Number.isFinite(seg.bx)) return false;
+        const tol = Math.max(7, lw * 0.5 + 5);
+        return geom.distToSegment(px, py, seg.ax, seg.ay, seg.bx, seg.by) <= tol;
+      }
+    });
+
+    applyPatch('base_rect', {
+      defaultStyle: {
+        color: '#2962ff',
+        lineWidth: 2,
+        lineStyle: 'solid',
+        fillColor: '#2962ff',
+        fillOpacity: 0.16,
+        extendLeft: false,
+        extendRight: false,
+        showMidline: false
+      },
+      draw(ctx, d, h) {
+        const pts = getPts(d);
+        if (!pts) return;
+        const p1 = h.toXY(pts[0]), p2 = h.toXY(pts[1]);
+        if (!p1 || !p2) return;
+        const st = d.style || {};
+        const color = st.color || st.stroke || '#2962ff';
+        const fillColor = st.fillColor || st.fill || color;
+        const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.16;
+        const lw = Math.max(0.5, Number(st.lineWidth || st.strokeWidth || 2));
+        let x1 = Math.min(p1.x, p2.x), x2 = Math.max(p1.x, p2.x);
+        const y1 = Math.min(p1.y, p2.y), y2 = Math.max(p1.y, p2.y);
+        if (st.extendLeft) x1 = (h.plotLeft || 0) - 2;
+        if (st.extendRight) x2 = h.plotW + 2;
+        const rw = Math.max(1, x2 - x1), rh = Math.max(1, y2 - y1);
+        ctx.save();
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : geom.hexToRgba(fillColor, fillOp);
+          ctx.fillRect(x1, y1, rw, rh);
+        }
+        ctx.strokeStyle = h.isEraserHover ? '#fb7185' : color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.5 : 0);
+        ctx.setLineDash(geom.getDashPattern(st.lineStyle || 'solid', lw));
+        ctx.strokeRect(x1, y1, rw, rh);
+        if (st.showMidline) {
+          const midY = y1 + rh * 0.5;
+          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = Math.max(1, lw * 0.75);
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(x1, midY);
+          ctx.lineTo(x2, midY);
+          ctx.stroke();
+        }
+        ctx.restore();
+        const txt = getTextObj(d, st);
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          const hAl = txt.hAlign || st.textAlignH || 'center';
+          const vAl = txt.vAlign || st.textAlignV || 'middle';
+          const vx1 = Math.max(x1, h.plotLeft || 0), vx2 = Math.min(x2, h.plotW);
+          const tx = hAl === 'left' ? vx1 + 8 : (hAl === 'right' ? vx2 - 8 : (vx1 + vx2) * 0.5);
+          const ty = vAl === 'top' ? y1 + 14 : (vAl === 'bottom' ? y2 - 14 : y1 + rh * 0.5);
+          h.drawAnchoredText(ctx, Object.assign({}, txt, { hAlign: hAl, vAlign: 'middle' }), tx, ty, st, 0);
+        }
+      },
+      hitTest(px, py, d, h) {
+        const pts = getPts(d);
+        if (!pts) return false;
+        const p1 = h.toXY(pts[0]), p2 = h.toXY(pts[1]);
+        if (!p1 || !p2) return false;
+        const st = d.style || {};
+        let x1 = Math.min(p1.x, p2.x), x2 = Math.max(p1.x, p2.x);
+        const y1 = Math.min(p1.y, p2.y), y2 = Math.max(p1.y, p2.y);
+        if (st.extendLeft) x1 = h.plotLeft || 0;
+        if (st.extendRight) x2 = h.plotW;
+        const tol = 6;
+        const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.16;
+        if (fillOp > 0.02) {
+          return px >= x1 - tol && px <= x2 + tol && py >= y1 - tol && py <= y2 + tol;
+        }
+        const nearH = px >= x1 - tol && px <= x2 + tol && (Math.abs(py - y1) <= tol || Math.abs(py - y2) <= tol);
+        const nearV = py >= y1 - tol && py <= y2 + tol && (Math.abs(px - x1) <= tol || Math.abs(px - x2) <= tol);
+        return nearH || nearV;
+      }
+    });
+
+    if (typeof D.broadcastRender === 'function') D.broadcastRender();
+    return true;
+  }
+
+  function injectPatchStyles() {
+    if (typeof document === 'undefined' || document.getElementById('sv5-l4-drawings-l41-patch-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'sv5-l4-drawings-l41-patch-styles';
+    style.textContent = '#sv5-live-chart-stage > .sv5-l4-propsbar{top:10px;left:max(56px,calc(50% - 145px));}';
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function setupPersistentAutoMount() {
+    if (typeof document === 'undefined') return;
+    let bodyObs = null, clickArmed = false, liveBound = false;
+
+    const isMounted = () => {
+      const sb = document.getElementById('sv5-l4-sidebar');
+      const stage = document.getElementById('sv5-live-chart-stage');
+      return !!(sb && sb.isConnected && stage && stage.classList.contains('sv5-l4-has-bar'));
+    };
+
+    const cleanupWatchers = () => {
+      if (bodyObs) { try { bodyObs.disconnect(); } catch (_) {} bodyObs = null; }
+      if (clickArmed) {
+        document.removeEventListener('click', onAnyClick, true);
+        clickArmed = false;
+      }
+    };
+
+    const tryMount = () => {
+      const UI = window.SV5MT5LiveDrawingsUI;
+      if (!UI || typeof UI.mount !== 'function') return false;
+      if (isMounted()) { cleanupWatchers(); return true; }
+      if (!document.getElementById('sv5-live-chart-stage')) return false;
+      const ok = !!UI.mount();
+      if (ok && isMounted()) {
+        cleanupWatchers();
+        if (window.SV5MT5LiveDrawings && typeof window.SV5MT5LiveDrawings.broadcastRender === 'function') {
+          window.SV5MT5LiveDrawings.broadcastRender();
+        }
+        const raf = window.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+        raf(() => { try { window.dispatchEvent(new Event('resize')); } catch (_) {} });
+        return true;
+      }
+      return false;
+    };
+
+    const onAnyClick = () => {
+      setTimeout(tryMount, 60);
+      setTimeout(tryMount, 250);
+    };
+
+    const bindLiveBus = () => {
+      if (liveBound) return;
+      const live = window.SV5MT5Live;
+      if (live && typeof live.on === 'function') {
+        liveBound = true;
+        live.on('status', () => {
+          if (!isMounted()) tryMount();
+          else if (window.SV5MT5LiveDrawings && typeof window.SV5MT5LiveDrawings.broadcastRender === 'function') {
+            window.SV5MT5LiveDrawings.broadcastRender();
+          }
+        });
+      }
+    };
+
+    bindLiveBus();
+    if (tryMount()) return;
+
+    if (typeof MutationObserver === 'function' && document.body) {
+      bodyObs = new MutationObserver(() => {
+        bindLiveBus();
+        tryMount();
+      });
+      bodyObs.observe(document.body, { childList: true });
+    }
+    if (!clickArmed) {
+      clickArmed = true;
+      document.addEventListener('click', onAnyClick, { capture: true, passive: true });
+    }
+  }
+
+  function init() {
+    injectPatchStyles();
+    patchTools();
+    setupPersistentAutoMount();
+  }
+
+  if (typeof document !== 'undefined' && document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
 </body>
 </html>
       
