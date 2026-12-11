@@ -28094,11 +28094,11 @@ const strategy = {
     if (!closedBar) return;
 
     let changed = false;
-    state.bots.forEach(bot => {alBars, bot.config, ls.symbol || bot.symbol);
-      bot.lastError = res.error; if (res.error) { c
+    state.bots.forEach(bot => {
       if (!bot.active || closedBar.time <= bot.lastEvaluatedBarTime) return;
       bot.lastEvaluatedBarTime = closedBar.time; bot.barCounter = (bot.barCounter || 0) + 1;
-      const res = evaluateStratScript(bot.code, evhanged = true; return; }
+      const res = evaluateStratScript(bot.code, evalBars, bot.config, ls.symbol || bot.symbol);
+      bot.lastError = res.error; if (res.error) { changed = true; return; }
       const tIdx = evalBars.length - 1, sigs = res.signals.filter(s => s.index === tIdx);
       if (!sigs.length) return;
       const sig = sigs[sigs.length - 1], bid = ls.bid > 0 ? ls.bid : closedBar.close, ask = ls.ask > 0 ? ls.ask : closedBar.close;
