@@ -30733,7 +30733,7 @@ const strategy = {
   else setTimeout(boot, 0);
 })();
 </script>
-  <script id="sv5-mt5-live-drawings-l41-patch">
+<script id="sv5-mt5-live-drawings-l41-patch">
 (function () {
   'use strict';
   if (window.__SV5_L41_PATCH_APPLIED) return;
@@ -30751,6 +30751,44 @@ const strategy = {
     if (d && typeof d.text === 'string' && d.text) return { content: d.text };
     if (st && typeof st.text === 'string' && st.text) return { content: st.text };
     return null;
+  }
+
+  function ensureSurfaceProto(inst) {
+    if (!inst || typeof inst !== 'object') return;
+    const proto = Object.getPrototypeOf(inst);
+    const target = (proto && proto !== Object.prototype) ? proto : inst;
+    if (typeof target.applyCursorMode !== 'function') {
+      target.applyCursorMode = function applyCursorMode(toolId) {
+        if (this._destroyed) return;
+        if (toolId && toolId !== this._lastActiveTool) {
+          this._lastActiveTool = toolId;
+          this.draft = null;
+          this.downInfo = null;
+          this.zoomBox = null;
+        }
+        if (typeof this._updateCursor === 'function') this._updateCursor();
+        if (typeof this.requestRender === 'function') this.requestRender();
+      };
+    }
+  }
+
+  function patchSurfaceContract() {
+    const D = window.SV5MT5LiveDrawings;
+    if (!D) return false;
+    if (typeof D.listInstances === 'function') {
+      D.listInstances().forEach(ensureSurfaceProto);
+    }
+    if (typeof D.createInstance === 'function' && !D.createInstance.__sv5Patched) {
+      const origCreate = D.createInstance;
+      const wrapped = function (opts) {
+        const inst = origCreate.call(this, opts);
+        ensureSurfaceProto(inst);
+        return inst;
+      };
+      wrapped.__sv5Patched = true;
+      D.createInstance = wrapped;
+    }
+    return true;
   }
 
   function patchTools() {
@@ -30946,10 +30984,15 @@ const strategy = {
     const tryMount = () => {
       const UI = window.SV5MT5LiveDrawingsUI;
       if (!UI || typeof UI.mount !== 'function') return false;
-      if (isMounted()) { cleanupWatchers(); return true; }
+      if (isMounted()) {
+        patchSurfaceContract();
+        cleanupWatchers();
+        return true;
+      }
       if (!document.getElementById('sv5-live-chart-stage')) return false;
       const ok = !!UI.mount();
       if (ok && isMounted()) {
+        patchSurfaceContract();
         cleanupWatchers();
         if (window.SV5MT5LiveDrawings && typeof window.SV5MT5LiveDrawings.broadcastRender === 'function') {
           window.SV5MT5LiveDrawings.broadcastRender();
@@ -30973,8 +31016,11 @@ const strategy = {
         liveBound = true;
         live.on('status', () => {
           if (!isMounted()) tryMount();
-          else if (window.SV5MT5LiveDrawings && typeof window.SV5MT5LiveDrawings.broadcastRender === 'function') {
-            window.SV5MT5LiveDrawings.broadcastRender();
+          else {
+            patchSurfaceContract();
+            if (window.SV5MT5LiveDrawings && typeof window.SV5MT5LiveDrawings.broadcastRender === 'function') {
+              window.SV5MT5LiveDrawings.broadcastRender();
+            }
           }
         });
       }
@@ -30996,10 +31042,25 @@ const strategy = {
     }
   }
 
+  function setupResizeRedraw() {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      const D = window.SV5MT5LiveDrawings;
+      if (!D || typeof D.broadcastRender !== 'function') return;
+      const raf = window.requestAnimationFrame || ((fn) => setTimeout(fn, 16));
+      raf(() => D.broadcastRender());
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { resizeTimer = null; D.broadcastRender(); }, 140);
+    }, { passive: true });
+  }
+
   function init() {
     injectPatchStyles();
+    patchSurfaceContract();
     patchTools();
     setupPersistentAutoMount();
+    setupResizeRedraw();
   }
 
   if (typeof document !== 'undefined' && document.readyState === 'loading') {
