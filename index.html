@@ -27912,16 +27912,17 @@ plotTable('bottom-right', [
     const n = bars.length, open = new Array(n), high = new Array(n), low = new Array(n), close = new Array(n), time = new Array(n);
     for (let i = 0; i < n; i++) { open[i] = +bars[i].open; high[i] = +bars[i].high; low[i] = +bars[i].low; close[i] = +bars[i].close; time[i] = +bars[i].time; }
 
-    const ema = (p, src) => fastEMA(src || close, p);
-    const sma = (p, src) => fastSMA(src || close, p);
-    const rsi = (p, src) => fastRSI(src || close, p);
-    const bb = (p, m, src) => fastBB(src || close, p, m || 2);
+const isArrLike = x => Array.isArray(x) || ArrayBuffer.isView(x);
+    const ema = (p, src) => isArrLike(p) ? fastEMA(p, src) : fastEMA(src || close, p);
+    const sma = (p, src) => isArrLike(p) ? fastSMA(p, src) : fastSMA(src || close, p);
+    const rsi = (p, src) => isArrLike(p) ? fastRSI(p, src) : fastRSI(src || close, p);
+    const bb = (p, m, src) => isArrLike(p) ? fastBB(p, m, src || 2) : fastBB(src || close, p, m || 2);
     const atr = p => fastATR(high, low, close, p || 14);
     const atrMA = (p, mp) => fastSMA(atr(p || 14), mp || p || 14);
     const iMA = (_s, _t, p, sh, meth) => { const a = meth === 1 ? ema(p) : sma(p); return sh ? a.map((_, k) => k - sh >= 0 ? a[k - sh] : NaN) : a; };
     const iRSI = (_s, _t, p) => rsi(p);
     const iBands = (_s, _t, p, dev) => bb(p, dev || 2);
-    const gv = (x, k) => Array.isArray(x) ? x[k] : x;
+    const gv = (x, k) => isArrLike(x) ? x[k] : x;
     const crossover = (a, b, i) => i >= 1 && i < n && Number.isFinite(gv(a, i - 1)) && Number.isFinite(gv(b, i - 1)) && Number.isFinite(gv(a, i)) && Number.isFinite(gv(b, i)) && gv(a, i - 1) <= gv(b, i - 1) && gv(a, i) > gv(b, i);
     const crossunder = (a, b, i) => i >= 1 && i < n && Number.isFinite(gv(a, i - 1)) && Number.isFinite(gv(b, i - 1)) && Number.isFinite(gv(a, i)) && Number.isFinite(gv(b, i)) && gv(a, i - 1) >= gv(b, i - 1) && gv(a, i) < gv(b, i);
     const inSession = (tOrIdx, startH, endH) => {
@@ -28093,11 +28094,11 @@ const strategy = {
     if (!closedBar) return;
 
     let changed = false;
-    state.bots.forEach(bot => {
+    state.bots.forEach(bot => {alBars, bot.config, ls.symbol || bot.symbol);
+      bot.lastError = res.error; if (res.error) { c
       if (!bot.active || closedBar.time <= bot.lastEvaluatedBarTime) return;
       bot.lastEvaluatedBarTime = closedBar.time; bot.barCounter = (bot.barCounter || 0) + 1;
-      const res = evaluateStratScript(bot.code, evalBars, bot.config, ls.symbol || bot.symbol);
-      bot.lastError = res.error; if (res.error) { changed = true; return; }
+      const res = evaluateStratScript(bot.code, evhanged = true; return; }
       const tIdx = evalBars.length - 1, sigs = res.signals.filter(s => s.index === tIdx);
       if (!sigs.length) return;
       const sig = sigs[sigs.length - 1], bid = ls.bid > 0 ? ls.bid : closedBar.close, ask = ls.ask > 0 ? ls.ask : closedBar.close;
