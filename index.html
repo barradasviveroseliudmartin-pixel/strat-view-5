@@ -29106,6 +29106,1633 @@ const strategy = {
   };
 })();
 </script>
+<script id="sv5-mt5-live-drawings-core-module">
+(function initSV5MT5LiveDrawingsCore() {
+  'use strict';
+  if (window.SV5MT5LiveDrawings) return;
+
+  // ============================================================================
+  // FASE L4 — PASO L4-1 (BLOQUE 1/3): CORE + INDEXEDDB + REGISTRO DE HERRAMIENTAS
+  // 100% AISLADO A LA 2ª VENTANA MT5 LIVE · CONTRATO MULTI-INSTANCIA (L4-2..L4-9)
+  // ============================================================================
+  const DB_NAME = 'StratView5_MT5Live_Drawings_DB';
+  const DB_VERSION = 1;
+  const STORE_DRAWINGS = 'drawings_by_symbol';
+  const STORE_DEFAULTS = 'tool_defaults';
+  const PREFS_KEY = 'sv5_l4_draw_prefs_v1';
+  const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN1'];
+  const TF_SECONDS = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800, MN1: 2592000 };
+
+  const COLOR_SWATCHES = [
+    '#38bdf8', '#10b981', '#f59e0b', '#fb7185', '#a78bfa', '#e2e8f0',
+    '#22d3ee', '#f97316', '#ec4899', '#84cc16', '#ef4444', '#64748b'
+  ];
+
+  // Orden exacto de grupos TradingView de arriba hacia abajo (#1 al #8)
+  const TOOLBAR_GROUPS = [
+    {
+      id: 'cursor', order: 1, label: 'Cursor', defaultTool: 'cursor_cross',
+      icon: '<svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+      plannedNote: ''
+    },
+    {
+      id: 'lines', order: 2, label: 'Líneas de Tendencia y Canales', defaultTool: 'base_trendline',
+      icon: '<svg viewBox="0 0 24 24"><line x1="5" y1="19" x2="19" y2="5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="5" cy="19" r="2.2" fill="currentColor"/><circle cx="19" cy="5" r="2.2" fill="currentColor"/></svg>',
+      plannedNote: 'Expansión completa (13 herramientas) en Paso L4-2'
+    },
+    {
+      id: 'fib', order: 3, label: 'Fibonacci y Gann', defaultTool: null,
+      icon: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h16M4 15h16M4 19h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="7" cy="6" r="1.6" fill="currentColor"/><circle cx="17" cy="19" r="1.6" fill="currentColor"/></svg>',
+      plannedNote: 'Se activa en Paso L4-3 (Fib, Tridentes, Gann)'
+    },
+    {
+      id: 'patterns', order: 4, label: 'Patrones Armónicos, Elliott y Ciclos', defaultTool: null,
+      icon: '<svg viewBox="0 0 24 24"><polyline points="3,17 8,7 13,14 17,6 21,16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="7" r="1.7" fill="currentColor"/><circle cx="17" cy="6" r="1.7" fill="currentColor"/></svg>',
+      plannedNote: 'Se activa en Paso L4-4 (XABCD, Elliott, Ciclos)'
+    },
+    {
+      id: 'prediction', order: 5, label: 'Predicción, Posiciones RR y Volumen', defaultTool: null,
+      icon: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="6" rx="1" fill="rgba(16,185,129,0.28)" stroke="currentColor" stroke-width="1.5"/><rect x="4" y="13" width="16" height="6" rx="1" fill="rgba(251,113,133,0.28)" stroke="currentColor" stroke-width="1.5"/><line x1="3" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="1.6"/></svg>',
+      plannedNote: 'Se activa en Paso L4-5 (Long/Short RR, VWAP, FRVP)'
+    },
+    {
+      id: 'shapes', order: 6, label: 'Formas Geométricas y Pincel', defaultTool: 'base_rect',
+      icon: '<svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="4" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="18" r="1.8" fill="currentColor"/></svg>',
+      plannedNote: 'Expansión completa (Pincel, OB/FVG, Formas) en Paso L4-6'
+    },
+    {
+      id: 'text', order: 7, label: 'Texto y Anotaciones', defaultTool: null,
+      icon: '<svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M9 19h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+      plannedNote: 'Se activa en Paso L4-7 (Texto, Callout, Tablas)'
+    },
+    {
+      id: 'icons', order: 8, label: 'Iconos y Marcadores', defaultTool: null,
+      icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="9.2" cy="10" r="1.2" fill="currentColor"/><circle cx="14.8" cy="10" r="1.2" fill="currentColor"/><path d="M8.5 14.5c1 1.6 2.2 2.2 3.5 2.2s2.5-.6 3.5-2.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+      plannedNote: 'Se activa en Paso L4-7 (Paleta de Iconos + Árbol)'
+    }
+  ];
+
+  // ============================================================================
+  // 1. UTILIDADES GEOMETRICAS Y FORMATO (REUTILIZABLES POR L4-2..L4-7)
+  // ============================================================================
+  const geom = {
+    uid: () => 'drw_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8),
+    clamp: (v, a, b) => Math.max(a, Math.min(b, v)),
+    dist: (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1),
+    distToSegment(px, py, x1, y1, x2, y2) {
+      const dx = x2 - x1, dy = y2 - y1, lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    },
+    distToInfiniteLine(px, py, x1, y1, x2, y2, extendLeft, extendRight) {
+      const dx = x2 - x1, dy = y2 - y1, lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+      let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+      if (!extendLeft) t = Math.max(0, t);
+      if (!extendRight) t = Math.min(1, t);
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    },
+    pointInRect(px, py, x1, y1, x2, y2, pad) {
+      const p = pad || 0;
+      return px >= Math.min(x1, x2) - p && px <= Math.max(x1, x2) + p &&
+             py >= Math.min(y1, y2) - p && py <= Math.max(y1, y2) + p;
+    },
+    hexToRgba(hex, alpha) {
+      const a = typeof alpha === 'number' ? Math.max(0, Math.min(1, alpha)) : 1;
+      if (!hex || typeof hex !== 'string') return `rgba(56,189,248,${a})`;
+      const c = hex.trim().replace('#', '');
+      if (c.length === 3) {
+        return `rgba(${parseInt(c[0]+c[0],16)},${parseInt(c[1]+c[1],16)},${parseInt(c[2]+c[2],16)},${a})`;
+      }
+      if (c.length === 6) {
+        return `rgba(${parseInt(c.slice(0,2),16)},${parseInt(c.slice(2,4),16)},${parseInt(c.slice(4,6),16)},${a})`;
+      }
+      return hex;
+    },
+    getDashPattern(lineStyle, width) {
+      const w = Math.max(1, Number(width) || 1);
+      if (lineStyle === 'dashed') return [Math.max(6, w * 4), Math.max(4, w * 2.5)];
+      if (lineStyle === 'dotted') return [Math.max(1.5, w * 1.1), Math.max(3.5, w * 2.4)];
+      return [];
+    },
+    fmtPrice(val, digits) {
+      if (typeof val !== 'number' || !Number.isFinite(val)) return '--';
+      return val.toFixed(Number.isFinite(digits) ? Math.max(0, Math.min(8, digits)) : 5);
+    },
+    calcPips(deltaPrice, digits) {
+      const d = Number.isFinite(digits) ? digits : 5;
+      let pip = 0.0001;
+      if (d === 5 || d === 4) pip = 0.0001;
+      else if (d === 3 || d === 2) pip = 0.01;
+      else if (d === 1) pip = 0.1;
+      else if (d === 0) pip = 1;
+      else pip = Math.pow(10, -(d - 1));
+      return deltaPrice / pip;
+    },
+    fmtDuration(sec) {
+      const abs = Math.abs(Math.round(sec || 0));
+      if (abs < 60) return abs + 's';
+      const d = Math.floor(abs / 86400), h = Math.floor((abs % 86400) / 3600), m = Math.floor((abs % 3600) / 60);
+      if (d > 0) return `${d}d ${h}h`;
+      if (h > 0) return `${h}h ${m}m`;
+      return `${m}m`;
+    },
+    toDateTimeLocalUTC(ts) {
+      if (!Number.isFinite(ts)) return '';
+      const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, '0');
+      return `${d.getUTCFullYear()}-${p(d.getUTCMonth()+1)}-${p(d.getUTCDate())}T${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+    },
+    fromDateTimeLocalUTC(str) {
+      if (!str || typeof str !== 'string') return null;
+      const m = str.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+      if (!m) return null;
+      return Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0) / 1000);
+    },
+    clipExtendedLine(x1, y1, x2, y2, w, h, extendLeft, extendRight) {
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+      if (len < 1e-4) return { ax: x1, ay: y1, bx: x2, by: y2 };
+      const ux = dx / len, uy = dy / len, span = Math.max(w, h) * 4 + len;
+      return {
+        ax: extendLeft ? x1 - ux * span : x1, ay: extendLeft ? y1 - uy * span : y1,
+        bx: extendRight ? x2 + ux * span : x2, by: extendRight ? y2 + uy * span : y2
+      };
+    },
+    deepClone(obj) {
+      try { return JSON.parse(JSON.stringify(obj)); } catch (_) { return obj; }
+    }
+  };
+
+  // ============================================================================
+  // 2. INDEXEDDB INDEPENDIENTE ("StratView5_MT5Live_Drawings_DB")
+  // ============================================================================
+  let dbPromise = null;
+  function openDrawingsDB() {
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(STORE_DRAWINGS)) db.createObjectStore(STORE_DRAWINGS, { keyPath: 'symbol' });
+          if (!db.objectStoreNames.contains(STORE_DEFAULTS)) db.createObjectStore(STORE_DEFAULTS, { keyPath: 'toolId' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('IndexedDB open error'));
+      } catch (e) { reject(e); }
+    });
+    return dbPromise;
+  }
+
+  const dbApi = {
+    async loadSymbol(symbol) {
+      if (!symbol || typeof indexedDB === 'undefined') return [];
+      try {
+        const db = await openDrawingsDB();
+        return await new Promise((resolve) => {
+          const req = db.transaction(STORE_DRAWINGS, 'readonly').objectStore(STORE_DRAWINGS).get(String(symbol).toUpperCase());
+          req.onsuccess = () => resolve(Array.isArray(req.result?.items) ? req.result.items : []);
+          req.onerror = () => resolve([]);
+        });
+      } catch (_) { return []; }
+    },
+    async saveSymbol(symbol, items) {
+      if (!symbol || typeof indexedDB === 'undefined') return false;
+      try {
+        const db = await openDrawingsDB();
+        return await new Promise((resolve) => {
+          const tx = db.transaction(STORE_DRAWINGS, 'readwrite');
+          tx.objectStore(STORE_DRAWINGS).put({ symbol: String(symbol).toUpperCase(), updatedAt: Date.now(), items: Array.isArray(items) ? items : [] });
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch (_) { return false; }
+    },
+    async clearSymbol(symbol) { return dbApi.saveSymbol(symbol, []); },
+    async clearAll() {
+      if (typeof indexedDB === 'undefined') return false;
+      try {
+        const db = await openDrawingsDB();
+        return await new Promise((resolve) => {
+          const tx = db.transaction(STORE_DRAWINGS, 'readwrite');
+          tx.objectStore(STORE_DRAWINGS).clear();
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch (_) { return false; }
+    },
+    async getToolDefault(toolId) {
+      if (typeof indexedDB === 'undefined') return null;
+      try {
+        const db = await openDrawingsDB();
+        return await new Promise((resolve) => {
+          const req = db.transaction(STORE_DEFAULTS, 'readonly').objectStore(STORE_DEFAULTS).get(toolId);
+          req.onsuccess = () => resolve(req.result?.style || null);
+          req.onerror = () => resolve(null);
+        });
+      } catch (_) { return null; }
+    },
+    async saveToolDefault(toolId, style) {
+      if (typeof indexedDB === 'undefined') return false;
+      try {
+        const db = await openDrawingsDB();
+        return await new Promise((resolve) => {
+          const tx = db.transaction(STORE_DEFAULTS, 'readwrite');
+          tx.objectStore(STORE_DEFAULTS).put({ toolId, style, updatedAt: Date.now() });
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch (_) { return false; }
+    }
+  };
+
+  // ============================================================================
+  // 3. ESTADO GLOBAL COMPARTIDO + REGISTRO EXTENSIBLE DE HERRAMIENTAS
+  // ============================================================================
+  const toolsRegistry = new Map();
+  const toolDefaultsCache = new Map();
+  const instances = new Map();
+  const uiHooks = {
+    onToolbarDirty: () => {},
+    onSelectionChange: () => {},
+    onOpenSettings: () => {},
+    onHistoryChange: () => {}
+  };
+
+  const shared = {
+    activeTool: 'cursor_cross',
+    lastCursorTool: 'cursor_cross',
+    groupActiveTool: { cursor: 'cursor_cross', lines: 'base_trendline', shapes: 'base_rect' },
+    magnetMode: 'off', // 'off' | 'weak' | 'strong'
+    continuousMode: false,
+    lockAll: false,
+    hideAll: false,
+    propsBarPos: null
+  };
+
+  let primaryInstance = null;
+  let activeInstance = null;
+  let surfaceClassRef = null;
+
+  function loadPrefs() {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p.magnetMode === 'off' || p.magnetMode === 'weak' || p.magnetMode === 'strong') shared.magnetMode = p.magnetMode;
+      if (typeof p.continuousMode === 'boolean') shared.continuousMode = p.continuousMode;
+      if (typeof p.lockAll === 'boolean') shared.lockAll = p.lockAll;
+      if (typeof p.hideAll === 'boolean') shared.hideAll = p.hideAll;
+      if (p.propsBarPos && Number.isFinite(p.propsBarPos.left) && Number.isFinite(p.propsBarPos.top)) shared.propsBarPos = p.propsBarPos;
+    } catch (_) {}
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify({
+        magnetMode: shared.magnetMode,
+        continuousMode: shared.continuousMode,
+        lockAll: shared.lockAll,
+        hideAll: shared.hideAll,
+        propsBarPos: shared.propsBarPos
+      }));
+    } catch (_) {}
+  }
+
+  function createDefaultStyle(overrides) {
+    return Object.assign({
+      stroke: '#38bdf8', strokeWidth: 2, lineStyle: 'solid',
+      fill: '#38bdf8', fillOpacity: 0.16,
+      extendLeft: false, extendRight: false, showPriceLabel: true,
+      text: '', textColor: '#e2e8f0', textSize: 12, textBold: false,
+      textAlignH: 'center', textAlignV: 'top'
+    }, overrides || {});
+  }
+
+  function registerTool(def) {
+    if (!def || !def.id) return false;
+    const tool = Object.assign({
+      group: 'lines', kind: 'drawing', name: def.id, shortcut: '', icon: '',
+      points: 2, supportsFill: false, supportsExtend: false, supportsText: true
+    }, def);
+    tool.defaultStyle = createDefaultStyle(def.defaultStyle);
+    toolsRegistry.set(tool.id, tool);
+    dbApi.getToolDefault(tool.id).then((saved) => {
+      if (saved) toolDefaultsCache.set(tool.id, saved);
+    });
+    uiHooks.onToolbarDirty();
+    return true;
+  }
+
+  function registerCoreTools() {
+    registerTool({
+      id: 'cursor_cross', group: 'cursor', kind: 'cursor', name: 'Cruz', shortcut: 'Esc',
+      icon: '<svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>'
+    });
+    registerTool({
+      id: 'cursor_dot', group: 'cursor', kind: 'cursor', name: 'Punto', shortcut: '',
+      icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6" fill="currentColor"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.5 2.5"/></svg>'
+    });
+    registerTool({
+      id: 'cursor_arrow', group: 'cursor', kind: 'cursor', name: 'Flecha', shortcut: '',
+      icon: '<svg viewBox="0 0 24 24"><path d="M6 4l12 8.2-5.4 1.1-2.5 5.3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>'
+    });
+    registerTool({
+      id: 'cursor_eraser', group: 'cursor', kind: 'cursor', name: 'Borrador', shortcut: '',
+      icon: '<svg viewBox="0 0 24 24"><path d="M15.5 5.5l4 4-8.5 8.5H6.5l-2-2 11-10.5zM10 18h9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    });
+    registerTool({
+      id: 'util_ruler', group: 'utility', kind: 'utility', name: 'Regla (Pips / % / Barras / Vol)', shortcut: 'Shift+Click',
+      icon: '<svg viewBox="0 0 24 24"><path d="M4 16L16 4l4 4L8 20z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 11l2 2M12 8l1.5 1.5M6.5 13.5l1.5 1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+    });
+    registerTool({
+      id: 'util_zoom', group: 'utility', kind: 'utility', name: 'Zoom de Área', shortcut: '',
+      icon: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.2 15.2L20 20M8 10.5h5M10.5 8v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
+    });
+
+    // 2 primitivas base operativas desde L4-1 (para certificar 10/10 el motor completo)
+    registerTool({
+      id: 'base_trendline', group: 'lines', kind: 'drawing', name: 'Línea de Tendencia (Base L4-1)', shortcut: 'Alt+T',
+      points: 2, supportsFill: false, supportsExtend: true, supportsText: true,
+      icon: '<svg viewBox="0 0 24 24"><line x1="5" y1="19" x2="19" y2="5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="5" cy="19" r="2.2" fill="currentColor"/><circle cx="19" cy="5" r="2.2" fill="currentColor"/></svg>',
+      defaultStyle: { stroke: '#38bdf8', strokeWidth: 2, lineStyle: 'solid', extendLeft: false, extendRight: false },
+      draw(ctx, d, h) {
+        const p1 = h.toXY(d.points[0]), p2 = h.toXY(d.points[1]);
+        if (!p1 || !p2) return;
+        const seg = geom.clipExtendedLine(p1.x, p1.y, p2.x, p2.y, h.plotW, h.plotH, d.style.extendLeft, d.style.extendRight);
+        ctx.save();
+        ctx.strokeStyle = h.isEraserHover ? '#fb7185' : (d.style.stroke || '#38bdf8');
+        ctx.lineWidth = (d.style.strokeWidth || 2) + (h.isHovered || h.isSelected ? 0.6 : 0);
+        ctx.setLineDash(geom.getDashPattern(d.style.lineStyle, d.style.strokeWidth));
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(seg.ax, seg.ay);
+        ctx.lineTo(seg.bx, seg.by);
+        ctx.stroke();
+        ctx.restore();
+        if (d.style.text) {
+          h.drawAnchoredText(ctx, d.style.text, (p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5, d.style, Math.atan2(p2.y - p1.y, p2.x - p1.x));
+        }
+      },
+      hitTest(px, py, d, h) {
+        const p1 = h.toXY(d.points[0]), p2 = h.toXY(d.points[1]);
+        if (!p1 || !p2) return false;
+        return geom.distToInfiniteLine(px, py, p1.x, p1.y, p2.x, p2.y, d.style.extendLeft, d.style.extendRight) <= Math.max(7, (d.style.strokeWidth || 2) + 5);
+      }
+    });
+
+    registerTool({
+      id: 'base_rect', group: 'shapes', kind: 'drawing', name: 'Zona / Rectángulo (Base L4-1)', shortcut: 'Alt+R',
+      points: 2, supportsFill: true, supportsExtend: true, supportsText: true,
+      icon: '<svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="4" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="18" r="1.8" fill="currentColor"/></svg>',
+      defaultStyle: { stroke: '#10b981', strokeWidth: 1.5, lineStyle: 'solid', fill: '#10b981', fillOpacity: 0.16, extendLeft: false, extendRight: false },
+      draw(ctx, d, h) {
+        const p1 = h.toXY(d.points[0]), p2 = h.toXY(d.points[1]);
+        if (!p1 || !p2) return;
+        let x1 = Math.min(p1.x, p2.x), x2 = Math.max(p1.x, p2.x);
+        const y1 = Math.min(p1.y, p2.y), y2 = Math.max(p1.y, p2.y);
+        if (d.style.extendLeft) x1 = 0;
+        if (d.style.extendRight) x2 = h.plotW;
+        const rw = Math.max(1, x2 - x1), rh = Math.max(1, y2 - y1);
+        ctx.save();
+        ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : geom.hexToRgba(d.style.fill || d.style.stroke, d.style.fillOpacity);
+        ctx.fillRect(x1, y1, rw, rh);
+        ctx.strokeStyle = h.isEraserHover ? '#fb7185' : (d.style.stroke || '#10b981');
+        ctx.lineWidth = (d.style.strokeWidth || 1.5) + (h.isHovered || h.isSelected ? 0.5 : 0);
+        ctx.setLineDash(geom.getDashPattern(d.style.lineStyle, d.style.strokeWidth));
+        ctx.strokeRect(x1, y1, rw, rh);
+        ctx.restore();
+        if (d.style.text) {
+          const tx = d.style.textAlignH === 'left' ? x1 + 8 : (d.style.textAlignH === 'right' ? x2 - 8 : x1 + rw * 0.5);
+          const ty = d.style.textAlignV === 'top' ? y1 + 14 : (d.style.textAlignV === 'bottom' ? y2 - 8 : y1 + rh * 0.5);
+          h.drawAnchoredText(ctx, d.style.text, tx, ty, d.style, 0);
+        }
+      },
+      hitTest(px, py, d, h) {
+        const p1 = h.toXY(d.points[0]), p2 = h.toXY(d.points[1]);
+        if (!p1 || !p2) return false;
+        let x1 = Math.min(p1.x, p2.x), x2 = Math.max(p1.x, p2.x);
+        const y1 = Math.min(p1.y, p2.y), y2 = Math.max(p1.y, p2.y);
+        if (d.style.extendLeft) x1 = 0;
+        if (d.style.extendRight) x2 = h.plotW;
+        return geom.pointInRect(px, py, x1, y1, x2, y2, 6);
+      }
+    });
+  }
+
+  function broadcastRender() { instances.forEach((s) => s.requestRender()); }
+
+  function setActiveTool(toolId) {
+    if (!toolsRegistry.has(toolId)) return;
+    const def = toolsRegistry.get(toolId);
+    shared.activeTool = toolId;
+    if (def.kind === 'cursor') shared.lastCursorTool = toolId;
+    if (def.group && def.group !== 'utility') shared.groupActiveTool[def.group] = toolId;
+    instances.forEach((s) => s.applyCursorMode(toolId));
+    uiHooks.onToolbarDirty();
+  }
+
+  function createInstance(opts) {
+    if (!surfaceClassRef) {
+      console.warn('[SV5 L4] Bloque 2/3 (Surface) aún no cargado');
+      return null;
+    }
+    const surface = new surfaceClassRef(opts || {});
+    instances.set(surface.id, surface);
+    if (!activeInstance) activeInstance = surface;
+    return surface;
+  }
+
+  loadPrefs();
+  registerCoreTools();
+
+  window.SV5MT5LiveDrawings = {
+    version: 'L4-1.0',
+    TIMEFRAMES,
+    TF_SECONDS,
+    COLOR_SWATCHES,
+    TOOLBAR_GROUPS,
+    registerSurfaceClass: (cls) => { surfaceClassRef = cls; },
+    createInstance,
+    getPrimaryInstance: () => primaryInstance,
+    setPrimaryInstance: (inst) => { primaryInstance = inst; if (!activeInstance) activeInstance = inst; },
+    getActiveInstance: () => activeInstance || primaryInstance,
+    setActiveInstance: (inst) => { activeInstance = inst; },
+    getInstance: (id) => instances.get(id) || null,
+    listInstances: () => Array.from(instances.values()),
+    registerTool,
+    getTool: (id) => toolsRegistry.get(id) || null,
+    listTools: () => Array.from(toolsRegistry.values()),
+    setActiveTool,
+    broadcastRender,
+    getSharedState: () => shared,
+    savePrefs,
+    getToolDefaultsCache: () => toolDefaultsCache,
+    getUIHooks: () => uiHooks,
+    bindUIHooks: (hooks) => Object.assign(uiHooks, hooks || {}),
+    geometry: geom,
+    db: dbApi
+  };
+})();
+</script> 
+  <script id="sv5-mt5-live-drawings-surface-module">
+(function () {
+  'use strict';
+
+  const API = window.SV5MT5LiveDrawings;
+  if (!API || typeof API.registerSurfaceClass !== 'function') {
+    console.warn('[SV5 L4-1 Surface] SV5MT5LiveDrawings core no encontrado.');
+    return;
+  }
+
+  const G = API.geometry, DB = API.db;
+  const TF_SEC = API.TF_SECONDS || { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800, MN1: 2592000 };
+  const UI_IGNORE_SEL = '.sv5-l4-ui, .sv5-l4-modal, .sv5-l4-popover, button, input, select, textarea, a, [data-sv5-ui], #sv5-live-ohlc-legend';
+  const HANDLE_R = 5, HANDLE_HIT_R = 11, MAGNET_WEAK_PX = 22, MAX_HISTORY = 50;
+  const DOT_CURSOR_URL = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'16\' height=\'16\'%3E%3Ccircle cx=\'8\' cy=\'8\' r=\'3\' fill=\'%2338bdf8\' stroke=\'%230f172a\' stroke-width=\'1.5\'/%3E%3C/svg%3E") 8 8, crosshair';
+  const CURSOR_TOOLS = new Set(['cursor_cross', 'cursor_dot', 'cursor_arrow']);
+
+  function inferTfSec(candles, tf) {
+    if (tf && TF_SEC[tf]) return TF_SEC[tf];
+    if (candles?.length >= 2) {
+      let best = Infinity;
+      for (let i = Math.max(1, candles.length - 20); i < candles.length; i++) {
+        const d = candles[i].time - candles[i - 1].time;
+        if (d > 0 && d < best) best = d;
+      }
+      if (Number.isFinite(best)) return best;
+    }
+    return 900;
+  }
+
+  function findBarPos(candles, time, tfSec) {
+    const len = candles.length;
+    if (!len) return null;
+    if (time <= candles[0].time) return (time - candles[0].time) / tfSec;
+    if (time >= candles[len - 1].time) return (len - 1) + (time - candles[len - 1].time) / tfSec;
+    let lo = 0, hi = len - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1, mt = candles[mid].time;
+      if (mt === time) return mid;
+      if (mt < time) lo = mid + 1; else hi = mid - 1;
+    }
+    return hi + (time - candles[hi].time) / Math.max(1, candles[lo].time - candles[hi].time);
+  }
+
+  function posToTime(candles, logical, tfSec) {
+    const len = candles.length;
+    if (!len || !Number.isFinite(logical)) return null;
+    const idx = Math.round(logical);
+    if (idx <= 0) return Math.round(candles[0].time + idx * tfSec);
+    if (idx >= len - 1) return Math.round(candles[len - 1].time + (idx - (len - 1)) * tfSec);
+    return candles[idx].time;
+  }
+
+  function getTickVol(c) { const v = c ? (c.volume ?? c.tick_volume ?? c.tickvol ?? c.vol ?? 0) : 0; return Number.isFinite(v) ? v : 0; }
+
+  function drawAnchoredText(ctx, text, x, y, style, angleRad) {
+    const raw = typeof text === 'string' ? text : (text?.content ? String(text.content) : '');
+    if (!raw || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const cfg = (typeof text === 'object' && text) ? text : {}, st = style || {};
+    const fs = Number(cfg.fontSize || st.fontSize || 12), lh = Math.round(fs * 1.32);
+    const lines = raw.split('\n'), totalH = lines.length * lh;
+    const vAlign = cfg.vAlign || st.vAlign || 'top', hAlign = cfg.hAlign || st.hAlign || 'center';
+    const y0 = vAlign === 'top' ? (-totalH / 2 - 8) : (vAlign === 'bottom' ? (totalH / 2 + 8) : -((lines.length - 1) * lh) / 2);
+    ctx.save(); ctx.translate(x, y);
+    if (angleRad && Number.isFinite(angleRad)) {
+      let a = angleRad; if (a > Math.PI / 2) a -= Math.PI; else if (a < -Math.PI / 2) a += Math.PI;
+      ctx.rotate(a);
+    }
+    ctx.font = `${(cfg.italic || st.italic) ? 'italic ' : ''}${(cfg.bold || st.bold) ? '700' : '500'} ${fs}px Inter, system-ui, sans-serif`;
+    ctx.textAlign = hAlign === 'left' ? 'left' : (hAlign === 'right' ? 'right' : 'center');
+    ctx.textBaseline = 'middle'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(11, 16, 28, 0.85)'; ctx.lineJoin = 'round';
+    ctx.fillStyle = cfg.color || st.textColor || st.color || '#e2e8f0';
+    for (let i = 0; i < lines.length; i++) { ctx.strokeText(lines[i], 0, y0 + i * lh); ctx.fillText(lines[i], 0, y0 + i * lh); }
+    ctx.restore();
+  }
+
+  class SV5DrawingSurface {
+    constructor(opts) {
+      const o = opts || {};
+      this.id = o.id || G.uid('surf');
+      this.stageEl = o.stageEl || o.containerEl || document.getElementById('sv5-live-chart-container') || document.getElementById('sv5-live-chart-stage');
+      this.getChart = o.getChart || (() => window.SV5MT5Live?.getChart?.() || null);
+      this.getSeries = o.getSeries || (() => window.SV5MT5Live?.getCandleSeries?.() || null);
+      this.getCandles = o.getCandles || (() => window.SV5MT5Live?.getCandles?.() || []);
+      this.getMeta = o.getMeta || (() => { const s = window.SV5MT5Live?.getState?.() || {}; return { symbol: s.symbol || '', tf: s.tf || 'M15', digits: Number.isFinite(s.digits) ? s.digits : 5 }; });
+      this.useLiveBus = o.useLiveBus !== false;
+      this.symbol = ''; this.drawings = []; this.selectedId = null; this.hoveredId = null; this.hoveredHandle = -1; this.eraserHoverId = null;
+      this.draft = null; this.dragState = null; this.rulerState = null; this.zoomBox = null; this.magnetSnap = null; this.pointerPt = null; this.downInfo = null;
+      this.undoStack = []; this.redoStack = []; this._saveTimer = null; this._rafId = 0; this._destroyed = false;
+      this._subscribedChart = null; this._lastActiveTool = API.getSharedState().activeTool;
+      this._dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      this._cssW = 0; this._cssH = 0; this._plot = { left: 0, width: 0, height: 0 };
+      this._onMouseDown = this._handleMouseDown.bind(this);
+      this._onMouseMove = this._handleMouseMove.bind(this);
+      this._onMouseUp = this._handleMouseUp.bind(this);
+      this._onMouseLeave = this._handleMouseLeave.bind(this);
+      this._onDblClick = this._handleDblClick.bind(this);
+      this._onRender = () => this.requestRender();
+      this._onLiveStatus = (st) => { this.syncLiveChart(); const sym = st?.symbol || this.getMeta().symbol; if (sym && sym !== this.symbol) this.loadSymbol(sym); else this.requestRender(); };
+      this._mountCanvas();
+      this._attachListeners();
+      this.syncLiveChart();
+    }
+    _mountCanvas() {
+      if (!this.stageEl) return;
+      const cs = window.getComputedStyle ? window.getComputedStyle(this.stageEl) : null;
+      if (cs && cs.position === 'static') this.stageEl.style.position = 'relative';
+      this.canvas = document.createElement('canvas');
+      this.canvas.className = 'sv5-l4-canvas';
+      this.canvas.dataset.surfaceId = this.id;
+      this.canvas.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:25;';
+      this.stageEl.appendChild(this.canvas);
+      this.ctx = this.canvas.getContext('2d');
+      this._resizeCanvas();
+    }
+    _attachListeners() {
+      this._stageBindings = [
+        ['mousedown', this._onMouseDown, true], ['mousemove', this._onMouseMove, false],
+        ['mouseleave', this._onMouseLeave, false], ['dblclick', this._onDblClick, true], ['wheel', this._onRender, { passive: true }]
+      ];
+      if (this.stageEl) {
+        this._stageBindings.forEach(([ev, fn, opt]) => this.stageEl.addEventListener(ev, fn, opt));
+        if (typeof ResizeObserver !== 'undefined') { this._ro = new ResizeObserver(() => { this._resizeCanvas(); this.requestRender(); }); this._ro.observe(this.stageEl); }
+      }
+      window.addEventListener('mousemove', this._onMouseMove, false);
+      window.addEventListener('mouseup', this._onMouseUp, false);
+      if (this.useLiveBus && window.SV5MT5Live?.on) {
+        window.SV5MT5Live.on('status', this._onLiveStatus); window.SV5MT5Live.on('bar_update', this._onRender); window.SV5MT5Live.on('bar_closed', this._onRender);
+      }
+    }
+    syncLiveChart() {
+      const chart = this.getChart();
+      if (chart && chart !== this._subscribedChart) {
+        const prevTs = this._subscribedChart?.timeScale?.();
+        try { prevTs?.unsubscribeVisibleLogicalRangeChange(this._onRender); prevTs?.unsubscribeSizeChange?.(this._onRender); } catch (_) {}
+        this._subscribedChart = chart;
+        const ts = chart.timeScale?.();
+        try { ts?.subscribeVisibleLogicalRangeChange(this._onRender); ts?.subscribeSizeChange?.(this._onRender); } catch (_) {}
+      }
+      const sym = this.getMeta()?.symbol;
+      if (sym && sym !== this.symbol) this.loadSymbol(sym);
+      this._resizeCanvas(); this.requestRender();
+    }
+    _resizeCanvas() {
+      if (!this.stageEl || !this.canvas) return;
+      const r = this.stageEl.getBoundingClientRect(), w = Math.max(0, Math.round(r.width)), h = Math.max(0, Math.round(r.height));
+      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      if (w !== this._cssW || h !== this._cssH || dpr !== this._dpr) {
+        this._cssW = w; this._cssH = h; this._dpr = dpr;
+        this.canvas.width = Math.max(1, Math.round(w * dpr)); this.canvas.height = Math.max(1, Math.round(h * dpr));
+      }
+      this._updatePlotBounds();
+    }
+    _updatePlotBounds() {
+      const c = this.getChart();
+      let leftW = 0, rightW = 0, tsW = 0, tsH = 0;
+      if (c) {
+        try { leftW = c.priceScale?.('left')?.width?.() || 0; rightW = c.priceScale?.('right')?.width?.() || 0; } catch (_) {}
+        try { tsW = c.timeScale?.()?.width?.() || 0; tsH = c.timeScale?.()?.height?.() || 0; } catch (_) {}
+      }
+      this._plot = { left: leftW, width: tsW > 0 ? tsW : Math.max(0, this._cssW - leftW - (rightW || 62)), height: tsH > 0 ? Math.max(0, this._cssH - tsH) : Math.max(0, this._cssH - 28) };
+      return this._plot;
+    }
+    _inPlot(px, py) { const p = this._plot; return px >= p.left && px <= p.left + p.width && py >= 0 && py <= p.height; }
+    _eventToLocal(e) { if (!this.stageEl) return null; const r = this.stageEl.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    xToLogical(x) { const l = this.getChart()?.timeScale?.()?.coordinateToLogical?.(x - this._plot.left); return (l !== null && Number.isFinite(l)) ? l : null; }
+    priceToY(price) { const y = Number.isFinite(price) ? this.getSeries()?.priceToCoordinate?.(price) : null; return (y !== null && Number.isFinite(y)) ? y : null; }
+    yToPrice(y) { const p = Number.isFinite(y) ? this.getSeries()?.coordinateToPrice?.(y) : null; return (p !== null && Number.isFinite(p)) ? p : null; }
+    toXY(a) { if (!a) return null; const x = this.timeToX(a.time), y = this.priceToY(a.price); return (x === null || y === null) ? null : { x, y }; }
+    timeToX(time) {
+      const ts = this.getChart()?.timeScale?.();
+      if (!ts || !Number.isFinite(time)) return null;
+      const candles = this.getCandles(), tfSec = inferTfSec(candles, this.getMeta().tf);
+      if (candles.length && typeof ts.logicalToCoordinate === 'function') {
+        const pos = findBarPos(candles, time, tfSec), x = pos !== null ? ts.logicalToCoordinate(pos) : null;
+        if (x !== null && Number.isFinite(x)) return x + this._plot.left;
+      }
+      const x = ts.timeToCoordinate?.(time);
+      return (x !== null && Number.isFinite(x)) ? x + this._plot.left : null;
+    }
+    xToTime(x) {
+      const candles = this.getCandles(), logical = this.xToLogical(x);
+      if (logical !== null && candles.length) return posToTime(candles, logical, inferTfSec(candles, this.getMeta().tf));
+      const t = this.getChart()?.timeScale?.()?.coordinateToTime?.(x - this._plot.left);
+      return (typeof t === 'number' && Number.isFinite(t)) ? t : null;
+    }
+    fromXY(x, y, opts) {
+      const o = opts || {}, time = this.xToTime(x);
+      let price = this.yToPrice(y);
+      if (time === null || price === null) return null;
+      const candles = this.getCandles(), logical = this.xToLogical(x), barIndex = logical !== null ? Math.round(logical) : null;
+      this.magnetSnap = null;
+      if (o.useMagnet) {
+        let mode = API.getSharedState().magnetMode || 'off';
+        if (o.ctrlToggle) mode = mode === 'off' ? 'weak' : 'off';
+        if (mode !== 'off' && barIndex !== null && barIndex >= 0 && barIndex < candles.length) {
+          const c = candles[barIndex], ohlc = [['O', c.open], ['H', c.high], ['L', c.low], ['C', c.close]];
+          let best = null, bestDist = Infinity;
+          for (let i = 0; i < 4; i++) {
+            const py = this.priceToY(ohlc[i][1]);
+            if (py !== null && Math.abs(y - py) < bestDist) { bestDist = Math.abs(y - py); best = { k: ohlc[i][0], p: ohlc[i][1], y: py }; }
+          }
+          if (best && (mode === 'strong' || bestDist <= MAGNET_WEAK_PX)) {
+            price = best.p; const cx = this.timeToX(c.time);
+            this.magnetSnap = { x: cx !== null ? cx : x, y: best.y, price: best.p, label: best.k };
+          }
+        }
+      }
+      return { time, price, barIndex };
+    }
+    isDrawingVisible(d) {
+      if (!d || API.getSharedState().hideAll || d.hidden) return false;
+      const tf = this.getMeta().tf;
+      return !(d.visibleTFs && tf && d.visibleTFs[tf] === false);
+    }
+    _makeHelper(d) {
+      const meta = this.getMeta(), candles = this.getCandles();
+      return {
+        toXY: (a) => this.toXY(a), fromXY: (x, y) => this.fromXY(x, y), priceToY: (p) => this.priceToY(p),
+        yToPrice: (y) => this.yToPrice(y), timeToX: (t) => this.timeToX(t), xToTime: (x) => this.xToTime(x),
+        plotW: this._plot.left + this._plot.width, plotH: this._plot.height, plotLeft: this._plot.left,
+        digits: meta.digits, tf: meta.tf, tfSec: inferTfSec(candles, meta.tf), symbol: this.symbol || meta.symbol, candles,
+        isSelected: !!(d && d.id === this.selectedId), isHovered: !!(d && d.id === this.hoveredId),
+        isEraserHover: !!(d && d.id === this.eraserHoverId), drawAnchoredText, geom: G, surface: this
+      };
+    }
+    _createDrawingObj(toolDef, anchors) {
+      const meta = this.getMeta(), saved = (API.getToolDefaultsCache?.() || {})[toolDef.id] || {};
+      const style = Object.assign({}, G.deepClone(toolDef.defaultStyle || {}), G.deepClone(saved.style || saved || {}));
+      if (saved.style && style.style) delete style.style;
+      const text = G.deepClone(toolDef.defaultText || { content: '', color: style.color || '#e2e8f0', fontSize: 12, hAlign: 'center', vAlign: 'top' });
+      return { id: G.uid('drw'), tool: toolDef.id, symbol: this.symbol || meta.symbol || '', tf: meta.tf || 'M15', anchors: G.deepClone(anchors), style, text, visibleTFs: null, locked: false, hidden: false, createdAt: Date.now(), updatedAt: Date.now() };
+    }
+    _hitTestHandles(px, py, d) {
+      if (!d?.anchors || !this.isDrawingVisible(d)) return -1;
+      for (let i = 0; i < d.anchors.length; i++) { const pt = this.toXY(d.anchors[i]); if (pt && G.dist(px, py, pt.x, pt.y) <= HANDLE_HIT_R) return i; }
+      return -1;
+    }
+    _hitTestAll(px, py) {
+      for (let i = this.drawings.length - 1; i >= 0; i--) {
+        const d = this.drawings[i];
+        if (!this.isDrawingVisible(d)) continue;
+        const tool = API.getTool(d.tool);
+        if (tool?.hitTest) { try { if (tool.hitTest(px, py, d, this._makeHelper(d))) return d; } catch (_) {} }
+      }
+      return null;
+    }
+    _handleMouseDown(e) {
+      if (this._destroyed || e.button !== 0 || e.target?.closest?.(UI_IGNORE_SEL)) return;
+      API.setActiveInstance?.(this); this._updatePlotBounds();
+      const pt = this._eventToLocal(e);
+      if (!pt || !this._inPlot(pt.x, pt.y)) return;
+      const st = API.getSharedState(), activeTool = st.activeTool || 'cursor_cross';
+      if (this.rulerState?.pinned) { this.rulerState = null; this.requestRender(); if (activeTool === 'util_ruler' && !st.continuousMode) { API.setActiveTool(st.lastCursorTool || 'cursor_cross'); return; } }
+      if (activeTool === 'cursor_eraser') {
+        e.stopPropagation(); e.preventDefault();
+        const hit = this._hitTestAll(pt.x, pt.y);
+        if (hit && !hit.locked && !st.lockAll) { this.deleteDrawing(hit.id); this.eraserHoverId = null; }
+        return;
+      }
+      if (activeTool === 'util_ruler') {
+        e.stopPropagation(); e.preventDefault();
+        const a = this.fromXY(pt.x, pt.y, { useMagnet: true, ctrlToggle: e.ctrlKey });
+        if (!a) return;
+        if (!this.rulerState) this.rulerState = { a, b: { ...a }, pinned: false };
+        else { this.rulerState.b = a; this.rulerState.pinned = true; if (!st.continuousMode) API.setActiveTool(st.lastCursorTool || 'cursor_cross'); }
+        this.requestRender(); return;
+      }
+      if (activeTool === 'util_zoom') { e.stopPropagation(); e.preventDefault(); this.zoomBox = { x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y }; this.requestRender(); return; }
+      if (CURSOR_TOOLS.has(activeTool)) {
+        const sel = this.getSelected();
+        if (sel && !sel.locked && !st.lockAll) {
+          const hIdx = this._hitTestHandles(pt.x, pt.y, sel);
+          if (hIdx >= 0) { e.stopPropagation(); e.preventDefault(); this.dragState = { mode: 'handle', id: sel.id, handleIdx: hIdx, moved: false, snapshot: G.deepClone(this.drawings) }; this._updateCursor(); return; }
+        }
+        const hit = this._hitTestAll(pt.x, pt.y);
+        if (hit) {
+          this.select(hit.id);
+          if (!hit.locked && !st.lockAll) {
+            e.stopPropagation(); e.preventDefault();
+            const candles = this.getCandles(), tfSec = inferTfSec(candles, this.getMeta().tf);
+            this.dragState = { mode: 'move', id: hit.id, moved: false, startPt: pt, startLog: this.xToLogical(pt.x), startPrice: this.yToPrice(pt.y), startAnchors: G.deepClone(hit.anchors), startLogicals: hit.anchors.map(a => findBarPos(candles, a.time, tfSec)), snapshot: G.deepClone(this.drawings) };
+          }
+          this._updateCursor(); return;
+        }
+        if (this.selectedId) this.select(null);
+        return;
+      }
+      const toolDef = API.getTool(activeTool);
+      if (!toolDef) return;
+      e.stopPropagation(); e.preventDefault();
+      const anchor = this.fromXY(pt.x, pt.y, { useMagnet: true, ctrlToggle: e.ctrlKey });
+      if (!anchor) return;
+      const needed = Math.max(1, Number(toolDef.anchorsCount || 2));
+      if (toolDef.freehand) { this.draft = this._createDrawingObj(toolDef, [anchor]); this.draft._freehand = true; this.downInfo = { x: pt.x, y: pt.y }; this.requestRender(); return; }
+      if (!this.draft) {
+        if (needed === 1) this._commitNewDrawing(this._createDrawingObj(toolDef, [anchor]));
+        else { this.draft = this._createDrawingObj(toolDef, [anchor, { ...anchor }]); this.downInfo = { x: pt.x, y: pt.y, needed }; this.requestRender(); }
+      } else {
+        const lastIdx = this.draft.anchors.length - 1;
+        this.draft.anchors[lastIdx] = this._applyShiftConstrain(this.draft, anchor, e.shiftKey);
+        if (this.draft.anchors.length >= needed) { const done = this.draft; this.draft = null; this.downInfo = null; this._commitNewDrawing(done); }
+        else { this.draft.anchors.push({ ...this.draft.anchors[lastIdx] }); this.requestRender(); }
+      }
+    }
+    _handleMouseMove(e) {
+      if (this._destroyed || !this.stageEl) return;
+      const pt = this._eventToLocal(e);
+      if (!pt) return;
+      this.pointerPt = pt;
+      if (this.zoomBox) { this.zoomBox.x2 = G.clamp(pt.x, this._plot.left, this._plot.left + this._plot.width); this.zoomBox.y2 = G.clamp(pt.y, 0, this._plot.height); this.requestRender(); return; }
+      if (this.dragState) { this._updateDrag(pt, e); return; }
+      if (this.rulerState && !this.rulerState.pinned) { const a = this.fromXY(pt.x, pt.y, { useMagnet: true, ctrlToggle: e.ctrlKey }); if (a) { this.rulerState.b = a; this.requestRender(); } return; }
+      if (this.draft) {
+        const a = this.fromXY(pt.x, pt.y, { useMagnet: !this.draft._freehand, ctrlToggle: e.ctrlKey });
+        if (a) {
+          if (this.draft._freehand) { const p0 = this.toXY(this.draft.anchors[this.draft.anchors.length - 1]); if (!p0 || G.dist(p0.x, p0.y, pt.x, pt.y) >= 4) this.draft.anchors.push({ time: a.time, price: a.price }); }
+          else this.draft.anchors[this.draft.anchors.length - 1] = this._applyShiftConstrain(this.draft, a, e.shiftKey);
+          this.requestRender();
+        }
+        return;
+      }
+      if (e.buttons !== 0) this.requestRender();
+      if (!this._inPlot(pt.x, pt.y)) { this._handleMouseLeave(); this._updateCursor(); return; }
+      const st = API.getSharedState(), activeTool = st.activeTool || 'cursor_cross';
+      if (activeTool === 'cursor_eraser') {
+        const hit = this._hitTestAll(pt.x, pt.y), nid = (hit && !hit.locked && !st.lockAll) ? hit.id : null;
+        if (nid !== this.eraserHoverId) { this.eraserHoverId = nid; this.requestRender(); }
+      } else if (CURSOR_TOOLS.has(activeTool)) {
+        this.eraserHoverId = null; this.magnetSnap = null;
+        const sel = this.getSelected(), hIdx = sel ? this._hitTestHandles(pt.x, pt.y, sel) : -1;
+        const hit = hIdx >= 0 ? sel : this._hitTestAll(pt.x, pt.y), nh = hit ? hit.id : null;
+        if (nh !== this.hoveredId || hIdx !== this.hoveredHandle) { this.hoveredId = nh; this.hoveredHandle = hIdx; this.requestRender(); }
+      } else {
+        this.eraserHoverId = null;
+        if (st.magnetMode !== 'off' || e.ctrlKey) { this.fromXY(pt.x, pt.y, { useMagnet: true, ctrlToggle: e.ctrlKey }); this.requestRender(); }
+        else if (this.magnetSnap) { this.magnetSnap = null; this.requestRender(); }
+      }
+      this._updateCursor();
+    }
+    _updateDrag(pt, e) {
+      const ds = this.dragState, d = this.getDrawing(ds.id);
+      if (!d) { this.dragState = null; return; }
+      if (ds.mode === 'handle') {
+        const a = this.fromXY(pt.x, pt.y, { useMagnet: true, ctrlToggle: e.ctrlKey });
+        if (a) { d.anchors[ds.handleIdx] = { time: a.time, price: a.price }; d.updatedAt = Date.now(); ds.moved = true; this.requestRender(); }
+        return;
+      }
+      if (!ds.moved && G.dist(pt.x, pt.y, ds.startPt.x, ds.startPt.y) < 3) return;
+      const curLog = this.xToLogical(pt.x), curPrice = this.yToPrice(pt.y);
+      if (curLog === null || curPrice === null || ds.startLog === null || ds.startPrice === null) return;
+      const dLog = curLog - ds.startLog, dPrice = curPrice - ds.startPrice, candles = this.getCandles(), tfSec = inferTfSec(candles, this.getMeta().tf);
+      for (let i = 0; i < d.anchors.length; i++) {
+        const bl = ds.startLogicals[i], nt = bl !== null ? posToTime(candles, bl + dLog, tfSec) : ds.startAnchors[i].time;
+        d.anchors[i] = { time: nt !== null ? nt : d.anchors[i].time, price: ds.startAnchors[i].price + dPrice };
+      }
+      d.updatedAt = Date.now(); ds.moved = true; this.requestRender();
+    }
+    _handleMouseUp(e) {
+      if (this._destroyed) return;
+      if (this.zoomBox) {
+        const zb = this.zoomBox; this.zoomBox = null;
+        if (Math.abs(zb.x2 - zb.x1) > 10) {
+          const l1 = this.xToLogical(Math.min(zb.x1, zb.x2)), l2 = this.xToLogical(Math.max(zb.x1, zb.x2));
+          if (l1 !== null && l2 !== null && l2 - l1 >= 2) { try { this.getChart()?.timeScale?.()?.setVisibleLogicalRange({ from: l1, to: l2 }); } catch (_) {} }
+          const st = API.getSharedState(); if (!st.continuousMode) API.setActiveTool(st.lastCursorTool || 'cursor_cross');
+        }
+        this.requestRender(); return;
+      }
+      if (this.dragState) {
+        const ds = this.dragState; this.dragState = null; this.magnetSnap = null;
+        if (ds.moved) { this._pushSnapshot(ds.snapshot); this.saveCurrent(); this._notifySelection(); }
+        this._updateCursor(); this.requestRender(); return;
+      }
+      if (this.draft && this.downInfo) {
+        const pt = this._eventToLocal(e);
+        if (this.draft._freehand) {
+          const done = this.draft; delete done._freehand; this.draft = null; this.downInfo = null;
+          if (done.anchors.length >= 2) this._commitNewDrawing(done); else this.requestRender();
+        } else if (pt && this.downInfo.needed === 2 && G.dist(pt.x, pt.y, this.downInfo.x, this.downInfo.y) >= 14) {
+          const done = this.draft; this.draft = null; this.downInfo = null; this._commitNewDrawing(done);
+        } else this.downInfo = null;
+      }
+    }
+    _handleMouseLeave() { if (this.hoveredId || this.magnetSnap || this.eraserHoverId) { this.hoveredId = null; this.hoveredHandle = -1; this.magnetSnap = null; this.eraserHoverId = null; this.requestRender(); } }
+    _handleDblClick(e) {
+      if (this._destroyed || e.target?.closest?.(UI_IGNORE_SEL)) return;
+      const pt = this._eventToLocal(e);
+      if (!pt) return;
+      if (!this._inPlot(pt.x, pt.y)) { setTimeout(() => this.requestRender(), 20); return; }
+      const hit = this._hitTestAll(pt.x, pt.y);
+      if (hit) { e.stopPropagation(); e.preventDefault(); this.select(hit.id); API.getUIHooks?.()?.onOpenSettings?.(this, hit); }
+    }
+    _applyShiftConstrain(draft, anchor, shiftKey) {
+      if (!shiftKey || !draft || draft.anchors.length < 2) return { time: anchor.time, price: anchor.price };
+      const p0 = this.toXY(draft.anchors[draft.anchors.length - 2]), p1 = this.toXY(anchor);
+      if (!p0 || !p1) return { time: anchor.time, price: anchor.price };
+      const dx = p1.x - p0.x, dy = p1.y - p0.y, dist = Math.hypot(dx, dy), snapped = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+      const res = this.fromXY(p0.x + Math.cos(snapped) * dist, p0.y + Math.sin(snapped) * dist);
+      return res ? { time: res.time, price: res.price } : { time: anchor.time, price: anchor.price };
+    }
+    _commitNewDrawing(d) {
+      this.pushHistory(); this.drawings.push(d); this.magnetSnap = null; this.select(d.id); this.saveCurrent();
+      const st = API.getSharedState(); if (!st.continuousMode) API.setActiveTool(st.lastCursorTool || 'cursor_cross');
+      this.requestRender();
+    }
+    _updateCursor() {
+      if (!this.stageEl) return;
+      const tool = API.getSharedState().activeTool || 'cursor_cross';
+      let c = 'crosshair';
+      if (this.dragState) c = this.dragState.mode === 'handle' ? 'crosshair' : 'grabbing';
+      else if (tool === 'cursor_eraser') c = this.eraserHoverId ? 'pointer' : 'not-allowed';
+      else if (tool === 'util_zoom') c = 'zoom-in';
+      else if (tool === 'cursor_dot') c = this.hoveredHandle >= 0 ? 'pointer' : (this.hoveredId ? 'grab' : DOT_CURSOR_URL);
+      else if (tool === 'cursor_arrow') c = this.hoveredHandle >= 0 ? 'pointer' : (this.hoveredId ? 'grab' : 'default');
+      else if (tool === 'cursor_cross') c = this.hoveredHandle >= 0 ? 'pointer' : (this.hoveredId ? 'grab' : 'crosshair');
+      if (this.stageEl.style.cursor !== c) this.stageEl.style.cursor = c;
+    }
+    async loadSymbol(symbol) {
+      this.symbol = symbol || ''; this.selectedId = null; this.hoveredId = null; this.draft = null; this.rulerState = null; this.undoStack = []; this.redoStack = [];
+      if (this.symbol && DB?.loadSymbol) {
+        try { const list = await DB.loadSymbol(this.symbol); this.drawings = Array.isArray(list) ? list : []; }
+        catch (err) { console.warn('[SV5 L4-1 Surface] loadSymbol error:', err); this.drawings = []; }
+      } else this.drawings = [];
+      this._notifySelection(); this._notifyHistory(); this.requestRender();
+    }
+    saveCurrent(immediate) {
+      if (!this.symbol || !DB?.saveSymbol) return;
+      const run = () => { this._saveTimer = null; DB.saveSymbol(this.symbol, G.deepClone(this.drawings)).catch(e => console.warn('[SV5 L4-1 Surface] save error:', e)); };
+      if (this._saveTimer) clearTimeout(this._saveTimer);
+      if (immediate) run(); else this._saveTimer = setTimeout(run, 180);
+    }
+    _pushSnapshot(snap) { this.undoStack.push(snap); if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift(); this.redoStack = []; this._notifyHistory(); }
+    pushHistory() { this._pushSnapshot(G.deepClone(this.drawings)); }
+    canUndo() { return this.undoStack.length > 0; }
+    canRedo() { return this.redoStack.length > 0; }
+    undo() { if (!this.undoStack.length) return false; this.redoStack.push(G.deepClone(this.drawings)); this.drawings = this.undoStack.pop(); if (this.selectedId && !this.getDrawing(this.selectedId)) this.selectedId = null; this.saveCurrent(); this._notifySelection(); this._notifyHistory(); this.requestRender(); return true; }
+    redo() { if (!this.redoStack.length) return false; this.undoStack.push(G.deepClone(this.drawings)); this.drawings = this.redoStack.pop(); if (this.selectedId && !this.getDrawing(this.selectedId)) this.selectedId = null; this.saveCurrent(); this._notifySelection(); this._notifyHistory(); this.requestRender(); return true; }
+    getDrawings() { return this.drawings; }
+    getDrawing(id) { return this.drawings.find(d => d.id === id) || null; }
+    getSelected() { return this.selectedId ? this.getDrawing(this.selectedId) : null; }
+    select(id) { const next = id && this.getDrawing(id) ? id : null; if (next !== this.selectedId) { this.selectedId = next; this._notifySelection(); this.requestRender(); } }
+    addDrawing(d) { if (!d) return null; this.pushHistory(); this.drawings.push(d); this.select(d.id); this.saveCurrent(); this.requestRender(); return d; }
+    updateDrawing(id, patch, opts) {
+      const d = this.getDrawing(id);
+      if (!d || !patch) return false;
+      const o = opts || {};
+      if (!o.skipHistory) this.pushHistory();
+      if (patch.style) d.style = Object.assign({}, d.style, patch.style);
+      if (patch.text) d.text = Object.assign({}, d.text || {}, patch.text);
+      if (patch.anchors) d.anchors = G.deepClone(patch.anchors);
+      if ('visibleTFs' in patch) d.visibleTFs = patch.visibleTFs ? G.deepClone(patch.visibleTFs) : null;
+      if ('locked' in patch) d.locked = !!patch.locked;
+      if ('hidden' in patch) d.hidden = !!patch.hidden;
+      d.updatedAt = Date.now(); this.saveCurrent(o.immediate); this._notifySelection(); this.requestRender(); return true;
+    }
+    deleteDrawing(id) {
+      const idx = this.drawings.findIndex(d => d.id === id);
+      if (idx < 0) return false;
+      this.pushHistory(); this.drawings.splice(idx, 1);
+      if (this.selectedId === id) this.selectedId = null; if (this.hoveredId === id) this.hoveredId = null;
+      this.saveCurrent(); this._notifySelection(); this.requestRender(); return true;
+    }
+    cloneDrawing(id) {
+      const src = this.getDrawing(id);
+      if (!src) return null;
+      const copy = G.deepClone(src), tfSec = inferTfSec(this.getCandles(), this.getMeta().tf);
+      copy.id = G.uid('drw'); copy.locked = false; copy.createdAt = copy.updatedAt = Date.now();
+      copy.anchors = copy.anchors.map(a => ({ time: a.time + tfSec * 3, price: a.price }));
+      return this.addDrawing(copy);
+    }
+    clearAllDrawings() { if (!this.drawings.length) return false; this.pushHistory(); this.drawings = []; this.selectedId = null; this.hoveredId = null; this.saveCurrent(true); this._notifySelection(); this.requestRender(); return true; }
+    toggleLock(id) { const d = this.getDrawing(id); return d ? this.updateDrawing(id, { locked: !d.locked }) : false; }
+    toggleHidden(id) { const d = this.getDrawing(id); return d ? this.updateDrawing(id, { hidden: !d.hidden }) : false; }
+    bringToFront(id) { const i = this.drawings.findIndex(d => d.id === id); if (i < 0 || i === this.drawings.length - 1) return false; this.pushHistory(); this.drawings.push(this.drawings.splice(i, 1)[0]); this.saveCurrent(); this.requestRender(); return true; }
+    sendToBack(id) { const i = this.drawings.findIndex(d => d.id === id); if (i <= 0) return false; this.pushHistory(); this.drawings.unshift(this.drawings.splice(i, 1)[0]); this.saveCurrent(); this.requestRender(); return true; }
+    resetZoom() { const c = this.getChart(); if (!c) return; try { c.timeScale().fitContent(); } catch (_) {} try { c.priceScale('right').applyOptions({ autoScale: true }); } catch (_) {} this.requestRender(); }
+    clearRuler() { if (this.rulerState) { this.rulerState = null; this.requestRender(); } }
+    cancelDraft() { if (this.draft || this.rulerState || this.zoomBox) { this.draft = null; this.downInfo = null; this.rulerState = null; this.zoomBox = null; this.requestRender(); } }
+    _notifySelection() { API.getUIHooks?.()?.onSelectionChange?.(this, this.getSelected()); }
+    _notifyHistory() { API.getUIHooks?.()?.onHistoryChange?.(this); }
+    requestRender() { if (this._destroyed || this._rafId) return; const raf = window.requestAnimationFrame || (fn => setTimeout(fn, 16)); this._rafId = raf(() => { this._rafId = 0; this.render(); }); }
+    render() {
+      if (this._destroyed || !this.ctx || !this.canvas) return;
+      if (this._cssW === 0 || this._cssH === 0) this._resizeCanvas(); else this._updatePlotBounds();
+      const curTool = API.getSharedState().activeTool;
+      if (curTool !== this._lastActiveTool) { this._lastActiveTool = curTool; this.draft = null; this.downInfo = null; this.zoomBox = null; this._updateCursor(); }
+      const ctx = this.ctx, p = this._plot;
+      ctx.save(); ctx.setTransform(this._dpr, 0, 0, this._dpr, 0, 0); ctx.clearRect(0, 0, this._cssW, this._cssH);
+      if (p.width > 0 && p.height > 0) {
+        ctx.beginPath(); ctx.rect(p.left, 0, p.width, p.height); ctx.clip();
+        for (let i = 0; i < this.drawings.length; i++) {
+          const d = this.drawings[i];
+          if (!this.isDrawingVisible(d)) continue;
+          const tool = API.getTool(d.tool);
+          if (!tool?.draw) continue;
+          try { tool.draw(ctx, d, this._makeHelper(d)); } catch (_) {}
+          if (d.id === this.selectedId || d.id === this.hoveredId) this._drawHandles(ctx, d);
+        }
+        if (this.draft) { const t = API.getTool(this.draft.tool); if (t?.draw) { try { t.draw(ctx, this.draft, this._makeHelper(this.draft)); } catch (_) {} this._drawHandles(ctx, this.draft); } }
+        if (this.rulerState) this._drawRuler(ctx, this.rulerState);
+        if (this.zoomBox) this._drawZoomBox(ctx, this.zoomBox);
+        if (this.magnetSnap) this._drawMagnetSnap(ctx, this.magnetSnap);
+      }
+      ctx.restore();
+    }
+    _drawHandles(ctx, d) {
+      if (!d.anchors) return;
+      const locked = d.locked || API.getSharedState().lockAll, selected = d.id === this.selectedId;
+      for (let i = 0; i < d.anchors.length; i++) {
+        const pt = this.toXY(d.anchors[i]);
+        if (!pt) continue;
+        ctx.save(); ctx.beginPath(); ctx.arc(pt.x, pt.y, selected ? HANDLE_R : HANDLE_R - 1, 0, Math.PI * 2);
+        ctx.fillStyle = '#0b1220'; ctx.fill(); ctx.lineWidth = selected ? 2 : 1.5;
+        ctx.strokeStyle = locked ? '#f59e0b' : (selected ? '#38bdf8' : (d.style?.color || '#94a3b8'));
+        ctx.stroke(); ctx.restore();
+      }
+    }
+    _drawRuler(ctx, rs) {
+      const p1 = this.toXY(rs.a), p2 = this.toXY(rs.b);
+      if (!p1 || !p2) return;
+      const meta = this.getMeta(), candles = this.getCandles(), tfSec = inferTfSec(candles, meta.tf);
+      const dPrice = rs.b.price - rs.a.price, up = dPrice >= 0, accent = up ? '#26a69a' : '#ef5350';
+      const x = Math.min(p1.x, p2.x), y = Math.min(p1.y, p2.y), w = Math.abs(p2.x - p1.x), h = Math.abs(p2.y - p1.y), mx = x + w / 2, my = y + h / 2;
+      ctx.save();
+      ctx.fillStyle = up ? 'rgba(38,166,154,0.18)' : 'rgba(239,83,80,0.18)'; ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = accent; ctx.lineWidth = 1.25; ctx.strokeRect(x, y, w, h);
+      ctx.beginPath(); ctx.moveTo(p1.x, my); ctx.lineTo(p2.x, my); ctx.moveTo(mx, p1.y); ctx.lineTo(mx, p2.y); ctx.stroke();
+      const pips = G.calcPips ? G.calcPips(dPrice, meta.digits) : dPrice, pct = rs.a.price ? (dPrice / rs.a.price) * 100 : 0;
+      const posA = findBarPos(candles, rs.a.time, tfSec), posB = findBarPos(candles, rs.b.time, tfSec);
+      const idxA = posA !== null ? Math.round(posA) : 0, idxB = posB !== null ? Math.round(posB) : 0;
+      const bars = Math.abs(idxB - idxA), dur = G.fmtDuration ? G.fmtDuration(Math.abs(rs.b.time - rs.a.time)) : '';
+      let tickVol = 0;
+      if (candles.length) {
+        const lo = G.clamp(Math.min(idxA, idxB), 0, candles.length - 1), hi = G.clamp(Math.max(idxA, idxB), 0, candles.length - 1);
+        for (let i = lo; i <= hi; i++) tickVol += getTickVol(candles[i]);
+      }
+      const sign = up ? '+' : '';
+      const l1 = `${sign}${G.fmtPrice(dPrice, meta.digits)} (${sign}${pct.toFixed(2)}%)  ${sign}${Number(pips).toFixed(1)} pips`;
+      const l2 = `${bars} barras · ${dur} · Vol: ${tickVol.toLocaleString('en-US')}`;
+      ctx.font = '600 11px Inter, system-ui, sans-serif';
+      const tw = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) + 20, bh = 40;
+      const bx = G.clamp(mx - tw / 2, this._plot.left + 6, this._plot.left + this._plot.width - tw - 6);
+      const by = up ? G.clamp(y - bh - 8, 6, this._plot.height - bh - 6) : G.clamp(y + h + 8, 6, this._plot.height - bh - 6);
+      ctx.fillStyle = up ? 'rgba(13, 42, 40, 0.94)' : 'rgba(54, 18, 22, 0.94)'; ctx.strokeStyle = accent; ctx.lineWidth = 1;
+      ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(bx, by, tw, bh, 6); else ctx.rect(bx, by, tw, bh); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#f8fafc'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(l1, bx + tw / 2, by + 13);
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '500 10.5px Inter, system-ui, sans-serif'; ctx.fillText(l2, bx + tw / 2, by + 28);
+      ctx.restore();
+    }
+    _drawZoomBox(ctx, zb) {
+      ctx.save(); ctx.fillStyle = 'rgba(56, 189, 248, 0.14)'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.25; ctx.setLineDash([5, 3]);
+      const x = Math.min(zb.x1, zb.x2), y = Math.min(zb.y1, zb.y2), w = Math.abs(zb.x2 - zb.x1), h = Math.abs(zb.y2 - zb.y1);
+      ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h); ctx.restore();
+    }
+    _drawMagnetSnap(ctx, snap) {
+      ctx.save(); ctx.beginPath(); ctx.arc(snap.x, snap.y, 7, 0, Math.PI * 2); ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(snap.x, snap.y, 2.5, 0, Math.PI * 2); ctx.fillStyle = '#f8fafc'; ctx.fill(); ctx.restore();
+    }
+    destroy() {
+      this._destroyed = true;
+      if (this._rafId && window.cancelAnimationFrame) window.cancelAnimationFrame(this._rafId);
+      if (this._saveTimer) clearTimeout(this._saveTimer);
+      try { this._ro?.disconnect(); } catch (_) {}
+      if (this.stageEl && this._stageBindings) { this._stageBindings.forEach(([ev, fn, opt]) => this.stageEl.removeEventListener(ev, fn, opt)); this.stageEl.style.cursor = ''; }
+      window.removeEventListener('mousemove', this._onMouseMove, false);
+      window.removeEventListener('mouseup', this._onMouseUp, false);
+      try { const ts = this._subscribedChart?.timeScale?.(); ts?.unsubscribeVisibleLogicalRangeChange(this._onRender); ts?.unsubscribeSizeChange?.(this._onRender); } catch (_) {}
+      if (this.useLiveBus && window.SV5MT5Live?.off) {
+        window.SV5MT5Live.off('status', this._onLiveStatus); window.SV5MT5Live.off('bar_update', this._onRender); window.SV5MT5Live.off('bar_closed', this._onRender);
+      }
+      this.canvas?.parentNode?.removeChild(this.canvas);
+    }
+  }
+
+  API.registerSurfaceClass(SV5DrawingSurface);
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-ui-module">
+(function () {
+  'use strict';
+  if (window.__SV5_MT5LIVE_DRAWINGS_UI_LOADED__) return;
+  window.__SV5_MT5LIVE_DRAWINGS_UI_LOADED__ = true;
+
+  const STYLE_ID = 'sv5-l4-drawings-ui-styles';
+  const FALLBACK_GROUPS = [
+    { id: 'cursor', label: 'Cursores y Borrador' }, { id: 'lines', label: 'Líneas de Tendencia y Canales' },
+    { id: 'fib', label: 'Fibonacci y Gann' }, { id: 'patterns', label: 'Patrones Armónicos y Ondas' },
+    { id: 'prediction', label: 'Predicción, Posiciones RR y Volumen' }, { id: 'shapes', label: 'Formas Geométricas y Pincel' },
+    { id: 'text', label: 'Texto y Anotaciones' }, { id: 'icons', label: 'Iconos y Señales' }
+  ];
+  const NEXT_HINT = { fib: 'Paso L4-3', patterns: 'Paso L4-4', prediction: 'Paso L4-5', text: 'Paso L4-7', icons: 'Paso L4-7' };
+  const ICO = {
+    cursor_cross: '<path d="M10 3v14M3 10h14"/>', cursor_dot: '<circle cx="10" cy="10" r="2.5" fill="currentColor" stroke="none"/><path d="M10 3v3M10 14v3M3 10h3M14 10h3"/>',
+    cursor_arrow: '<path d="M5 3.5l10 7.2-4.6 1.1-2.2 4.7z"/>', cursor_eraser: '<path d="M4.5 12.5l6.5-6.5 4.5 4.5-4.5 4.5H7zM11 15h5.5"/>',
+    base_trendline: '<path d="M4 15L16 5"/><circle cx="4" cy="15" r="1.7"/><circle cx="16" cy="5" r="1.7"/>', lines: '<path d="M4 15L16 5"/><circle cx="4" cy="15" r="1.7"/><circle cx="16" cy="5" r="1.7"/>',
+    fib: '<path d="M3 5h14M3 9h14M3 13h14M3 16.5h14"/>', patterns: '<path d="M3 14l4-7 4 5 5-8"/>',
+    prediction: '<path d="M3 10h14M5 5h10v5H5zM5 10h10v5H5z"/>', base_rect: '<rect x="4" y="5" width="12" height="10" rx="1"/>',
+    shapes: '<rect x="4" y="5" width="12" height="10" rx="1"/>', text: '<path d="M5 5h10M10 5v11M7.5 16h5"/>',
+    icons: '<circle cx="10" cy="10" r="6.5"/><circle cx="7.8" cy="8.5" r=".8" fill="currentColor"/><circle cx="12.2" cy="8.5" r=".8" fill="currentColor"/><path d="M7.5 12.2c.8 1.1 4.2 1.1 5 0"/>',
+    objects: '<path d="M4 6h12M4 10h12M4 14h8"/>', util_ruler: '<path d="M3.5 13.5l10-10 3 3-10 10zM7.5 9.5l1.6 1.6M10 7l1.6 1.6M12.5 4.5l1.6 1.6"/>',
+    util_zoom: '<circle cx="9" cy="9" r="5"/><path d="M13 13l3.8 3.8M9 6.8v4.4M6.8 9h4.4"/>', zoom_reset: '<circle cx="9" cy="9" r="5"/><path d="M13 13l3.5 3.5M6.8 9h4.4"/>',
+    magnet: '<path d="M6 4v6a4 4 0 0 0 8 0V4M6 7h2.5M11.5 7H14"/>', continuous: '<path d="M4 14.5l9.5-9.5 2 2-9.5 9.5H4zM12 15.5a3.2 3.2 0 1 0 3.2-3.2"/>',
+    lock: '<rect x="5" y="9" width="10" height="7" rx="1.2"/><path d="M7.2 9V6.8a2.8 2.8 0 0 1 5.6 0V9"/>', unlock: '<rect x="5" y="9" width="10" height="7" rx="1.2"/><path d="M7.2 9V6.8a2.8 2.8 0 0 1 5.2-1.4"/>',
+    eye: '<path d="M2.5 10s3-4.8 7.5-4.8S17.5 10 17.5 10s-3 4.8-7.5 4.8S2.5 10 2.5 10z"/><circle cx="10" cy="10" r="2.1"/>',
+    eye_off: '<path d="M3 3l14 14M6.2 6.3C4.1 7.6 2.5 10 2.5 10s3 4.8 7.5 4.8c1.5 0 2.8-.4 3.9-1.1M10 5.2c4.5 0 7.5 4.8 7.5 4.8s-.8 1.3-2 2.4"/>',
+    trash: '<path d="M4.5 6h11M8 6V4.2h4V6M6 6l.7 10h6.6L14 6"/>', undo: '<path d="M7 6.5L3.5 10 7 13.5M4 10h8a4 4 0 1 1 0 8h-2"/>',
+    redo: '<path d="M13 6.5L16.5 10 13 13.5M16 10H8a4 4 0 1 0 0 8h2"/>', gear: '<circle cx="10" cy="10" r="2.7"/><path d="M10 3.2v2M10 14.8v2M3.2 10h2M14.8 10h2M5.2 5.2l1.4 1.4M13.4 13.4l1.4 1.4M14.8 5.2l-1.4 1.4M6.6 13.4l-1.4 1.4"/>',
+    clone: '<rect x="7" y="7" width="8.5" height="8.5" rx="1"/><path d="M13 7V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/>',
+    layers: '<path d="M10 4l6.5 3.6L10 11.2 3.5 7.6zM3.5 11.2L10 14.8l6.5-3.6"/>'
+  };
+
+  let sidebarEl = null, propsBarEl = null, popoverEl = null, modalEl = null, toastEl = null;
+  let stageRef = null, overlayRef = null, overlayObs = null;
+  let liveHooked = false, mounted = false, activePopoverKey = null, modalState = null, toastTimer = null, lastSym = null;
+
+  const getD = () => window.SV5MT5LiveDrawings || null;
+  const getLive = () => window.SV5MT5Live || null;
+  const getSurface = () => { const D = getD(); return D ? (D.getActiveInstance() || D.getPrimaryInstance()) : null; };
+  const isLiveOpen = () => { const ov = document.getElementById('sv5-mt5live-overlay'); return !!(ov && ov.classList.contains('sv5-open')); };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const svg = (k) => `<svg viewBox="0 0 20 20">${ICO[k] || ICO.lines}</svg>`;
+  const iconFor = (id, t) => (t && typeof t.icon === 'string' && t.icon.trim().startsWith('<svg')) ? t.icon : svg(ICO[id] ? id : (t && t.group) || 'lines');
+
+  function injectStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = STYLE_ID;
+    st.textContent = [
+      '#sv5-live-chart-stage.sv5-l4-has-bar{position:relative}#sv5-live-chart-stage.sv5-l4-has-bar>#sv5-live-chart-container{margin-left:44px!important;width:calc(100% - 44px)!important;box-sizing:border-box}#sv5-live-chart-stage.sv5-l4-has-bar>#sv5-live-ohlc-legend{left:54px!important}',
+      '.sv5-l4-sidebar{position:absolute;left:0;top:0;bottom:0;width:44px;background:#131722;border-right:1px solid #2a2e39;z-index:45;display:flex;flex-direction:column;align-items:center;padding:4px 0;gap:2px;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;user-select:none;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}.sv5-l4-sidebar::-webkit-scrollbar{display:none}',
+      '.sv5-l4-sep{width:26px;height:1px;background:#2a2e39;margin:3px 0;flex-shrink:0}.sv5-l4-slot{position:relative;width:36px;height:28px;display:flex;align-items:center;justify-content:center;flex-shrink:0}',
+      '.sv5-l4-btn{width:34px;height:27px;border:none;border-radius:5px;background:transparent;color:#b2b5be;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;transition:background .12s,color .12s;position:relative}.sv5-l4-btn:hover{background:#2a2e39;color:#f0f3fa}.sv5-l4-btn.active{background:rgba(41,98,255,.22);color:#4f8cff}.sv5-l4-btn.warn{background:rgba(245,158,11,.22);color:#fbbf24}.sv5-l4-btn.danger:hover{background:rgba(239,68,68,.2);color:#f87171}.sv5-l4-btn:disabled{opacity:.3;cursor:default;pointer-events:none}',
+      '.sv5-l4-btn svg,.sv5-l4-pbtn svg,.sv5-l4-pop-item svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}',
+      '.sv5-l4-caret{position:absolute;right:0;top:2px;bottom:2px;width:9px;border:none;background:transparent;color:#787b86;cursor:pointer;padding:0;font-size:8px;display:flex;align-items:center;justify-content:center;border-radius:0 4px 4px 0;opacity:.65}.sv5-l4-slot:hover .sv5-l4-caret,.sv5-l4-caret:hover{opacity:1;color:#d1d4dc;background:rgba(255,255,255,.06)}',
+      '.sv5-l4-badge{position:absolute;right:1px;bottom:1px;font-size:8px;font-weight:700;line-height:1;padding:1px 2px;border-radius:3px;background:#2962ff;color:#fff;pointer-events:none}',
+      '.sv5-l4-propsbar{position:absolute;top:10px;left:62px;z-index:55;display:none;align-items:center;gap:3px;padding:4px 6px;background:#1e222d;border:1px solid #363a45;border-radius:7px;box-shadow:0 8px 24px rgba(0,0,0,.55);color:#d1d4dc;user-select:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}.sv5-l4-propsbar.open{display:flex}',
+      '.sv5-l4-grip{cursor:grab;color:#787b86;padding:0 4px 0 2px;font-size:13px;line-height:1;letter-spacing:-1px}.sv5-l4-grip:active{cursor:grabbing}.sv5-l4-psep{width:1px;height:18px;background:#363a45;margin:0 2px}',
+      '.sv5-l4-pbtn{height:26px;min-width:26px;padding:0 6px;border:none;border-radius:4px;background:transparent;color:#d1d4dc;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;font-size:11px;font-weight:600}.sv5-l4-pbtn:hover{background:#2a2e39;color:#fff}.sv5-l4-pbtn.active{background:rgba(41,98,255,.25);color:#5b9bff}.sv5-l4-pbtn.danger:hover{background:rgba(239,68,68,.22);color:#f87171}',
+      '.sv5-l4-swatch{width:14px;height:14px;border-radius:3px;border:1px solid rgba(255,255,255,.35);display:inline-block}',
+      '.sv5-l4-popover{position:fixed;z-index:9995;min-width:190px;max-width:270px;background:#1e222d;border:1px solid #363a45;border-radius:7px;box-shadow:0 12px 32px rgba(0,0,0,.65);padding:5px;color:#d1d4dc;display:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:12px}.sv5-l4-popover.open{display:block}',
+      '.sv5-l4-pop-hdr{font-size:10px;text-transform:uppercase;letter-spacing:.6px;color:#787b86;padding:4px 8px 5px;border-bottom:1px solid #2a2e39;margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}',
+      '.sv5-l4-pop-item{width:100%;border:none;background:transparent;color:#d1d4dc;padding:6px 8px;border-radius:5px;cursor:pointer;display:flex;align-items:center;gap:8px;font-size:12px;text-align:left;box-sizing:border-box}.sv5-l4-pop-item:hover{background:#2a2e39;color:#fff}.sv5-l4-pop-item.active{background:rgba(41,98,255,.22);color:#5b9bff}.sv5-l4-pop-item.danger:hover{background:rgba(239,68,68,.2);color:#f87171}.sv5-l4-pop-item:disabled{opacity:.35;pointer-events:none}',
+      '.sv5-l4-swatches{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;padding:6px}.sv5-l4-sw{width:24px;height:24px;border-radius:4px;border:1px solid rgba(255,255,255,.2);cursor:pointer;padding:0}.sv5-l4-sw.active{outline:2px solid #fff;outline-offset:1px}.sv5-l4-pop-row{display:flex;align-items:center;gap:8px;padding:6px;border-top:1px solid #2a2e39;font-size:11px;color:#b2b5be}',
+      '.sv5-l4-modal-bg{position:fixed;inset:0;z-index:9998;background:rgba(8,10,16,.62);display:none;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}.sv5-l4-modal-bg.open{display:flex}',
+      '.sv5-l4-modal{width:460px;max-width:94vw;max-height:86vh;background:#1e222d;border:1px solid #363a45;border-radius:9px;box-shadow:0 20px 50px rgba(0,0,0,.75);color:#d1d4dc;display:flex;flex-direction:column;overflow:hidden}',
+      '.sv5-l4-mhdr{display:flex;align-items:center;justify-content:space-between;padding:11px 16px;border-bottom:1px solid #2a2e39;font-weight:700;font-size:14px;color:#f0f3fa}.sv5-l4-mclose{background:none;border:none;color:#787b86;font-size:18px;cursor:pointer;line-height:1;padding:2px 6px;border-radius:4px}.sv5-l4-mclose:hover{background:#2a2e39;color:#fff}',
+      '.sv5-l4-mtabs{display:flex;border-bottom:1px solid #2a2e39;padding:0 12px;gap:4px;background:#181c27}.sv5-l4-mtab{border:none;background:transparent;color:#9598a1;padding:9px 12px;font-size:12px;font-weight:600;cursor:pointer;border-bottom:2px solid transparent}.sv5-l4-mtab.active{color:#4f8cff;border-bottom-color:#2962ff}',
+      '.sv5-l4-mbody{padding:14px 16px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:11px;font-size:12px}.sv5-l4-frow{display:grid;grid-template-columns:130px 1fr;align-items:center;gap:10px}.sv5-l4-fctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+      '.sv5-l4-inp,.sv5-l4-sel,.sv5-l4-ta{background:#131722;border:1px solid #363a45;color:#f0f3fa;border-radius:5px;padding:6px 8px;font-size:12px;outline:none;font-family:inherit}.sv5-l4-inp:focus,.sv5-l4-sel:focus,.sv5-l4-ta:focus{border-color:#2962ff}.sv5-l4-ta{width:100%;min-height:66px;resize:vertical;box-sizing:border-box}',
+      '.sv5-l4-tfgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;padding-top:4px}.sv5-l4-chk{display:flex;align-items:center;gap:6px;cursor:pointer;color:#d1d4dc}',
+      '.sv5-l4-mftr{display:flex;align-items:center;justify-content:space-between;padding:11px 16px;border-top:1px solid #2a2e39;background:#181c27;gap:8px}.sv5-l4-mbtn{border:1px solid #363a45;background:#2a2e39;color:#d1d4dc;border-radius:5px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer}.sv5-l4-mbtn:hover{background:#363a45;color:#fff}.sv5-l4-mbtn.primary{background:#2962ff;border-color:#2962ff;color:#fff}.sv5-l4-mbtn.primary:hover{background:#1e53e5}',
+      '.sv5-l4-toast{position:absolute;bottom:14px;left:58px;z-index:70;background:rgba(19,23,34,.94);border:1px solid #2962ff;color:#e2e8f0;padding:6px 11px;border-radius:6px;font-size:11px;font-weight:600;pointer-events:none;opacity:0;transition:opacity .18s}.sv5-l4-toast.show{opacity:1}'
+    ].join('\n');
+    document.head.appendChild(st);
+  }
+
+  function showToast(msg) {
+    if (!stageRef) return;
+    if (!toastEl || !toastEl.isConnected) {
+      toastEl = document.createElement('div');
+      toastEl.className = 'sv5-l4-ui sv5-l4-toast';
+      toastEl.setAttribute('data-sv5-ui', '1');
+      stageRef.appendChild(toastEl);
+    }
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl && toastEl.classList.remove('show'), 1700);
+  }
+
+  function inferGroup(tid) {
+    if (!tid) return '';
+    if (tid.startsWith('cursor_')) return 'cursor';
+    if (/(line|ray|channel)/.test(tid)) return 'lines';
+    if (/(fib|gann)/.test(tid)) return 'fib';
+    if (/(pattern|wave|cycle)/.test(tid)) return 'patterns';
+    if (/(long|short|vwap|frvp)/.test(tid)) return 'prediction';
+    if (/(rect|brush|circle|shape)/.test(tid)) return 'shapes';
+    if (/(text|note|callout)/.test(tid)) return 'text';
+    if (/(icon|emoji)/.test(tid)) return 'icons';
+    return '';
+  }
+
+  function getGroups() {
+    const raw = getD() && getD().TOOLBAR_GROUPS;
+    if (Array.isArray(raw) && raw.length) {
+      return raw.map((g, i) => ({
+        id: g.id || g.key || (FALLBACK_GROUPS[i] && FALLBACK_GROUPS[i].id) || ('g' + i),
+        label: g.label || g.name || (FALLBACK_GROUPS[i] && FALLBACK_GROUPS[i].label) || g.id
+      }));
+    }
+    return FALLBACK_GROUPS;
+  }
+
+  const getToolsInGroup = (gid) => {
+    const D = getD();
+    return D ? (D.listTools() || []).filter((t) => (t.group || t.groupId || inferGroup(t.id)) === gid) : [];
+  };
+  const getGroupCurrentTool = (gid) => {
+    const D = getD();
+    if (!D) return null;
+    const tools = getToolsInGroup(gid), saved = D.getSharedState().groupActiveTool && D.getSharedState().groupActiveTool[gid];
+    return tools.find((t) => t.id === saved) || tools[0] || null;
+  };
+
+  function closePopover() {
+    if (popoverEl) { popoverEl.classList.remove('open'); popoverEl.innerHTML = ''; }
+    activePopoverKey = null;
+  }
+
+  function openPopover(key, anchorEl, html, bindFn) {
+    if (!popoverEl) return;
+    if (activePopoverKey === key && popoverEl.classList.contains('open')) return closePopover();
+    activePopoverKey = key;
+    popoverEl.innerHTML = html;
+    popoverEl.classList.add('open');
+    const r = anchorEl.getBoundingClientRect();
+    const pw = popoverEl.offsetWidth || 210, ph = popoverEl.offsetHeight || 180;
+    let left = r.right + 6, top = r.top;
+    if (anchorEl.closest('.sv5-l4-propsbar')) {
+      left = Math.min(window.innerWidth - pw - 8, Math.max(8, r.left));
+      top = Math.min(window.innerHeight - ph - 8, r.bottom + 6);
+    } else {
+      if (left + pw > window.innerWidth - 8) left = Math.max(8, r.left - pw - 6);
+      if (top + ph > window.innerHeight - 8) top = Math.max(8, window.innerHeight - ph - 8);
+    }
+    popoverEl.style.left = Math.round(left) + 'px';
+    popoverEl.style.top = Math.round(top) + 'px';
+    if (typeof bindFn === 'function') bindFn(popoverEl);
+  }
+
+  const slotHtml = (act, icon, title, cls, extra, caretAct, badge) =>
+    `<div class="sv5-l4-slot"><button type="button" class="sv5-l4-btn${cls ? ' ' + cls : ''}" data-act="${act}" ${extra || ''} title="${esc(title)}">${icon}${badge ? `<span class="sv5-l4-badge">${badge}</span>` : ''}</button>${caretAct ? `<button type="button" class="sv5-l4-caret" data-act="${caretAct}" ${extra || ''} title="Opciones">▸</button>` : ''}</div>`;
+
+  function refreshToolbar() {
+    if (!sidebarEl) return;
+    const D = getD();
+    if (!D) return;
+    const st = D.getSharedState(), surf = getSurface(), mag = st.magnetMode || 'off';
+    const magCls = mag === 'strong' ? 'warn' : (mag === 'weak' ? 'active' : '');
+    const magLbl = mag === 'strong' ? 'Fuerte' : (mag === 'weak' ? 'Débil' : 'Apagado');
+    const cnt = surf ? (surf.getDrawings() || []).length : 0;
+
+    let h = getGroups().map((g, idx) => {
+      const cur = getGroupCurrentTool(g.id);
+      const act = !!(cur && st.activeTool === cur.id) || (g.id === 'cursor' && String(st.activeTool || '').startsWith('cursor_'));
+      const tip = `#${idx + 1} ${g.label}` + (cur ? ` — ${cur.label || cur.name || cur.id}` : '');
+      return slotHtml('group', cur ? iconFor(cur.id, cur) : svg(g.id), tip, act ? 'active' : '', `data-group="${esc(g.id)}"`, 'group-menu');
+    }).join('');
+
+    h += '<div class="sv5-l4-sep"></div>' +
+      slotHtml('objects', svg('objects'), `#9 Objetos del símbolo (${cnt})`, '', '', '', cnt ? (cnt > 99 ? '99' : String(cnt)) : '') +
+      slotHtml('tool', svg('util_ruler'), '#10 Regla (pips / % / barras / tiempo / TICKVOL)', st.activeTool === 'util_ruler' ? 'active' : '', 'data-tool="util_ruler"') +
+      slotHtml('tool', svg('util_zoom'), '#11 Zoom de Área', st.activeTool === 'util_zoom' ? 'active' : '', 'data-tool="util_zoom"', 'zoom-menu') +
+      slotHtml('zoom-reset', svg('zoom_reset'), 'Restablecer Zoom (Reset Escala)') +
+      '<div class="sv5-l4-sep"></div>' +
+      slotHtml('magnet', svg('magnet'), `#12 Imán OHLC: ${magLbl} (Alt+M)`, magCls, '', '', mag !== 'off' ? (mag === 'strong' ? 'F' : 'D') : '') +
+      slotHtml('continuous', svg('continuous'), '#13 Modo dibujo continuo', st.continuousMode ? 'active' : '') +
+      slotHtml('lock-all', svg(st.lockAll ? 'lock' : 'unlock'), '#14 Bloquear todos los dibujos', st.lockAll ? 'warn' : '') +
+      slotHtml('hide-all', svg(st.hideAll ? 'eye_off' : 'eye'), '#15 Ocultar / Mostrar todos los dibujos', st.hideAll ? 'warn' : '') +
+      slotHtml('trash-menu', svg('trash'), '#16 Eliminar dibujos', 'danger') +
+      '<div class="sv5-l4-sep"></div>' +
+      slotHtml('undo', svg('undo'), 'Deshacer (Ctrl+Z)', '', surf && surf.canUndo() ? '' : 'disabled') +
+      slotHtml('redo', svg('redo'), 'Rehacer (Ctrl+Y)', '', surf && surf.canRedo() ? '' : 'disabled');
+    sidebarEl.innerHTML = h;
+  }
+
+  function openGroupMenu(gid, anchorEl) {
+    const D = getD(), st = D.getSharedState();
+    const grp = getGroups().find((g) => g.id === gid) || { id: gid, label: gid };
+    const tools = getToolsInGroup(gid);
+    const body = `<div class="sv5-l4-pop-hdr"><span>${esc(grp.label)}</span></div>` + (tools.length
+      ? tools.map((t) => `<button type="button" class="sv5-l4-pop-item${st.activeTool === t.id ? ' active' : ''}" data-pick-tool="${esc(t.id)}">${iconFor(t.id, t)}<span>${esc(t.label || t.name || t.id)}</span></button>`).join('')
+      : `<div style="padding:9px 8px;color:#9598a1;font-size:11px">Disponible en <b>${esc(NEXT_HINT[gid] || 'próximo paso L4')}</b>.</div>`);
+    openPopover('grp:' + gid, anchorEl, body, (pop) => {
+      pop.querySelectorAll('[data-pick-tool]').forEach((b) => b.addEventListener('click', () => {
+        const tid = b.getAttribute('data-pick-tool');
+        st.groupActiveTool = st.groupActiveTool || {};
+        st.groupActiveTool[gid] = tid;
+        D.setActiveTool(tid); D.savePrefs(); closePopover(); refreshToolbar();
+      }));
+    });
+  }
+
+  function openObjectsMenu(anchorEl) {
+    const surf = getSurface(), D = getD();
+    const list = surf ? (surf.getDrawings() || []) : [], sel = surf ? surf.getSelected() : null;
+    const rows = !list.length ? '<div style="padding:9px 8px;color:#787b86;font-size:11px">Sin dibujos en este símbolo.</div>'
+      : '<div style="max-height:240px;overflow-y:auto">' + list.slice().reverse().map((d) => {
+        const t = D && D.getTool(d.tool), nm = (d.text && d.text.content) ? d.text.content.slice(0, 18) : ((t && (t.label || t.name)) || d.tool);
+        return `<div class="sv5-l4-pop-item${sel && sel.id === d.id ? ' active' : ''}" data-osel="${esc(d.id)}" style="justify-content:space-between;padding:5px 6px"><span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="sv5-l4-swatch" style="width:10px;height:10px;background:${esc((d.style && d.style.color) || '#2962ff')}"></span><span>${esc(nm)}</span></span><span style="display:flex;gap:2px;flex-shrink:0"><button type="button" class="sv5-l4-pbtn" data-ohide="${esc(d.id)}" style="height:20px;min-width:20px;padding:0">${svg(d.hidden ? 'eye_off' : 'eye')}</button><button type="button" class="sv5-l4-pbtn" data-olock="${esc(d.id)}" style="height:20px;min-width:20px;padding:0">${svg(d.locked ? 'lock' : 'unlock')}</button><button type="button" class="sv5-l4-pbtn danger" data-odel="${esc(d.id)}" style="height:20px;min-width:20px;padding:0">${svg('trash')}</button></span></div>`;
+      }).join('') + '</div>';
+    openPopover('objects', anchorEl, `<div class="sv5-l4-pop-hdr"><span>Objetos (${list.length})</span></div>${rows}`, (pop) => {
+      pop.querySelectorAll('[data-osel]').forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('button') && surf) { surf.select(r.getAttribute('data-osel')); closePopover(); } }));
+      pop.querySelectorAll('[data-ohide]').forEach((b) => b.addEventListener('click', () => { if (surf) surf.toggleHidden(b.getAttribute('data-ohide')); closePopover(); openObjectsMenu(anchorEl); }));
+      pop.querySelectorAll('[data-olock]').forEach((b) => b.addEventListener('click', () => { if (surf) surf.toggleLock(b.getAttribute('data-olock')); closePopover(); openObjectsMenu(anchorEl); }));
+      pop.querySelectorAll('[data-odel]').forEach((b) => b.addEventListener('click', () => { if (surf) surf.deleteDrawing(b.getAttribute('data-odel')); closePopover(); refreshToolbar(); }));
+    });
+  }
+
+  function handleSidebarClick(e) {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const D = getD(), surf = getSurface();
+    if (!D) return;
+    const st = D.getSharedState(), act = btn.getAttribute('data-act');
+
+    if (act === 'group') {
+      const gid = btn.getAttribute('data-group'), cur = getGroupCurrentTool(gid);
+      if (!cur || st.activeTool === cur.id) return openGroupMenu(gid, btn);
+      D.setActiveTool(cur.id); D.savePrefs(); closePopover(); refreshToolbar();
+    } else if (act === 'group-menu') openGroupMenu(btn.getAttribute('data-group'), btn);
+    else if (act === 'objects') openObjectsMenu(btn);
+    else if (act === 'tool') { const tid = btn.getAttribute('data-tool'); D.setActiveTool(st.activeTool === tid ? (st.lastCursorTool || 'cursor_cross') : tid); closePopover(); refreshToolbar(); }
+    else if (act === 'zoom-reset') { if (surf) { surf.resetZoom(); showToast('Zoom restablecido'); } }
+    else if (act === 'zoom-menu') {
+      openPopover('zoom', btn, `<div class="sv5-l4-pop-hdr"><span>Zoom</span></div><button type="button" class="sv5-l4-pop-item" data-z="area">${svg('util_zoom')}<span>Zoom de área</span></button><button type="button" class="sv5-l4-pop-item" data-z="reset">${svg('zoom_reset')}<span>Restablecer escala</span></button>`, (pop) => {
+        pop.querySelector('[data-z="area"]').addEventListener('click', () => { D.setActiveTool('util_zoom'); closePopover(); refreshToolbar(); });
+        pop.querySelector('[data-z="reset"]').addEventListener('click', () => { if (surf) surf.resetZoom(); closePopover(); showToast('Zoom restablecido'); });
+      });
+    } else if (act === 'magnet') {
+      const ord = ['off', 'weak', 'strong'];
+      st.magnetMode = ord[(ord.indexOf(st.magnetMode || 'off') + 1) % 3];
+      D.savePrefs(); D.broadcastRender(); refreshToolbar();
+      showToast('Imán OHLC: ' + (st.magnetMode === 'strong' ? 'Fuerte' : st.magnetMode === 'weak' ? 'Débil' : 'Apagado'));
+    } else if (act === 'continuous') { st.continuousMode = !st.continuousMode; D.savePrefs(); refreshToolbar(); showToast('Dibujo continuo: ' + (st.continuousMode ? 'ON' : 'OFF')); }
+    else if (act === 'lock-all') { st.lockAll = !st.lockAll; D.savePrefs(); D.broadcastRender(); refreshToolbar(); showToast(st.lockAll ? 'Todos bloqueados' : 'Desbloqueados'); }
+    else if (act === 'hide-all') { st.hideAll = !st.hideAll; D.savePrefs(); D.broadcastRender(); refreshToolbar(); showToast(st.hideAll ? 'Dibujos ocultos' : 'Dibujos visibles'); }
+    else if (act === 'trash-menu') {
+      const sel = surf ? surf.getSelected() : null, cnt = surf ? (surf.getDrawings() || []).length : 0;
+      const body = `<div class="sv5-l4-pop-hdr"><span>Eliminar</span></div>${sel ? `<button type="button" class="sv5-l4-pop-item danger" data-tr="sel">${svg('trash')}<span>Eliminar seleccionado</span></button>` : ''}<button type="button" class="sv5-l4-pop-item" data-tr="ruler">${svg('util_ruler')}<span>Limpiar medición Regla</span></button><button type="button" class="sv5-l4-pop-item danger" data-tr="all" ${cnt ? '' : 'disabled'}>${svg('trash')}<span>Eliminar todos (${cnt})</span></button>`;
+      openPopover('trash', btn, body, (pop) => {
+        const bSel = pop.querySelector('[data-tr="sel"]'), bRul = pop.querySelector('[data-tr="ruler"]'), bAll = pop.querySelector('[data-tr="all"]');
+        if (bSel) bSel.addEventListener('click', () => { if (surf && sel) surf.deleteDrawing(sel.id); closePopover(); refreshToolbar(); });
+        if (bRul) bRul.addEventListener('click', () => { if (surf) surf.clearRuler(); closePopover(); });
+        if (bAll) bAll.addEventListener('click', () => {
+          if (surf && cnt && (!window.confirm || window.confirm(`¿Eliminar los ${cnt} dibujos de este símbolo?`))) { surf.clearAllDrawings(); showToast('Dibujos eliminados'); }
+          closePopover(); refreshToolbar();
+        });
+      });
+    } else if (act === 'undo') { if (surf) surf.undo(); }
+    else if (act === 'redo') { if (surf) surf.redo(); }
+  }
+
+  function applyPropsBarPos() {
+    if (!propsBarEl || !stageRef) return;
+    const pos = getD() && getD().getSharedState().propsBarPos;
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+      const maxX = Math.max(54, (stageRef.clientWidth || 600) - (propsBarEl.offsetWidth || 280) - 8);
+      const maxY = Math.max(8, (stageRef.clientHeight || 400) - 44);
+      propsBarEl.style.left = Math.min(maxX, Math.max(52, pos.x)) + 'px';
+      propsBarEl.style.top = Math.min(maxY, Math.max(6, pos.y)) + 'px';
+    }
+  }
+
+  function refreshPropsBar(surf, drawing) {
+    if (!propsBarEl) return;
+    const s = surf || getSurface(), d = drawing !== undefined ? drawing : (s ? s.getSelected() : null);
+    if (!d) {
+      propsBarEl.classList.remove('open');
+      if (activePopoverKey && activePopoverKey.startsWith('prop:')) closePopover();
+      return;
+    }
+    const st = d.style || {}, hasFill = st.fillColor !== undefined || d.tool === 'base_rect';
+    const w = st.lineWidth || 2, ls = st.lineStyle || 'solid';
+    propsBarEl.innerHTML = `<span class="sv5-l4-grip" data-grip="1" title="Arrastrar">⋮⋮</span>` +
+      `<button type="button" class="sv5-l4-pbtn" data-pa="color" title="Color de trazo"><span class="sv5-l4-swatch" style="background:${esc(st.color || '#2962ff')}"></span></button>` +
+      (hasFill ? `<button type="button" class="sv5-l4-pbtn" data-pa="fill" title="Relleno y opacidad"><span class="sv5-l4-swatch" style="background:${esc(st.fillColor || st.color || '#2962ff')};opacity:${Math.max(0.2, Number(st.fillOpacity ?? 0.18))}"></span></button>` : '') +
+      `<button type="button" class="sv5-l4-pbtn" data-pa="width" title="Grosor">${w}px</button>` +
+      `<button type="button" class="sv5-l4-pbtn" data-pa="lstyle" title="Estilo de línea">${ls === 'dotted' ? '···' : (ls === 'dashed' ? '- -' : '━━')}</button><div class="sv5-l4-psep"></div>` +
+      `<button type="button" class="sv5-l4-pbtn" data-pa="settings" title="Configuración (Doble clic)">${svg('gear')}</button>` +
+      `<button type="button" class="sv5-l4-pbtn" data-pa="order" title="Orden visual">${svg('layers')}</button>` +
+      `<button type="button" class="sv5-l4-pbtn" data-pa="clone" title="Clonar (Ctrl+D)">${svg('clone')}</button>` +
+      `<button type="button" class="sv5-l4-pbtn${d.locked ? ' active' : ''}" data-pa="lock" title="${d.locked ? 'Desbloquear' : 'Bloquear'}">${svg(d.locked ? 'lock' : 'unlock')}</button>` +
+      `<button type="button" class="sv5-l4-pbtn${d.hidden ? ' active' : ''}" data-pa="hide" title="${d.hidden ? 'Mostrar' : 'Ocultar'}">${svg(d.hidden ? 'eye_off' : 'eye')}</button>` +
+      `<button type="button" class="sv5-l4-pbtn danger" data-pa="delete" title="Eliminar (Del)">${svg('trash')}</button>`;
+    propsBarEl.classList.add('open');
+    applyPropsBarPos();
+  }
+
+  function openColorPopover(anchorEl, surf, d, isFill) {
+    const swatches = (getD() && getD().COLOR_SWATCHES) || ['#2962ff', '#ef5350', '#26a69a', '#ff9800', '#ab47bc', '#ffeb3b', '#00bcd4', '#ec407a', '#78909c', '#ffffff', '#b2b5be', '#131722'];
+    const cur = (isFill ? (d.style && d.style.fillColor) : (d.style && d.style.color)) || '#2962ff';
+    const curOp = Math.round(((d.style && d.style.fillOpacity != null) ? d.style.fillOpacity : 0.18) * 100);
+    const body = `<div class="sv5-l4-pop-hdr"><span>${isFill ? 'Color de Relleno' : 'Color de Trazo'}</span></div>` +
+      `<div class="sv5-l4-swatches">${swatches.map((c) => `<button type="button" class="sv5-l4-sw${c.toLowerCase() === cur.toLowerCase() ? ' active' : ''}" data-c="${esc(c)}" style="background:${esc(c)}"></button>`).join('')}</div>` +
+      `<div class="sv5-l4-pop-row"><span>Personalizado</span><input type="color" class="sv5-l4-inp" data-cc="1" value="${esc(cur.startsWith('#') ? cur : '#2962ff')}" style="padding:1px;width:36px;height:24px;margin-left:auto"></div>` +
+      (isFill ? `<div class="sv5-l4-pop-row"><span>Opacidad</span><input type="range" min="0" max="100" value="${curOp}" data-op="1" style="flex:1"><span data-opl="1" style="width:30px;text-align:right">${curOp}%</span></div>` : '');
+    openPopover('prop:' + (isFill ? 'fill' : 'color'), anchorEl, body, (pop) => {
+      const setSt = (patch, skipH) => {
+        const curD = surf.getDrawing(d.id) || d;
+        surf.updateDrawing(d.id, { style: Object.assign({}, curD.style || {}, patch) }, { skipHistory: !!skipH });
+        refreshPropsBar(surf, surf.getDrawing(d.id));
+      };
+      pop.querySelectorAll('[data-c]').forEach((sw) => sw.addEventListener('click', () => { setSt(isFill ? { fillColor: sw.getAttribute('data-c') } : { color: sw.getAttribute('data-c') }, false); if (!isFill) closePopover(); }));
+      const cc = pop.querySelector('[data-cc]');
+      if (cc) { cc.addEventListener('input', () => setSt(isFill ? { fillColor: cc.value } : { color: cc.value }, true)); cc.addEventListener('change', () => setSt(isFill ? { fillColor: cc.value } : { color: cc.value }, false)); }
+      const op = pop.querySelector('[data-op]'), opl = pop.querySelector('[data-opl]');
+      if (op) {
+        const fn = (skipH) => { if (opl) opl.textContent = op.value + '%'; setSt({ fillOpacity: Number(op.value) / 100 }, skipH); };
+        op.addEventListener('input', () => fn(true)); op.addEventListener('change', () => fn(false));
+      }
+    });
+  }
+
+  function handlePropsBarClick(e) {
+    const btn = e.target.closest('button[data-pa]');
+    if (!btn) return;
+    const surf = getSurface(), d = surf && surf.getSelected();
+    if (!surf || !d) return;
+    const act = btn.getAttribute('data-pa');
+    if (act === 'color' || act === 'fill') openColorPopover(btn, surf, d, act === 'fill');
+    else if (act === 'width') {
+      openPopover('prop:width', btn, '<div class="sv5-l4-pop-hdr"><span>Grosor</span></div>' + [1, 2, 3, 4].map((w) => `<button type="button" class="sv5-l4-pop-item${(d.style && d.style.lineWidth) === w ? ' active' : ''}" data-w="${w}"><span>${w} px</span><span style="flex:1;height:${w}px;background:currentColor;border-radius:2px;margin-left:10px"></span></button>`).join(''),
+      (pop) => pop.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => { surf.updateDrawing(d.id, { style: Object.assign({}, d.style || {}, { lineWidth: Number(b.getAttribute('data-w')) }) }); refreshPropsBar(surf, surf.getDrawing(d.id)); closePopover(); })));
+    } else if (act === 'lstyle') {
+      openPopover('prop:lstyle', btn, '<div class="sv5-l4-pop-hdr"><span>Estilo de línea</span></div>' + [['solid', 'Sólida (━━)'], ['dashed', 'Guiones (- -)'], ['dotted', 'Puntos (···)']].map(([k, l]) => `<button type="button" class="sv5-l4-pop-item${((d.style && d.style.lineStyle) || 'solid') === k ? ' active' : ''}" data-ls="${k}"><span>${l}</span></button>`).join(''),
+      (pop) => pop.querySelectorAll('[data-ls]').forEach((b) => b.addEventListener('click', () => { surf.updateDrawing(d.id, { style: Object.assign({}, d.style || {}, { lineStyle: b.getAttribute('data-ls') }) }); refreshPropsBar(surf, surf.getDrawing(d.id)); closePopover(); })));
+    } else if (act === 'order') {
+      openPopover('prop:order', btn, '<div class="sv5-l4-pop-hdr"><span>Orden Visual</span></div><button type="button" class="sv5-l4-pop-item" data-ord="f"><span>Traer al frente</span></button><button type="button" class="sv5-l4-pop-item" data-ord="b"><span>Enviar al fondo</span></button>', (pop) => {
+        pop.querySelector('[data-ord="f"]').addEventListener('click', () => { surf.bringToFront(d.id); closePopover(); });
+        pop.querySelector('[data-ord="b"]').addEventListener('click', () => { surf.sendToBack(d.id); closePopover(); });
+      });
+    } else if (act === 'settings') { closePopover(); openSettings(surf, d); }
+    else if (act === 'clone') { surf.cloneDrawing(d.id); refreshToolbar(); }
+    else if (act === 'lock') { surf.toggleLock(d.id); refreshPropsBar(surf, surf.getDrawing(d.id)); }
+    else if (act === 'hide') { surf.toggleHidden(d.id); refreshPropsBar(surf, surf.getDrawing(d.id)); }
+    else if (act === 'delete') { closePopover(); surf.deleteDrawing(d.id); refreshToolbar(); }
+  }
+
+  function initPropsDrag() {
+    if (!propsBarEl) return;
+    propsBarEl.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('[data-grip]')) return;
+      e.preventDefault(); closePopover();
+      const sx = e.clientX, sy = e.clientY, ox = propsBarEl.offsetLeft, oy = propsBarEl.offsetTop;
+      const move = (ev) => {
+        const mx = Math.max(52, (stageRef.clientWidth || 600) - propsBarEl.offsetWidth - 8), my = Math.max(6, (stageRef.clientHeight || 400) - propsBarEl.offsetHeight - 6);
+        propsBarEl.style.left = Math.min(mx, Math.max(52, ox + ev.clientX - sx)) + 'px';
+        propsBarEl.style.top = Math.min(my, Math.max(6, oy + ev.clientY - sy)) + 'px';
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
+        const D = getD();
+        if (D) { D.getSharedState().propsBarPos = { x: propsBarEl.offsetLeft, y: propsBarEl.offsetTop }; D.savePrefs(); }
+      };
+      window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+    });
+  }
+
+  function openSettings(surf, drawing) {
+    const D = getD();
+    if (!D || !surf || !drawing || !modalEl) return;
+    closePopover();
+    const G = D.geometry;
+    modalState = { surface: surf, id: drawing.id, tab: 'style', backup: G.deepClone(drawing), draft: G.deepClone(drawing) };
+    renderModal();
+    modalEl.classList.add('open');
+  }
+
+  function closeSettings(commit) {
+    if (!modalState || !modalEl) return;
+    const { surface, id, backup, draft } = modalState;
+    modalEl.classList.remove('open');
+    const pack = (o) => ({ style: o.style, text: o.text, anchors: o.anchors, visibleTFs: o.visibleTFs });
+    surface.updateDrawing(id, pack(backup), { skipHistory: true, immediate: false });
+    if (commit) surface.updateDrawing(id, pack(draft), { skipHistory: false, immediate: true });
+    modalState = null;
+    refreshPropsBar(surface, surface.getSelected());
+  }
+
+  function applyModalLive() {
+    if (!modalState) return;
+    const { surface, id, draft } = modalState;
+    surface.updateDrawing(id, { style: Object.assign({}, draft.style), text: Object.assign({}, draft.text), anchors: (draft.anchors || []).map((a) => ({ time: a.time, price: a.price })), visibleTFs: draft.visibleTFs ? Object.assign({}, draft.visibleTFs) : null }, { skipHistory: true, immediate: false });
+  }
+
+  function renderModal() {
+    if (!modalState || !modalEl) return;
+    const D = getD(), G = D.geometry, d = modalState.draft, tab = modalState.tab;
+    const st = d.style = d.style || {};
+    const tx = d.text = d.text || { content: '', color: '#d1d4dc', fontSize: 12, bold: false, italic: false, hAlign: 'center', vAlign: 'middle' };
+    const tObj = D.getTool(d.tool), tfs = D.TIMEFRAMES || ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1', 'W1', 'MN1'];
+    const digits = (getLive() && getLive().getState && getLive().getState().digits) || 5;
+    let body = '';
+
+    if (tab === 'style') {
+      const op = Math.round((st.fillOpacity != null ? st.fillOpacity : 0.18) * 100);
+      body = `<div class="sv5-l4-frow"><span>Color de línea</span><div class="sv5-l4-fctrl"><input type="color" class="sv5-l4-inp" data-m="st.color" value="${esc(st.color || '#2962ff')}" style="width:42px;height:28px;padding:2px"></div></div>` +
+        `<div class="sv5-l4-frow"><span>Grosor / Estilo</span><div class="sv5-l4-fctrl"><select class="sv5-l4-sel" data-m="st.lineWidth">${[1, 2, 3, 4].map((w) => `<option value="${w}"${(st.lineWidth || 2) == w ? ' selected' : ''}>${w} px</option>`).join('')}</select><select class="sv5-l4-sel" data-m="st.lineStyle"><option value="solid"${!st.lineStyle || st.lineStyle === 'solid' ? ' selected' : ''}>Sólida</option><option value="dashed"${st.lineStyle === 'dashed' ? ' selected' : ''}>Guiones</option><option value="dotted"${st.lineStyle === 'dotted' ? ' selected' : ''}>Puntos</option></select></div></div>` +
+        `<div class="sv5-l4-frow"><span>Relleno / Opacidad</span><div class="sv5-l4-fctrl"><input type="color" class="sv5-l4-inp" data-m="st.fillColor" value="${esc(st.fillColor || st.color || '#2962ff')}" style="width:42px;height:28px;padding:2px"><input type="range" min="0" max="100" value="${op}" data-m="st.fillOpacity" style="width:130px"><span data-mop="1">${op}%</span></div></div>` +
+        `<div class="sv5-l4-frow"><span>Opciones</span><div class="sv5-l4-fctrl" style="flex-direction:column;align-items:flex-start;gap:6px"><label class="sv5-l4-chk"><input type="checkbox" data-m="st.extendLeft"${st.extendLeft ? ' checked' : ''}>Extender a la izquierda</label><label class="sv5-l4-chk"><input type="checkbox" data-m="st.extendRight"${st.extendRight ? ' checked' : ''}>Extender a la derecha</label><label class="sv5-l4-chk"><input type="checkbox" data-m="st.showMidline"${st.showMidline ? ' checked' : ''}>Mostrar línea media (50%)</label></div></div>`;
+    } else if (tab === 'text') {
+      body = `<div class="sv5-l4-frow"><span>Etiqueta / Nota</span><textarea class="sv5-l4-ta" data-m="tx.content" placeholder="Texto en el dibujo...">${esc(tx.content || '')}</textarea></div>` +
+        `<div class="sv5-l4-frow"><span>Color y Tamaño</span><div class="sv5-l4-fctrl"><input type="color" class="sv5-l4-inp" data-m="tx.color" value="${esc(tx.color || '#d1d4dc')}" style="width:42px;height:28px;padding:2px"><select class="sv5-l4-sel" data-m="tx.fontSize">${[10, 11, 12, 14, 16, 18, 20, 24].map((s) => `<option value="${s}"${(tx.fontSize || 12) == s ? ' selected' : ''}>${s} px</option>`).join('')}</select><label class="sv5-l4-chk"><input type="checkbox" data-m="tx.bold"${tx.bold ? ' checked' : ''}><b>B</b></label><label class="sv5-l4-chk"><input type="checkbox" data-m="tx.italic"${tx.italic ? ' checked' : ''}><i>I</i></label></div></div>` +
+        `<div class="sv5-l4-frow"><span>Alineación</span><div class="sv5-l4-fctrl"><select class="sv5-l4-sel" data-m="tx.hAlign"><option value="left"${tx.hAlign === 'left' ? ' selected' : ''}>Izquierda</option><option value="center"${!tx.hAlign || tx.hAlign === 'center' ? ' selected' : ''}>Centro</option><option value="right"${tx.hAlign === 'right' ? ' selected' : ''}>Derecha</option></select><select class="sv5-l4-sel" data-m="tx.vAlign"><option value="top"${tx.vAlign === 'top' ? ' selected' : ''}>Arriba</option><option value="middle"${!tx.vAlign || tx.vAlign === 'middle' ? ' selected' : ''}>Medio</option><option value="bottom"${tx.vAlign === 'bottom' ? ' selected' : ''}>Abajo</option></select></div></div>`;
+    } else if (tab === 'coords') {
+      body = (d.anchors || []).map((a, i) => `<div class="sv5-l4-frow"><span>Punto #${i + 1}</span><div class="sv5-l4-fctrl"><input type="number" step="any" class="sv5-l4-inp" data-ap="${i}" value="${Number(a.price || 0).toFixed(digits)}" style="width:110px"><input type="datetime-local" class="sv5-l4-inp" data-at="${i}" value="${esc(G.toDateTimeLocalUTC(a.time))}"></div></div>`).join('') || '<div style="color:#787b86">Sin coordenadas editables.</div>';
+    } else {
+      const allOn = !d.visibleTFs;
+      body = `<label class="sv5-l4-chk" style="font-weight:600"><input type="checkbox" data-tfall="1"${allOn ? ' checked' : ''}>Visible en todas las temporalidades</label><div class="sv5-l4-tfgrid">${tfs.map((tf) => `<label class="sv5-l4-chk"><input type="checkbox" data-tf="${esc(tf)}"${allOn || d.visibleTFs[tf] !== false ? ' checked' : ''}>${esc(tf)}</label>`).join('')}</div>`;
+    }
+
+    modalEl.innerHTML = `<div class="sv5-l4-modal" role="dialog" aria-modal="true"><div class="sv5-l4-mhdr"><span>⚙️ ${esc((tObj && (tObj.label || tObj.name)) || d.tool)}</span><button type="button" class="sv5-l4-mclose" data-ma="cancel">×</button></div>` +
+      `<div class="sv5-l4-mtabs">${[['style', 'Estilo'], ['text', 'Texto'], ['coords', 'Coordenadas'], ['visibility', 'Visibilidad TF']].map(([k, l]) => `<button type="button" class="sv5-l4-mtab${tab === k ? ' active' : ''}" data-mtab="${k}">${l}</button>`).join('')}</div>` +
+      `<div class="sv5-l4-mbody">${body}</div>` +
+      `<div class="sv5-l4-mftr"><button type="button" class="sv5-l4-mbtn" data-ma="default">⭐ Predeterminado</button><div style="display:flex;gap:8px"><button type="button" class="sv5-l4-mbtn" data-ma="cancel">Cancelar</button><button type="button" class="sv5-l4-mbtn primary" data-ma="ok">Aceptar</button></div></div></div>`;
+
+    modalEl.querySelectorAll('[data-mtab]').forEach((b) => b.addEventListener('click', () => { modalState.tab = b.getAttribute('data-mtab'); renderModal(); }));
+    modalEl.querySelectorAll('[data-m]').forEach((el) => el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
+      const [sec, prop] = el.getAttribute('data-m').split('.'), tgt = sec === 'st' ? d.style : d.text;
+      if (el.type === 'checkbox') tgt[prop] = el.checked;
+      else if (prop === 'fillOpacity') { tgt[prop] = Number(el.value) / 100; const o = modalEl.querySelector('[data-mop]'); if (o) o.textContent = el.value + '%'; }
+      else if (prop === 'lineWidth' || prop === 'fontSize') tgt[prop] = Number(el.value);
+      else tgt[prop] = el.value;
+      applyModalLive();
+    }));
+    modalEl.querySelectorAll('[data-ap]').forEach((el) => el.addEventListener('change', () => { const i = Number(el.getAttribute('data-ap')), v = Number(el.value); if (d.anchors[i] && Number.isFinite(v)) { d.anchors[i].price = v; applyModalLive(); } }));
+    modalEl.querySelectorAll('[data-at]').forEach((el) => el.addEventListener('change', () => { const i = Number(el.getAttribute('data-at')), ts = G.fromDateTimeLocalUTC(el.value); if (d.anchors[i] && Number.isFinite(ts) && ts > 0) { d.anchors[i].time = ts; applyModalLive(); } }));
+    const tfAll = modalEl.querySelector('[data-tfall]');
+    if (tfAll) tfAll.addEventListener('change', () => { d.visibleTFs = tfAll.checked ? null : Object.fromEntries(tfs.map((x) => [x, true])); applyModalLive(); renderModal(); });
+    modalEl.querySelectorAll('[data-tf]').forEach((el) => el.addEventListener('change', () => {
+      if (!d.visibleTFs) d.visibleTFs = Object.fromEntries(tfs.map((x) => [x, true]));
+      d.visibleTFs[el.getAttribute('data-tf')] = el.checked;
+      if (tfs.every((x) => d.visibleTFs[x])) d.visibleTFs = null;
+      applyModalLive();
+      const m = modalEl.querySelector('[data-tfall]'); if (m) m.checked = !d.visibleTFs;
+    }));
+    modalEl.querySelectorAll('[data-ma="cancel"]').forEach((b) => b.addEventListener('click', () => closeSettings(false)));
+    modalEl.querySelectorAll('[data-ma="ok"]').forEach((b) => b.addEventListener('click', () => closeSettings(true)));
+    modalEl.querySelectorAll('[data-ma="default"]').forEach((b) => b.addEventListener('click', () => {
+      const payload = { style: G.deepClone(d.style || {}), text: G.deepClone(d.text || {}), visibleTFs: d.visibleTFs ? G.deepClone(d.visibleTFs) : null };
+      const cache = D.getToolDefaultsCache && D.getToolDefaultsCache();
+      if (cache && typeof cache === 'object') cache[d.tool] = G.deepClone(payload);
+      if (D.db && typeof D.db.saveToolDefault === 'function') Promise.resolve(D.db.saveToolDefault(d.tool, payload)).catch(() => {});
+      showToast('Guardado como predeterminado');
+    }));
+  }
+
+  function handleKeyDown(e) {
+    if (!isLiveOpen()) return;
+    const ae = document.activeElement, inField = ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable);
+    if (e.key === 'Escape') {
+      if (modalState) { e.preventDefault(); return closeSettings(false); }
+      if (activePopoverKey) { e.preventDefault(); return closePopover(); }
+      if (inField) return;
+      const surf = getSurface(), D = getD();
+      if (surf) { surf.cancelDraft(); surf.clearRuler(); surf.select(null); }
+      if (D) { D.setActiveTool(D.getSharedState().lastCursorTool || 'cursor_cross'); refreshToolbar(); }
+      return;
+    }
+    if (inField || modalState) return;
+    const surf = getSurface(), D = getD();
+    if (!surf || !D) return;
+    const st = D.getSharedState(), mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (mod && k === 'z' && !e.shiftKey) { e.preventDefault(); surf.undo(); }
+    else if ((mod && k === 'y') || (mod && e.shiftKey && k === 'z')) { e.preventDefault(); surf.redo(); }
+    else if (mod && k === 'd') { const sel = surf.getSelected(); if (sel) { e.preventDefault(); surf.cloneDrawing(sel.id); refreshToolbar(); } }
+    else if (e.key === 'Delete' || e.key === 'Backspace') {
+      const sel = surf.getSelected();
+      if (sel && !sel.locked && !st.lockAll) { e.preventDefault(); surf.deleteDrawing(sel.id); refreshToolbar(); }
+    } else if (e.altKey && !mod && k === 't') { e.preventDefault(); st.groupActiveTool = st.groupActiveTool || {}; st.groupActiveTool.lines = 'base_trendline'; D.setActiveTool('base_trendline'); refreshToolbar(); }
+    else if (e.altKey && !mod && k === 'r') { e.preventDefault(); st.groupActiveTool = st.groupActiveTool || {}; st.groupActiveTool.shapes = 'base_rect'; D.setActiveTool('base_rect'); refreshToolbar(); }
+    else if (e.altKey && !mod && k === 'm') {
+      e.preventDefault();
+      const ord = ['off', 'weak', 'strong'];
+      st.magnetMode = ord[(ord.indexOf(st.magnetMode || 'off') + 1) % 3];
+      D.savePrefs(); D.broadcastRender(); refreshToolbar();
+    }
+  }
+
+  function ensurePrimarySurface() {
+    const D = getD();
+    if (!D) return null;
+    let inst = D.getPrimaryInstance();
+    if (!inst) {
+      const el = document.getElementById('sv5-live-chart-container') || document.getElementById('sv5-live-chart-stage');
+      if (!el) return null;
+      inst = D.createInstance({ id: 'primary', stageEl: el, useLiveBus: true });
+      if (inst) { D.setPrimaryInstance(inst); D.setActiveInstance(inst); }
+    }
+    return inst;
+  }
+
+  function syncSymbolIfNeeded(surf, st) {
+    if (!surf) return;
+    surf.syncLiveChart();
+    const sym = st && st.symbol;
+    if (sym && sym !== lastSym) { lastSym = sym; closePopover(); if (modalState) closeSettings(false); surf.loadSymbol(sym); }
+  }
+
+  function mount() {
+    const D = getD();
+    if (!D) return false;
+    overlayRef = document.getElementById('sv5-mt5live-overlay');
+    stageRef = document.getElementById('sv5-live-chart-stage');
+    if (!overlayRef || !stageRef) return false;
+    injectStyles();
+    stageRef.classList.add('sv5-l4-has-bar');
+
+    const mk = (id, cls, parent, before) => {
+      const el = document.createElement('div');
+      el.id = id; el.className = 'sv5-l4-ui ' + cls; el.setAttribute('data-sv5-ui', '1');
+      if (before) parent.insertBefore(el, before); else parent.appendChild(el);
+      return el;
+    };
+    if (!sidebarEl || !sidebarEl.isConnected) { sidebarEl = mk('sv5-l4-sidebar', 'sv5-l4-sidebar', stageRef, stageRef.firstChild); sidebarEl.addEventListener('click', handleSidebarClick); }
+    if (!propsBarEl || !propsBarEl.isConnected) { propsBarEl = mk('sv5-l4-propsbar', 'sv5-l4-propsbar', stageRef); propsBarEl.addEventListener('click', handlePropsBarClick); initPropsDrag(); }
+    if (!popoverEl || !popoverEl.isConnected) popoverEl = mk('sv5-l4-popover', 'sv5-l4-popover', overlayRef);
+    if (!modalEl || !modalEl.isConnected) { modalEl = mk('sv5-l4-modal-bg', 'sv5-l4-modal-bg', overlayRef); modalEl.addEventListener('mousedown', (e) => { if (e.target === modalEl) closeSettings(false); }); }
+
+    if (!mounted) {
+      mounted = true;
+      D.bindUIHooks({
+        onToolbarDirty: () => refreshToolbar(),
+        onSelectionChange: (surf, sel) => { refreshPropsBar(surf, sel); refreshToolbar(); },
+        onOpenSettings: (surf, drawing) => openSettings(surf, drawing),
+        onHistoryChange: () => refreshToolbar()
+      });
+      document.addEventListener('mousedown', (e) => {
+        if (activePopoverKey && !e.target.closest('.sv5-l4-popover') && !e.target.closest('.sv5-l4-sidebar') && !e.target.closest('.sv5-l4-propsbar')) closePopover();
+      });
+      document.addEventListener('keydown', handleKeyDown);
+    }
+
+    const surf = ensurePrimarySurface();
+    if (surf && isLiveOpen()) syncSymbolIfNeeded(surf, getLive() && getLive().getState ? getLive().getState() : null);
+    if (!liveHooked && getLive() && typeof getLive().on === 'function') {
+      liveHooked = true;
+      getLive().on('status', (st) => { const s = ensurePrimarySurface(); if (s) syncSymbolIfNeeded(s, st); refreshToolbar(); });
+    }
+    if (!overlayObs && typeof MutationObserver === 'function') {
+      overlayObs = new MutationObserver(() => {
+        if (isLiveOpen()) {
+          const s = ensurePrimarySurface();
+          if (s) syncSymbolIfNeeded(s, getLive() && getLive().getState ? getLive().getState() : null);
+          refreshToolbar();
+        } else { closePopover(); if (modalState) closeSettings(false); }
+      });
+      overlayObs.observe(overlayRef, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    refreshToolbar();
+    refreshPropsBar(surf, surf ? surf.getSelected() : null);
+    return true;
+  }
+
+  function boot() {
+    if (mount()) return;
+    let tries = 0, t = setInterval(() => { if (mount() || ++tries > 40) clearInterval(t); }, 250);
+  }
+
+  window.SV5MT5LiveDrawingsUI = { version: 'L4-1.0', mount, refreshToolbar, refreshPropsBar, openSettings, closeSettings, closePopover, getSurface };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else setTimeout(boot, 0);
+})();
+</script>
 </body>
 </html>
       
