@@ -35244,7 +35244,7 @@ function registerSafe(def) {
   console.log('[SV5 L4-5] Grupo #5 Predicción, Posiciones RR y Volumen (<TICKVOL>) activo (9 herramientas).');
 })();
 </script>
-  <script id="sv5-mt5-live-drawings-l45-patch">
+<script id="sv5-mt5-live-drawings-l45-patch">
 (function () {
   'use strict';
   const D = window.SV5MT5LiveDrawings;
@@ -35306,6 +35306,25 @@ function registerSafe(def) {
   S.getPositionAnchors = getPositionAnchorsV2;
   S.upgradePosAnchors = upgradePosAnchors;
 
+  // Evalúa vela a vela desde la entrada hasta el cierre del rango, devolviendo { status, price, time }
+  // para dibujar la línea punteada diagonal estilo TradingView que sigue al precio hasta tocar TP o SL.
+  function evalPositionOutcomeV2(candles, tStart, tEnd, entry, tp, sl, isLong, liveBid) {
+    const cs = Array.isArray(candles) ? candles : [];
+    const rng = S.findRangeCandles(cs, tStart, tEnd);
+    if (rng.count <= 0) return { status: 'pending', price: entry, time: tStart };
+    for (let i = rng.startIdx + 1; i <= rng.endIdx; i++) {
+      const c = cs[i];
+      const hitSL = isLong ? (c.low <= sl) : (c.high >= sl);
+      const hitTP = isLong ? (c.high >= tp) : (c.low <= tp);
+      if (hitSL) return { status: 'sl', price: sl, time: c.time };
+      if (hitTP) return { status: 'tp', price: tp, time: c.time };
+    }
+    const lastC = cs[rng.endIdx];
+    const isLive = liveBid != null && isFinite(liveBid) && tEnd >= (cs[cs.length - 1]?.time || 0);
+    return { status: 'open', price: isLive ? Number(liveBid) : Number(lastC.close), time: lastC.time };
+  }
+  S.evalPositionOutcome = evalPositionOutcomeV2;
+
   function drawClampedPill(ctx, text, cx, cy, bg, fg, borderCol, font, bounds) {
     if (!text) return;
     ctx.save();
@@ -35361,6 +35380,13 @@ function registerSafe(def) {
     const slCol = st.slColor || '#f43f5e';
     const fillOp = (st.fillOpacity != null) ? Number(st.fillOpacity) : 0.22;
 
+    const liveBid = window.SV5MT5Live?.getState?.()?.bid;
+    const tStart = Math.min(pos.entry.time, pos.right.time);
+    const tEnd = Math.max(pos.entry.time, pos.right.time);
+    const out = (st.showLiveStatus !== false)
+      ? evalPositionOutcomeV2(h?.candles, tStart, tEnd, entry, tp, sl, isLong, liveBid)
+      : null;
+
     S.withPlotClip(ctx, h, (b) => {
       // 1. Zonas TP (verde) y SL (roja) + línea de entrada (siempre visibles, limpias)
       const tpTop = Math.min(yE, yTP), tpH = Math.abs(yTP - yE);
@@ -35386,6 +35412,40 @@ function registerSafe(def) {
       ctx.setLineDash([5, 3]);
       ctx.stroke();
       ctx.restore();
+
+      // 1B. Línea diagonal punteada estilo TradingView: sigue al precio vela a vela hasta tocar TP o SL
+      if (out && out.status !== 'pending' && out.time != null && isFinite(out.price)) {
+        const pOut = h.toXY({ time: out.time, price: out.price });
+        if (pOut && isFinite(pOut.x) && isFinite(pOut.y)) {
+          const boxTop = Math.min(yTP, ySL, yE);
+          const boxBot = Math.max(yTP, ySL, yE);
+          const xEnd = Math.max(xL, Math.min(xR, pOut.x));
+          const yEnd = Math.max(boxTop, Math.min(boxBot, pOut.y));
+          if (Math.hypot(xEnd - xL, yEnd - yE) >= 2) {
+            const pathCol = out.status === 'tp'
+              ? 'rgba(167,243,208,0.92)'
+              : (out.status === 'sl' ? 'rgba(254,205,211,0.92)' : 'rgba(226,232,240,0.85)');
+            const dotCol = out.status === 'tp' ? tpCol : (out.status === 'sl' ? slCol : '#e2e8f0');
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(xL, yE);
+            ctx.lineTo(xEnd, yEnd);
+            ctx.strokeStyle = pathCol;
+            ctx.lineWidth = 1.4;
+            ctx.setLineDash([4, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(xEnd, yEnd, out.status === 'open' ? 2.5 : 3.5, 0, Math.PI * 2);
+            ctx.fillStyle = dotCol;
+            ctx.fill();
+            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = '#0b1220';
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
 
       // 2. Modo limpio TradingView: estadísticas SOLO cuando está seleccionada (o si el usuario activó "Fijar Info")
       const showStats = !!(h?.isSelected || st.alwaysShowStats);
@@ -35415,11 +35475,7 @@ function registerSafe(def) {
         drawClampedPill(ctx, slTxt, cx, ySlPill, S.hexToRgba('#e11d48', 0.94), '#ffffff', S.hexToRgba('#fda4af', 0.55), '600 10.5px Inter, system-ui, sans-serif', b);
 
         let statusSuffix = '', bannerBg = 'rgba(15,23,42,0.95)', bannerFg = '#f8fafc', bannerBorder = 'rgba(148,163,184,0.45)';
-        if (st.showLiveStatus !== false) {
-          const liveBid = window.SV5MT5Live?.getState?.()?.bid;
-          const tStart = Math.min(pos.entry.time, pos.right.time);
-          const tEnd = Math.max(pos.entry.time, pos.right.time);
-          const out = S.evalPositionOutcome(h?.candles, tStart, tEnd, entry, tp, sl, isLong, liveBid);
+        if (out) {
           if (out.status === 'tp') {
             statusSuffix = ' · 🎯 TP HIT'; bannerBg = 'rgba(5,150,105,0.95)'; bannerFg = '#ffffff'; bannerBorder = 'rgba(110,231,183,0.7)';
           } else if (out.status === 'sl') {
@@ -35609,7 +35665,7 @@ function registerSafe(def) {
   }
 
   try { D.broadcastRender?.(); } catch (_) {}
-  console.log('[SV5 L4-5 Patch v1.1] Long/Short RR actualizados: etiquetas por fuera, 4º handle derecho independiente y modo limpio TradingView.');
+  console.log('[SV5 L4-5 Patch v1.2] Long/Short RR actualizados: etiquetas por fuera, 4º handle derecho, modo limpio TV y línea punteada de seguimiento vela a vela.');
 })();
 </script>
 </body>
