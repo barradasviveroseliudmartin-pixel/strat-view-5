@@ -35668,6 +35668,1373 @@ function registerSafe(def) {
   console.log('[SV5 L4-5 Patch v1.2] Long/Short RR actualizados: etiquetas por fuera, 4º handle derecho, modo limpio TV y línea punteada de seguimiento vela a vela.');
 })();
 </script>
+  <script id="sv5-mt5-live-drawings-g6-rect-freehand-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L46_G6_RECT_FREEHAND_LOADED__) return;
+  window.__SV5_L46_G6_RECT_FREEHAND_LOADED__ = true;
+
+  const D = window.SV5MT5LiveDrawings;
+  if (!D || typeof D.registerTool !== 'function') return;
+
+  function registerSafe(def) {
+    try { D.registerTool(def); } catch (e) { console.warn('[SV5 L4-6] registerTool error:', def && def.id, e); }
+  }
+
+  function hexToRgba(color, alpha) {
+    const a = Math.max(0, Math.min(1, Number(alpha == null ? 1 : alpha)));
+    if (!color || typeof color !== 'string') return 'rgba(41,98,255,' + a + ')';
+    const c = color.trim();
+    if (c.startsWith('rgb')) {
+      const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+      if (m) return 'rgba(' + m[1] + ',' + m[2] + ',' + m[3] + ',' + a + ')';
+    }
+    let hex = c.replace('#', '');
+    if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    const n = hex.length === 6 ? parseInt(hex, 16) : NaN;
+    if (!Number.isFinite(n)) return 'rgba(41,98,255,' + a + ')';
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+
+  function getDashPattern(lineStyle, lw) {
+    const w = Math.max(1, Number(lw || 1.5));
+    if (D.geometry && typeof D.geometry.getDashPattern === 'function') {
+      try { const p = D.geometry.getDashPattern(lineStyle || 'solid', w); if (Array.isArray(p)) return p; } catch (_) {}
+    }
+    if (lineStyle === 'dashed') return [Math.max(6, w * 3.5), Math.max(4, w * 2.2)];
+    if (lineStyle === 'dotted') return [Math.max(1.5, w * 1.1), Math.max(3, w * 2)];
+    if (lineStyle === 'dashdot') return [Math.max(7, w * 3.5), Math.max(3, w * 1.8), Math.max(1.5, w), Math.max(3, w * 1.8)];
+    return [];
+  }
+
+  function applyDash(ctx, lineStyle, lw) { ctx.setLineDash(getDashPattern(lineStyle, lw)); }
+
+  function plotBounds(h) {
+    const left = Number(h && h.plotLeft ? h.plotLeft : 0);
+    const right = Number(h && h.plotW ? h.plotW : 0);
+    const bottom = Number(h && h.plotH ? h.plotH : 0);
+    return { left, right, top: 0, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom) };
+  }
+
+  function withPlotClip(ctx, h, fn) {
+    const b = plotBounds(h);
+    ctx.save();
+    if (b.width > 0 && b.height > 0) { ctx.beginPath(); ctx.rect(b.left, b.top, b.width, b.height); ctx.clip(); }
+    try { fn(b); } finally { ctx.restore(); }
+  }
+
+  function distToSeg(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1, lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-9) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function pointInPoly(px, py, pts) {
+    if (!pts || pts.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-12) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function bboxHit(px, py, pts, tol) {
+    if (!pts || !pts.length) return false;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i]; if (!p) continue;
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+    }
+    if (!Number.isFinite(minX)) return false;
+    const t = Number(tol || 6);
+    return px >= minX - t && px <= maxX + t && py >= minY - t && py <= maxY + t;
+  }
+
+  function anchorsToXY(d, h) {
+    if (!d || !Array.isArray(d.anchors) || !d.anchors.length) return [];
+    const out = [];
+    for (let i = 0; i < d.anchors.length; i++) {
+      const p = h.toXY(d.anchors[i]);
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) out.push(p);
+    }
+    return out;
+  }
+
+  function drawSmoothPath(ctx, pts, smooth) {
+    if (!pts || pts.length < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (!smooth || pts.length === 2) {
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      return;
+    }
+    for (let i = 1; i < pts.length - 1; i++) {
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) * 0.5, (pts[i].y + pts[i + 1].y) * 0.5);
+    }
+    ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+  }
+
+  function drawArrowHead(ctx, x1, y1, x2, y2, size, color) {
+    const dx = x2 - x1, dy = y2 - y1;
+    if (Math.hypot(dx, dy) < 1e-4) return;
+    const ang = Math.atan2(dy, dx), sz = Math.max(7, Number(size || 10)), sp = 0.44;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - sz * Math.cos(ang - sp), y2 - sz * Math.sin(ang - sp));
+    ctx.lineTo(x2 - sz * 0.72 * Math.cos(ang), y2 - sz * 0.72 * Math.sin(ang));
+    ctx.lineTo(x2 - sz * Math.cos(ang + sp), y2 - sz * Math.sin(ang + sp));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function controlPointThroughMid(p0, p1, pMid) {
+    return { x: 2 * pMid.x - 0.5 * (p0.x + p1.x), y: 2 * pMid.y - 0.5 * (p0.y + p1.y) };
+  }
+
+  function evalQuadPoint(p0, cp, p1, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * p0.x + 2 * u * t * cp.x + t * t * p1.x,
+      y: u * u * p0.y + 2 * u * t * cp.y + t * t * p1.y
+    };
+  }
+
+  function distToQuadCurve(px, py, p0, cp, p1, steps) {
+    const n = Math.max(12, Number(steps || 24));
+    let minD = Infinity, prev = p0;
+    for (let i = 1; i <= n; i++) {
+      const cur = evalQuadPoint(p0, cp, p1, i / n);
+      const d = distToSeg(px, py, prev.x, prev.y, cur.x, cur.y);
+      if (d < minD) minD = d;
+      prev = cur;
+    }
+    return minD;
+  }
+
+  function drawPillBadge(ctx, text, x, y, opts) {
+    if (!text) return;
+    const o = opts || {}, fs = Math.max(9, Number(o.fontSize || 11));
+    const px = Number(o.padX != null ? o.padX : 6), py = Number(o.padY != null ? o.padY : 3);
+    ctx.save();
+    ctx.font = (o.bold ? '600 ' : '500 ') + fs + 'px Inter, system-ui, -apple-system, sans-serif';
+    const bw = ctx.measureText(text).width + px * 2, bh = fs + py * 2;
+    const bx = o.align === 'left' ? x : (o.align === 'right' ? x - bw : x - bw * 0.5);
+    const by = y - bh * 0.5, r = Math.min(4, bh * 0.45);
+    ctx.beginPath();
+    ctx.moveTo(bx + r, by); ctx.lineTo(bx + bw - r, by); ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
+    ctx.lineTo(bx + bw, by + bh - r); ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
+    ctx.lineTo(bx + r, by + bh); ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
+    ctx.lineTo(bx, by + r); ctx.quadraticCurveTo(bx, by, bx + r, by); ctx.closePath();
+    if (o.bg) { ctx.fillStyle = o.bg; ctx.fill(); }
+    if (o.border) { ctx.strokeStyle = o.border; ctx.lineWidth = 1; ctx.stroke(); }
+    ctx.fillStyle = o.color || '#e2e8f0';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + bw * 0.5, by + bh * 0.5 + 0.5);
+    ctx.restore();
+  }
+
+  function fmtRangeLabel(pA, pB, digits, symbol) {
+    const diff = Math.abs(Number(pA) - Number(pB));
+    if (!Number.isFinite(diff) || diff <= 0) return '';
+    const d = Math.max(0, Math.min(6, Number(digits != null ? digits : 5)));
+    const sym = String(symbol || '').toUpperCase();
+    const isFx = (d === 5 || d === 3) && !/XAU|XAG|BTC|ETH|US30|NAS|SPX|GER|DAX|WTI|BRENT/.test(sym);
+    if (isFx) return (diff / (d === 3 ? 0.01 : 0.0001)).toFixed(1) + ' pips';
+    return diff.toFixed(Math.min(d, 4)) + ' pts';
+  }
+
+  const OB_PRESETS = {
+    ob_bull: { id: 'ob_bull', short: 'OB+', name: 'Order Block Alcista', color: '#10b981', fillColor: '#10b981', fillOpacity: 0.16, lineWidth: 1.5, lineStyle: 'solid', showMidline: true, showMidLabel: true, extendRight: true, extendLeft: false, zoneLabel: 'OB+' },
+    ob_bear: { id: 'ob_bear', short: 'OB-', name: 'Order Block Bajista', color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.16, lineWidth: 1.5, lineStyle: 'solid', showMidline: true, showMidLabel: true, extendRight: true, extendLeft: false, zoneLabel: 'OB-' },
+    fvg:     { id: 'fvg',     short: 'FVG', name: 'Fair Value Gap (FVG)', color: '#a855f7', fillColor: '#a855f7', fillOpacity: 0.18, lineWidth: 1.5, lineStyle: 'solid', showMidline: true, showMidLabel: true, extendRight: true, extendLeft: false, zoneLabel: 'FVG' },
+    liq:     { id: 'liq',     short: 'LIQ', name: 'Zona de Liquidez', color: '#f59e0b', fillColor: '#f59e0b', fillOpacity: 0.14, lineWidth: 1.5, lineStyle: 'dashed', showMidline: false, showMidLabel: false, extendRight: true, extendLeft: false, zoneLabel: 'LIQ' },
+    sd_clean:{ id: 'sd_clean',short: 'Zona', name: 'Rectángulo Limpio', color: '#2962ff', fillColor: '#2962ff', fillOpacity: 0.16, lineWidth: 1.5, lineStyle: 'solid', showMidline: false, showMidLabel: false, extendRight: false, extendLeft: false, zoneLabel: '' }
+  };
+
+  const PRESET_LABELS = new Set(['', 'OB+', 'OB-', 'FVG', 'LIQ']);
+
+  function applyRectPreset(drawing, presetId) {
+    const p = OB_PRESETS[presetId];
+    if (!drawing || !p) return false;
+    const st = drawing.style || (drawing.style = {});
+    Object.assign(st, {
+      color: p.color, fillColor: p.fillColor, fillOpacity: p.fillOpacity,
+      lineWidth: p.lineWidth, lineStyle: p.lineStyle, showMidline: p.showMidline,
+      showMidLabel: p.showMidLabel, extendRight: p.extendRight, extendLeft: p.extendLeft,
+      zoneLabel: p.zoneLabel, presetId: p.id
+    });
+    if (drawing.text && PRESET_LABELS.has(String(drawing.text.content || '').trim())) drawing.text.content = '';
+    return true;
+  }
+
+  function getRotatedRectGeom(p0, p1, p2) {
+    const ux = p1.x - p0.x, uy = p1.y - p0.y, uLen = Math.hypot(ux, uy);
+    if (uLen < 1e-4) return null;
+    const nx = -uy / uLen, ny = ux / uLen;
+    const hSigned = (p2.x - p0.x) * nx + (p2.y - p0.y) * ny;
+    const hx = nx * hSigned, hy = ny * hSigned;
+    const p3 = { x: p1.x + hx, y: p1.y + hy }, p4 = { x: p0.x + hx, y: p0.y + hy };
+    return {
+      verts: [p0, p1, p3, p4], uLen, hLen: Math.abs(hSigned), angle: Math.atan2(uy, ux),
+      midA: { x: p0.x + hx * 0.5, y: p0.y + hy * 0.5 }, midB: { x: p1.x + hx * 0.5, y: p1.y + hy * 0.5 },
+      center: { x: (p0.x + p1.x + p3.x + p4.x) * 0.25, y: (p0.y + p1.y + p3.y + p4.y) * 0.25 }
+    };
+  }
+
+  window.__SV5_L46_G6_SHARED__ = {
+    registerSafe, hexToRgba, getDashPattern, applyDash, plotBounds, withPlotClip,
+    distToSeg, pointInPoly, bboxHit, anchorsToXY, drawSmoothPath, drawArrowHead,
+    controlPointThroughMid, evalQuadPoint, distToQuadCurve, drawPillBadge,
+    fmtRangeLabel, OB_PRESETS, applyRectPreset, getRotatedRectGeom
+  };
+
+  // 1) Rectángulo Institucional OB / FVG / Supply-Demand (retrocompatible con base_rect)
+  registerSafe({
+    id: 'base_rect', group: 'shapes', kind: 'drawing', name: 'Rectángulo OB / FVG', shortcut: 'Alt+R',
+    icon: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="1.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8"/><line x1="4" y1="12" x2="20" y2="12" stroke="currentColor" stroke-width="1.3" stroke-dasharray="3 2"/></svg>',
+    anchorsCount: 2, supportsFill: true, supportsExtend: true, supportsText: true,
+    defaultStyle: {
+      color: '#2962ff', lineWidth: 1.5, lineStyle: 'solid', fillColor: '#2962ff', fillOpacity: 0.16,
+      extendLeft: false, extendRight: false, showMidline: true, showMidLabel: false, showRange: false,
+      zoneLabel: '', presetId: ''
+    },
+    draw(ctx, d, h) {
+      if (!d || !d.anchors || d.anchors.length < 2) return;
+      const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]);
+      if (!p1 || !p2) return;
+      const st = d.style || {}, color = st.color || st.stroke || '#2962ff';
+      const fillColor = st.fillColor || st.fill || color;
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.16;
+      const lw = Math.max(0.5, Number(st.lineWidth || st.strokeWidth || 1.5));
+      const b = plotBounds(h);
+      let x1 = Math.min(p1.x, p2.x), x2 = Math.max(p1.x, p2.x);
+      const y1 = Math.min(p1.y, p2.y), y2 = Math.max(p1.y, p2.y);
+      if (st.extendLeft) x1 = b.left - 2;
+      if (st.extendRight) x2 = b.right + 2;
+      const rw = Math.max(1, x2 - x1), rh = Math.max(1, y2 - y1);
+
+      withPlotClip(ctx, h, () => {
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(fillColor, fillOp);
+          ctx.fillRect(x1, y1, rw, rh);
+        }
+        ctx.strokeStyle = h.isEraserHover ? '#fb7185' : color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.strokeRect(x1, y1, rw, rh);
+
+        const vx1 = Math.max(x1, b.left), vx2 = Math.min(x2, b.right), midY = y1 + rh * 0.5;
+        if (st.showMidline) {
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : hexToRgba(color, 0.85);
+          ctx.lineWidth = Math.max(1, lw * 0.8);
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(x1, midY); ctx.lineTo(x2, midY); ctx.stroke();
+          if ((st.showMidLabel || h.isSelected || h.isHovered) && rh >= 22 && (vx2 - vx1) >= 48) {
+            drawPillBadge(ctx, '50%', vx2 - 6, midY, {
+              align: 'right', fontSize: 9.5, padX: 4, padY: 1.5, bold: true,
+              bg: 'rgba(11,18,32,0.78)', border: hexToRgba(color, 0.55), color
+            });
+          }
+          ctx.restore();
+        }
+
+        const customTxt = d.text && typeof d.text.content === 'string' ? d.text.content.trim() : '';
+        const zoneTxt = typeof st.zoneLabel === 'string' ? st.zoneLabel.trim() : '';
+        const rangeTxt = st.showRange ? fmtRangeLabel(d.anchors[0].price, d.anchors[1].price, h.digits, h.symbol) : '';
+        const baseLabel = customTxt || zoneTxt;
+        const fullLabel = baseLabel && rangeTxt ? (baseLabel + ' · ' + rangeTxt) : (baseLabel || rangeTxt);
+
+        if (fullLabel && (vx2 - vx1) >= 24) {
+          if (customTxt && typeof h.drawAnchoredText === 'function') {
+            const hAl = (d.text && d.text.hAlign) || st.textAlignH || 'left';
+            const vAl = (d.text && d.text.vAlign) || st.textAlignV || 'top';
+            const tx = hAl === 'left' ? vx1 + 8 : (hAl === 'right' ? vx2 - 8 : (vx1 + vx2) * 0.5);
+            const ty = vAl === 'top' ? y1 + 14 : (vAl === 'bottom' ? y2 - 14 : midY);
+            h.drawAnchoredText(ctx, Object.assign({}, d.text, { content: fullLabel, hAlign: hAl, vAlign: 'middle' }), tx, ty, st, 0);
+          } else {
+            const hAl = st.textAlignH || 'left', vAl = st.textAlignV || 'top';
+            const tx = hAl === 'left' ? vx1 + 8 : (hAl === 'right' ? vx2 - 8 : (vx1 + vx2) * 0.5);
+            const ty = vAl === 'top' ? (rh >= 26 ? y1 + 13 : midY) : (vAl === 'bottom' ? (rh >= 26 ? y2 - 13 : midY) : midY);
+            drawPillBadge(ctx, fullLabel, tx, ty, {
+              align: hAl, fontSize: 10.5, padX: 6, padY: 2.5, bold: true,
+              bg: 'rgba(11,18,32,0.82)', border: hexToRgba(color, 0.65), color
+            });
+          }
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d || !d.anchors || d.anchors.length < 2) return false;
+      const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]);
+      if (!p1 || !p2) return false;
+      const st = d.style || {}, b = plotBounds(h);
+      let x1 = Math.min(p1.x, p2.x), x2 = Math.max(p1.x, p2.x);
+      const y1 = Math.min(p1.y, p2.y), y2 = Math.max(p1.y, p2.y);
+      if (st.extendLeft) x1 = b.left;
+      if (st.extendRight) x2 = b.right;
+      const tol = 6, fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.16;
+      if (fillOp > 0.02) return px >= x1 - tol && px <= x2 + tol && py >= y1 - tol && py <= y2 + tol;
+      const nearH = px >= x1 - tol && px <= x2 + tol && (Math.abs(py - y1) <= tol || Math.abs(py - y2) <= tol);
+      const nearV = py >= y1 - tol && py <= y2 + tol && (Math.abs(px - x1) <= tol || Math.abs(px - x2) <= tol);
+      const nearMid = st.showMidline && px >= x1 - tol && px <= x2 + tol && Math.abs(py - (y1 + y2) * 0.5) <= tol;
+      return nearH || nearV || nearMid;
+    }
+  });
+
+  // 2) Rectángulo Rotado (3 anclas)
+  registerSafe({
+    id: 'shape_rotated_rect', group: 'shapes', kind: 'drawing', name: 'Rectángulo Rotado',
+    icon: '<svg viewBox="0 0 24 24"><polygon points="6,15 15,4 20,9 11,20" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6" cy="15" r="1.5" fill="currentColor"/><circle cx="15" cy="4" r="1.5" fill="currentColor"/></svg>',
+    anchorsCount: 3, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#38bdf8', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.16, showMidline: false },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = st.color || '#38bdf8';
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.16;
+      const lw = Math.max(0.5, Number(st.lineWidth || 1.8));
+      const strokeCol = h.isEraserHover ? '#fb7185' : color;
+      withPlotClip(ctx, h, () => {
+        if (pts.length < 3) {
+          ctx.strokeStyle = strokeCol; ctx.lineWidth = lw; applyDash(ctx, st.lineStyle || 'solid', lw);
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+          return;
+        }
+        const g = getRotatedRectGeom(pts[0], pts[1], pts[2]);
+        if (!g) return;
+        const v = g.verts;
+        ctx.beginPath(); ctx.moveTo(v[0].x, v[0].y); ctx.lineTo(v[1].x, v[1].y);
+        ctx.lineTo(v[2].x, v[2].y); ctx.lineTo(v[3].x, v[3].y); ctx.closePath();
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(st.fillColor || color, fillOp);
+          ctx.fill();
+        }
+        ctx.strokeStyle = strokeCol; ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        applyDash(ctx, st.lineStyle || 'solid', lw); ctx.stroke();
+        if (st.showMidline && g.hLen > 6) {
+          ctx.save(); ctx.strokeStyle = hexToRgba(strokeCol, 0.8); ctx.lineWidth = Math.max(1, lw * 0.75);
+          ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(g.midA.x, g.midA.y); ctx.lineTo(g.midB.x, g.midB.y); ctx.stroke(); ctx.restore();
+        }
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          let ang = g.angle; if (ang > Math.PI * 0.5) ang -= Math.PI; if (ang < -Math.PI * 0.5) ang += Math.PI;
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'middle' }), g.center.x, g.center.y, st, ang);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h), tol = 6;
+      if (pts.length < 2) return false;
+      if (pts.length < 3) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      const g = getRotatedRectGeom(pts[0], pts[1], pts[2]);
+      if (!g) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      const v = g.verts;
+      if (!bboxHit(px, py, v, tol)) return false;
+      const fillOp = d.style && d.style.fillOpacity != null ? Number(d.style.fillOpacity) : 0.16;
+      if (fillOp > 0.02 && pointInPoly(px, py, v)) return true;
+      for (let i = 0; i < 4; i++) if (distToSeg(px, py, v[i].x, v[i].y, v[(i + 1) % 4].x, v[(i + 1) % 4].y) <= tol) return true;
+      return false;
+    }
+  });
+
+  // 3) Pincel (trazo libre suave cuadrático 60 FPS)
+  registerSafe({
+    id: 'shape_brush', group: 'shapes', kind: 'drawing', name: 'Pincel', shortcut: 'Alt+B',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 19c2-1 3.5-2.5 4.2-4.2C9 13 10.5 12 12 12c.8 0 1.5.3 2 .8L20 6.8a1.8 1.8 0 0 0-2.5-2.5L11.5 10.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 18.5c-.7-1.6.5-3.8 2.6-4.1 1.6-.2 2.8.9 2.6 2.5-.3 2.1-2.6 2.8-5.2 1.6z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.5"/></svg>',
+    anchorsCount: 2, freehand: true, supportsFill: false, supportsExtend: false, supportsText: false,
+    defaultStyle: { color: '#38bdf8', lineWidth: 2.5, lineStyle: 'solid', strokeOpacity: 0.96, smooth: true },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#38bdf8');
+      const lw = Math.max(1, Number(st.lineWidth || 2.5));
+      const op = st.strokeOpacity != null ? Math.max(0.08, Math.min(1, Number(st.strokeOpacity))) : 0.96;
+      const smooth = st.smooth !== false;
+      withPlotClip(ctx, h, () => {
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        if (h.isSelected || h.isHovered || h.isEraserHover) {
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? 'rgba(251,113,133,0.32)' : hexToRgba(color, 0.28);
+          ctx.lineWidth = lw + 6; drawSmoothPath(ctx, pts, smooth); ctx.stroke(); ctx.restore();
+        }
+        ctx.save(); ctx.globalAlpha = op; ctx.strokeStyle = color; ctx.lineWidth = lw;
+        applyDash(ctx, st.lineStyle || 'solid', lw); drawSmoothPath(ctx, pts, smooth); ctx.stroke(); ctx.restore();
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return false;
+      const tol = Math.max(7, Number((d.style && d.style.lineWidth) || 2.5) * 0.65 + 4);
+      if (!bboxHit(px, py, pts, tol)) return false;
+      for (let i = 0; i < pts.length - 1; i++) if (distToSeg(px, py, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= tol) return true;
+      return false;
+    }
+  });
+
+  // 4) Resaltador (marcador grueso semitransparente uniforme)
+  registerSafe({
+    id: 'shape_highlighter', group: 'shapes', kind: 'drawing', name: 'Resaltador', shortcut: 'Alt+H',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 17l7-7 4 4-7 7H4v-4z" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M11 10l4.5-4.5 4 4L15 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><line x1="4" y1="20.5" x2="20" y2="20.5" stroke="currentColor" stroke-width="2.6" stroke-opacity="0.45" stroke-linecap="round"/></svg>',
+    anchorsCount: 2, freehand: true, supportsFill: false, supportsExtend: false, supportsText: false,
+    defaultStyle: { color: '#facc15', lineWidth: 18, lineStyle: 'solid', strokeOpacity: 0.34, smooth: true },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#facc15');
+      const lw = Math.max(6, Math.min(48, Number(st.lineWidth || 18)));
+      const op = st.strokeOpacity != null ? Math.max(0.08, Math.min(0.85, Number(st.strokeOpacity))) : 0.34;
+      const smooth = st.smooth !== false;
+      withPlotClip(ctx, h, () => {
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.save(); ctx.globalAlpha = h.isEraserHover ? 0.45 : op; ctx.strokeStyle = color; ctx.lineWidth = lw;
+        drawSmoothPath(ctx, pts, smooth); ctx.stroke(); ctx.restore();
+        if (h.isSelected || h.isHovered || h.isEraserHover) {
+          ctx.save(); ctx.strokeStyle = h.isEraserHover ? '#fb7185' : hexToRgba(color, 0.85);
+          ctx.lineWidth = 1.25; ctx.setLineDash([4, 3]); drawSmoothPath(ctx, pts, smooth); ctx.stroke(); ctx.restore();
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return false;
+      const tol = Math.max(10, Number((d.style && d.style.lineWidth) || 18) * 0.55);
+      if (!bboxHit(px, py, pts, tol)) return false;
+      for (let i = 0; i < pts.length - 1; i++) if (distToSeg(px, py, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= tol) return true;
+      return false;
+    }
+  });
+
+  // 5) Ruta / Escenario de Precio (polilínea multi-tramo con flecha direccional)
+  registerSafe({
+    id: 'shape_path', group: 'shapes', kind: 'drawing', name: 'Ruta / Escenario',
+    icon: '<svg viewBox="0 0 24 24"><polyline points="3,17 9,9 14,14 20,6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><polyline points="15.5,6 20,6 20,10.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    anchorsCount: 50, variableAnchors: true, supportsFill: false, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', arrowEnd: true, arrowStart: false, showNodes: true },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#38bdf8');
+      const lw = Math.max(0.8, Number(st.lineWidth || 2)), arrowSize = Math.max(9, lw * 4.2);
+      withPlotClip(ctx, h, () => {
+        ctx.save();
+        ctx.strokeStyle = color; ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round'; applyDash(ctx, st.lineStyle || 'solid', lw);
+        const lastIdx = pts.length - 1, prevEnd = pts[lastIdx - 1];
+        let endX = pts[lastIdx].x, endY = pts[lastIdx].y;
+        const endLen = Math.hypot(endX - prevEnd.x, endY - prevEnd.y);
+        if (st.arrowEnd !== false && endLen > arrowSize) {
+          const k = (endLen - arrowSize * 0.55) / endLen;
+          endX = prevEnd.x + (endX - prevEnd.x) * k; endY = prevEnd.y + (endY - prevEnd.y) * k;
+        }
+        ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < lastIdx; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.lineTo(endX, endY); ctx.stroke();
+        ctx.setLineDash([]);
+        if (st.arrowEnd !== false && endLen >= 4) drawArrowHead(ctx, prevEnd.x, prevEnd.y, pts[lastIdx].x, pts[lastIdx].y, arrowSize, color);
+        if (st.arrowStart && Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) >= 4) drawArrowHead(ctx, pts[1].x, pts[1].y, pts[0].x, pts[0].y, arrowSize, color);
+        if (st.showNodes !== false && pts.length > 2) {
+          ctx.fillStyle = color;
+          for (let i = 1; i < lastIdx; i++) { ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, Math.max(2.2, lw * 1.15), 0, Math.PI * 2); ctx.fill(); }
+        }
+        ctx.restore();
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          const mid = pts[Math.floor(pts.length / 2)];
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'bottom' }), mid.x, mid.y - 10, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return false;
+      const tol = Math.max(7, Number((d.style && d.style.lineWidth) || 2) + 4);
+      if (!bboxHit(px, py, pts, tol)) return false;
+      for (let i = 0; i < pts.length - 1; i++) if (distToSeg(px, py, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= tol) return true;
+      return false;
+    }
+  });
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g6-geometry-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L46_G6_GEOMETRY_LOADED__) return;
+  window.__SV5_L46_G6_GEOMETRY_LOADED__ = true;
+
+  const S = window.__SV5_L46_G6_SHARED__;
+  if (!S || typeof S.registerSafe !== 'function') return;
+
+  const {
+    registerSafe, hexToRgba, applyDash, withPlotClip, distToSeg, pointInPoly,
+    bboxHit, anchorsToXY, drawArrowHead, controlPointThroughMid, evalQuadPoint, distToQuadCurve
+  } = S;
+
+  function getEllipseGeom(p0, p1, p2) {
+    const cx = (p0.x + p1.x) * 0.5, cy = (p0.y + p1.y) * 0.5;
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const major = Math.hypot(dx, dy);
+    if (major < 1e-4) return null;
+    const rx = major * 0.5;
+    const angle = Math.atan2(dy, dx);
+    const nx = -dy / major, ny = dx / major;
+    const ry = Math.max(2, Math.abs((p2.x - cx) * nx + (p2.y - cy) * ny));
+    return { cx, cy, rx, ry, angle };
+  }
+
+  function sampleQuadPoly(p0, cp, p1, steps) {
+    const n = Math.max(12, Number(steps || 24));
+    const pts = [p0];
+    for (let i = 1; i < n; i++) pts.push(evalQuadPoint(p0, cp, p1, i / n));
+    pts.push(p1);
+    return pts;
+  }
+
+  // 6) Círculo (2 anclas: centro + radio)
+  registerSafe({
+    id: 'shape_circle', group: 'shapes', kind: 'drawing', name: 'Círculo',
+    icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
+    anchorsCount: 2, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#38bdf8', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.14 },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const c = pts[0], e = pts[1], r = Math.hypot(e.x - c.x, e.y - c.y);
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#38bdf8');
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.14;
+      const lw = Math.max(0.5, Number(st.lineWidth || 1.8));
+
+      withPlotClip(ctx, h, () => {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, Math.max(1, r), 0, Math.PI * 2);
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(st.fillColor || color, fillOp);
+          ctx.fill();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.stroke();
+
+        if (h.isSelected || h.isHovered) {
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(color, 0.55);
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.beginPath(); ctx.arc(c.x, c.y, 2.2, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
+
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'middle' }), c.x, c.y, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return false;
+      const c = pts[0], e = pts[1], r = Math.hypot(e.x - c.x, e.y - c.y);
+      const dist = Math.hypot(px - c.x, py - c.y), tol = 6;
+      const fillOp = d.style && d.style.fillOpacity != null ? Number(d.style.fillOpacity) : 0.14;
+      if (fillOp > 0.02) return dist <= r + tol;
+      return Math.abs(dist - r) <= tol || dist <= tol;
+    }
+  });
+
+  // 7) Elipse (3 anclas: extremos eje mayor + radio menor perpendicular)
+  registerSafe({
+    id: 'shape_ellipse', group: 'shapes', kind: 'drawing', name: 'Elipse',
+    icon: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="5.5" transform="rotate(-22 12 12)" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8"/><circle cx="4.5" cy="15" r="1.4" fill="currentColor"/><circle cx="19.5" cy="9" r="1.4" fill="currentColor"/></svg>',
+    anchorsCount: 3, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#a855f7', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#a855f7', fillOpacity: 0.14 },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#a855f7');
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.14;
+      const lw = Math.max(0.5, Number(st.lineWidth || 1.8));
+
+      withPlotClip(ctx, h, () => {
+        if (pts.length < 3) {
+          ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+          return;
+        }
+        const g = getEllipseGeom(pts[0], pts[1], pts[2]);
+        if (!g) return;
+        ctx.beginPath();
+        ctx.ellipse(g.cx, g.cy, g.rx, g.ry, g.angle, 0, Math.PI * 2);
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(st.fillColor || color, fillOp);
+          ctx.fill();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.stroke();
+
+        if (h.isSelected || h.isHovered) {
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(color, 0.45); ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+          ctx.restore();
+        }
+
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'middle' }), g.cx, g.cy, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h), tol = 6;
+      if (pts.length < 2) return false;
+      if (pts.length < 3) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      const g = getEllipseGeom(pts[0], pts[1], pts[2]);
+      if (!g) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      const dx = px - g.cx, dy = py - g.cy;
+      const cos = Math.cos(-g.angle), sin = Math.sin(-g.angle);
+      const lx = dx * cos - dy * sin, ly = dx * sin + dy * cos;
+      const outN = Math.hypot(lx / (g.rx + tol), ly / (g.ry + tol));
+      if (outN > 1) return false;
+      const fillOp = d.style && d.style.fillOpacity != null ? Number(d.style.fillOpacity) : 0.14;
+      if (fillOp > 0.02) return true;
+      const inRx = Math.max(0.5, g.rx - tol), inRy = Math.max(0.5, g.ry - tol);
+      return Math.hypot(lx / inRx, ly / inRy) >= 1;
+    }
+  });
+
+  // 8) Triángulo (3 vértices)
+  registerSafe({
+    id: 'shape_triangle', group: 'shapes', kind: 'drawing', name: 'Triángulo',
+    icon: '<svg viewBox="0 0 24 24"><polygon points="12,4 20.5,19 3.5,19" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+    anchorsCount: 3, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#10b981', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#10b981', fillOpacity: 0.16 },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#10b981');
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.16;
+      const lw = Math.max(0.5, Number(st.lineWidth || 1.8));
+
+      withPlotClip(ctx, h, () => {
+        if (pts.length < 3) {
+          ctx.strokeStyle = color; ctx.lineWidth = lw; applyDash(ctx, st.lineStyle || 'solid', lw);
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+          return;
+        }
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.lineTo(pts[2].x, pts[2].y);
+        ctx.closePath();
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(st.fillColor || color, fillOp);
+          ctx.fill();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.stroke();
+
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          const cx = (pts[0].x + pts[1].x + pts[2].x) / 3;
+          const cy = (pts[0].y + pts[1].y + pts[2].y) / 3;
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'middle' }), cx, cy, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h), tol = 6;
+      if (pts.length < 2) return false;
+      if (pts.length < 3) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      if (!bboxHit(px, py, pts, tol)) return false;
+      const fillOp = d.style && d.style.fillOpacity != null ? Number(d.style.fillOpacity) : 0.16;
+      if (fillOp > 0.02 && pointInPoly(px, py, pts)) return true;
+      for (let i = 0; i < 3; i++) if (distToSeg(px, py, pts[i].x, pts[i].y, pts[(i + 1) % 3].x, pts[(i + 1) % 3].y) <= tol) return true;
+      return false;
+    }
+  });
+
+  // 9) Polilínea (abierta o cerrada multi-vértice)
+  registerSafe({
+    id: 'shape_polyline', group: 'shapes', kind: 'drawing', name: 'Polilínea',
+    icon: '<svg viewBox="0 0 24 24"><polyline points="3,16 8,7 14,14 20,6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="3" cy="16" r="1.6" fill="currentColor"/><circle cx="8" cy="7" r="1.6" fill="currentColor"/><circle cx="14" cy="14" r="1.6" fill="currentColor"/><circle cx="20" cy="6" r="1.6" fill="currentColor"/></svg>',
+    anchorsCount: 50, variableAnchors: true, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#f59e0b', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#f59e0b', fillOpacity: 0.14, closed: false },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#f59e0b');
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.14;
+      const lw = Math.max(0.5, Number(st.lineWidth || 1.8));
+      const closed = !!st.closed && pts.length >= 3;
+
+      withPlotClip(ctx, h, () => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        if (closed) ctx.closePath();
+        if (closed && (fillOp > 0 || h.isEraserHover)) {
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(st.fillColor || color, fillOp);
+          ctx.fill();
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.stroke();
+
+        // Indicador magnético de cierre si el borrador se acerca al vértice inicial
+        if (h.surface && h.surface.draft === d && pts.length >= 4) {
+          const last = pts[pts.length - 1];
+          if (Math.hypot(last.x - pts[0].x, last.y - pts[0].y) <= 14) {
+            ctx.save();
+            ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.setLineDash([]);
+            ctx.beginPath(); ctx.arc(pts[0].x, pts[0].y, 7, 0, Math.PI * 2); ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          let sx = 0, sy = 0;
+          for (let i = 0; i < pts.length; i++) { sx += pts[i].x; sy += pts[i].y; }
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'middle' }), sx / pts.length, sy / pts.length, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h), tol = 7;
+      if (pts.length < 2 || !bboxHit(px, py, pts, tol)) return false;
+      const st = d.style || {}, closed = !!st.closed && pts.length >= 3;
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.14;
+      if (closed && fillOp > 0.02 && pointInPoly(px, py, pts)) return true;
+      for (let i = 0; i < pts.length - 1; i++) if (distToSeg(px, py, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= tol) return true;
+      if (closed && distToSeg(px, py, pts[pts.length - 1].x, pts[pts.length - 1].y, pts[0].x, pts[0].y) <= tol) return true;
+      return false;
+    }
+  });
+
+  // 10) Arco (3 anclas: inicio, fin y ápice exacto de curvatura)
+  registerSafe({
+    id: 'shape_arc', group: 'shapes', kind: 'drawing', name: 'Arco',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 17 Q12 3 20 17 Z" fill="currentColor" fill-opacity="0.16" stroke="none"/><path d="M4 17 Q12 3 20 17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="10" r="1.4" fill="currentColor"/></svg>',
+    anchorsCount: 3, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#38bdf8', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.14, showChord: false },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#38bdf8');
+      const fillOp = st.fillOpacity != null ? Number(st.fillOpacity) : 0.14;
+      const lw = Math.max(0.5, Number(st.lineWidth || 1.8));
+
+      withPlotClip(ctx, h, () => {
+        if (pts.length < 3) {
+          ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+          return;
+        }
+        const p0 = pts[0], p1 = pts[1], pMid = pts[2];
+        const cp = controlPointThroughMid(p0, p1, pMid);
+
+        if (fillOp > 0 || h.isEraserHover) {
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.quadraticCurveTo(cp.x, cp.y, p1.x, p1.y);
+          ctx.closePath();
+          ctx.fillStyle = h.isEraserHover ? 'rgba(251,113,133,0.22)' : hexToRgba(st.fillColor || color, fillOp);
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.quadraticCurveTo(cp.x, cp.y, p1.x, p1.y);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        ctx.lineCap = 'round';
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.stroke();
+
+        if (st.showChord || h.isSelected || h.isHovered) {
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(color, 0.45); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+          ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+          ctx.restore();
+        }
+
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'bottom' }), pMid.x, pMid.y - 8, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h), tol = 7;
+      if (pts.length < 2) return false;
+      if (pts.length < 3) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      const p0 = pts[0], p1 = pts[1], cp = controlPointThroughMid(p0, p1, pts[2]);
+      if (distToQuadCurve(px, py, p0, cp, p1, 24) <= tol) return true;
+      const fillOp = d.style && d.style.fillOpacity != null ? Number(d.style.fillOpacity) : 0.14;
+      if (fillOp > 0.02) {
+        const poly = sampleQuadPoly(p0, cp, p1, 20);
+        if (pointInPoly(px, py, poly)) return true;
+      }
+      return false;
+    }
+  });
+
+  // 11) Curva Bézier (3 anclas: inicio, fin y punto pasante con flecha opcional)
+  registerSafe({
+    id: 'shape_curve', group: 'shapes', kind: 'drawing', name: 'Curva Bézier',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 18 Q12 4 20 14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4" cy="18" r="1.5" fill="currentColor"/><circle cx="12" cy="10" r="1.5" fill="currentColor"/><circle cx="20" cy="14" r="1.5" fill="currentColor"/></svg>',
+    anchorsCount: 3, supportsFill: false, supportsExtend: false, supportsText: true,
+    defaultStyle: { color: '#ec4899', lineWidth: 2, lineStyle: 'solid', arrowEnd: false, arrowStart: false },
+    draw(ctx, d, h) {
+      const pts = anchorsToXY(d, h);
+      if (pts.length < 2) return;
+      const st = d.style || {}, color = h.isEraserHover ? '#fb7185' : (st.color || '#ec4899');
+      const lw = Math.max(0.8, Number(st.lineWidth || 2)), arrowSize = Math.max(9, lw * 4.2);
+
+      withPlotClip(ctx, h, () => {
+        if (pts.length < 3) {
+          ctx.strokeStyle = color; ctx.lineWidth = lw; applyDash(ctx, st.lineStyle || 'solid', lw);
+          ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+          return;
+        }
+        const p0 = pts[0], p1 = pts[1], pMid = pts[2];
+        const cp = controlPointThroughMid(p0, p1, pMid);
+
+        if (h.isSelected) {
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(color, 0.35); ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(cp.x, cp.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lw + (h.isHovered || h.isSelected ? 0.6 : 0);
+        ctx.lineCap = 'round';
+        applyDash(ctx, st.lineStyle || 'solid', lw);
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.quadraticCurveTo(cp.x, cp.y, p1.x, p1.y); ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (st.arrowEnd) {
+          const tx = Math.hypot(p1.x - cp.x, p1.y - cp.y) > 1 ? cp.x : p0.x;
+          const ty = Math.hypot(p1.x - cp.x, p1.y - cp.y) > 1 ? cp.y : p0.y;
+          drawArrowHead(ctx, tx, ty, p1.x, p1.y, arrowSize, color);
+        }
+        if (st.arrowStart) {
+          const tx = Math.hypot(p0.x - cp.x, p0.y - cp.y) > 1 ? cp.x : p1.x;
+          const ty = Math.hypot(p0.x - cp.x, p0.y - cp.y) > 1 ? cp.y : p1.y;
+          drawArrowHead(ctx, tx, ty, p0.x, p0.y, arrowSize, color);
+        }
+        ctx.restore();
+
+        const txt = d.text && d.text.content ? d.text.content.trim() : '';
+        if (txt && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, Object.assign({}, d.text, { hAlign: 'center', vAlign: 'bottom' }), pMid.x, pMid.y - 8, st, 0);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      const pts = anchorsToXY(d, h), tol = Math.max(7, Number((d.style && d.style.lineWidth) || 2) + 4);
+      if (pts.length < 2) return false;
+      if (pts.length < 3) return distToSeg(px, py, pts[0].x, pts[0].y, pts[1].x, pts[1].y) <= tol;
+      const cp = controlPointThroughMid(pts[0], pts[1], pts[2]);
+      return distToQuadCurve(px, py, pts[0], cp, pts[1], 24) <= tol;
+    }
+  });
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g6-ui-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L46_G6_UI_LOADED__) return;
+  window.__SV5_L46_G6_UI_LOADED__ = true;
+
+  const D = window.SV5MT5LiveDrawings;
+  const S = window.__SV5_L46_G6_SHARED__;
+  if (!D || !S) return;
+
+  const SHAPE_IDS = new Set([
+    'base_rect', 'shape_rotated_rect', 'shape_brush', 'shape_highlighter', 'shape_path',
+    'shape_circle', 'shape_ellipse', 'shape_triangle', 'shape_polyline', 'shape_arc', 'shape_curve'
+  ]);
+
+  // 1) Activar grupo 'shapes' y limpiar plannedNote
+  function activateShapesGroup() {
+    try {
+      const groups = D.TOOLBAR_GROUPS;
+      let grp = null;
+      if (Array.isArray(groups)) grp = groups.find(g => g && g.id === 'shapes');
+      else if (groups && typeof groups === 'object') grp = groups.shapes || Object.values(groups).find(g => g && g.id === 'shapes');
+      if (grp) {
+        grp.defaultTool = 'base_rect';
+        if ('plannedNote' in grp) delete grp.plannedNote;
+      }
+      D.getUIHooks && D.getUIHooks().onToolbarDirty && D.getUIHooks().onToolbarDirty();
+    } catch (e) { console.warn('[SV5 L4-6] activateShapesGroup:', e); }
+  }
+
+  // 2) Helpers para freehand & variableAnchors
+  function isFreehandDrawing(d) {
+    if (!d || !d.tool) return false;
+    const td = D.getTool && D.getTool(d.tool);
+    return !!(td && td.freehand);
+  }
+
+  function isVarAnchorDrawing(d) {
+    if (!d || !d.tool) return false;
+    const td = D.getTool && D.getTool(d.tool);
+    return !!(td && td.variableAnchors);
+  }
+
+  function finishVariableDraft(surface, closePolyline) {
+    if (!surface || !surface.draft || !isVarAnchorDrawing(surface.draft)) return false;
+    const done = surface.draft;
+    surface.draft = null;
+    surface.downInfo = null;
+    // Quitar el ancla fantasma del cursor si hay >= 3 puntos
+    if (done.anchors && done.anchors.length >= 3) done.anchors.pop();
+    // Deduplicar si el 2do clic del doble clic cayó encima del último vértice real
+    while (done.anchors && done.anchors.length >= 3) {
+      const a = surface.toXY ? surface.toXY(done.anchors[done.anchors.length - 1]) : null;
+      const b = surface.toXY ? surface.toXY(done.anchors[done.anchors.length - 2]) : null;
+      if (a && b && Math.hypot(a.x - b.x, a.y - b.y) <= 6) done.anchors.pop();
+      else break;
+    }
+    if (closePolyline && done.tool === 'shape_polyline') {
+      done.style = done.style || {};
+      done.style.closed = true;
+    }
+    if (done.anchors && done.anchors.length >= 2) {
+      surface._commitNewDrawing(done);
+      return true;
+    }
+    surface.requestRender && surface.requestRender();
+    return false;
+  }
+
+  function compactFreehandAnchors(anchors) {
+    if (!Array.isArray(anchors) || anchors.length <= 2) return anchors;
+    const out = [anchors[0]];
+    for (let i = 1; i < anchors.length; i++) {
+      const prev = out[out.length - 1], cur = anchors[i];
+      if (cur.time !== prev.time || cur.price !== prev.price) out.push(cur);
+    }
+    if (out.length <= 260) return out;
+    const step = (out.length - 1) / 240;
+    const slim = [];
+    for (let i = 0; i < 240; i++) slim.push(out[Math.round(i * step)]);
+    if (slim[slim.length - 1] !== out[out.length - 1]) slim.push(out[out.length - 1]);
+    return slim;
+  }
+
+  // 3) Hooks quirúrgicos idempotentes en SV5DrawingSurface.prototype
+  function patchSurfaceProto(proto) {
+    if (!proto) return;
+
+    if (!proto.__sv5L46HandlesHooked && typeof proto._drawHandles === 'function') {
+      proto.__sv5L46HandlesHooked = true;
+      const origDrawHandles = proto._drawHandles;
+      proto._drawHandles = function (ctx, d) {
+        if (isFreehandDrawing(d) && d.anchors && d.anchors.length >= 2) {
+          const locked = d.locked || (D.getSharedState && D.getSharedState().lockAll);
+          const selected = d.id === this.selectedId;
+          const ends = [d.anchors[0], d.anchors[d.anchors.length - 1]];
+          for (let i = 0; i < ends.length; i++) {
+            const pt = this.toXY(ends[i]);
+            if (!pt) continue;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, selected ? 4.2 : 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = '#0b1220';
+            ctx.fill();
+            ctx.lineWidth = selected ? 2 : 1.4;
+            ctx.strokeStyle = locked ? '#f59e0b' : (selected ? '#38bdf8' : ((d.style && d.style.color) || '#94a3b8'));
+            ctx.stroke();
+            ctx.restore();
+          }
+          return;
+        }
+        return origDrawHandles.call(this, ctx, d);
+      };
+    }
+
+    if (!proto.__sv5L46HitHandlesHooked && typeof proto._hitTestHandles === 'function') {
+      proto.__sv5L46HitHandlesHooked = true;
+      const origHitHandles = proto._hitTestHandles;
+      proto._hitTestHandles = function (px, py, d) {
+        if (isFreehandDrawing(d)) return -1;
+        return origHitHandles.call(this, px, py, d);
+      };
+    }
+
+    if (!proto.__sv5L46VarDownHooked && typeof proto._handleMouseDown === 'function') {
+      proto.__sv5L46VarDownHooked = true;
+      const origDown = proto._handleMouseDown;
+      proto._handleMouseDown = function (e) {
+        if (!this._destroyed && e && e.button === 0 && this.draft && isVarAnchorDrawing(this.draft)) {
+          const pt = this._eventToLocal ? this._eventToLocal(e) : null;
+          if (pt && (!this._inPlot || this._inPlot(pt.x, pt.y))) {
+            // Cierre magnético en shape_polyline al hacer clic sobre el primer vértice
+            if (this.draft.tool === 'shape_polyline' && this.draft.anchors.length >= 4) {
+              const p0 = this.toXY ? this.toXY(this.draft.anchors[0]) : null;
+              if (p0 && Math.hypot(pt.x - p0.x, pt.y - p0.y) <= 13) {
+                e.stopPropagation && e.stopPropagation();
+                e.preventDefault && e.preventDefault();
+                finishVariableDraft(this, true);
+                return;
+              }
+            }
+            // Evitar vértice duplicado justo en el segundo clic de un doble clic
+            const now = Date.now();
+            if (this.draft.anchors.length >= 3 && (now - (this._sv5L46LastClickTs || 0)) < 340) {
+              const prevA = this.toXY ? this.toXY(this.draft.anchors[this.draft.anchors.length - 2]) : null;
+              if (prevA && Math.hypot(pt.x - prevA.x, pt.y - prevA.y) <= 6) {
+                e.stopPropagation && e.stopPropagation();
+                e.preventDefault && e.preventDefault();
+                return;
+              }
+            }
+            this._sv5L46LastClickTs = now;
+          }
+        }
+        return origDown.call(this, e);
+      };
+    }
+
+    if (!proto.__sv5L46VarDblHooked && typeof proto._handleDblClick === 'function') {
+      proto.__sv5L46VarDblHooked = true;
+      const origDbl = proto._handleDblClick;
+      proto._handleDblClick = function (e) {
+        if (!this._destroyed && this.draft && isVarAnchorDrawing(this.draft)) {
+          e && e.stopPropagation && e.stopPropagation();
+          e && e.preventDefault && e.preventDefault();
+          finishVariableDraft(this, false);
+          return;
+        }
+        return origDbl.call(this, e);
+      };
+    }
+
+    if (!proto.__sv5L46CommitHooked && typeof proto._commitNewDrawing === 'function') {
+      proto.__sv5L46CommitHooked = true;
+      const origCommit = proto._commitNewDrawing;
+      proto._commitNewDrawing = function (d) {
+        if (d && isFreehandDrawing(d) && Array.isArray(d.anchors)) {
+          d.anchors = compactFreehandAnchors(d.anchors);
+        }
+        return origCommit.call(this, d);
+      };
+    }
+  }
+
+  function tryPatchExistingSurfaces() {
+    const inst = (D.getActiveInstance && D.getActiveInstance()) || (D.getPrimaryInstance && D.getPrimaryInstance());
+    if (inst) patchSurfaceProto(Object.getPrototypeOf(inst));
+  }
+
+  if (!D.__sv5L46CreateHooked && typeof D.createInstance === 'function') {
+    D.__sv5L46CreateHooked = true;
+    const origCreate = D.createInstance;
+    D.createInstance = function () {
+      const inst = origCreate.apply(this, arguments);
+      if (inst) patchSurfaceProto(Object.getPrototypeOf(inst));
+      return inst;
+    };
+  }
+  tryPatchExistingSurfaces();
+
+  // 4) Estilos CSS aislados + Popover #sv5-l46-presets-pop
+  function ensureStyles() {
+    if (typeof document === 'undefined' || document.getElementById('sv5-l46-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'sv5-l46-styles';
+    st.textContent = [
+      '.sv5-l46-sep{width:1px;height:18px;background:rgba(148,163,184,0.22);margin:0 4px;flex:0 0 auto;}',
+      '.sv5-l46-btn{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;border-radius:5px;border:1px solid rgba(148,163,184,0.25);background:rgba(15,23,42,0.85);color:#cbd5e1;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;transition:all .12s;}',
+      '.sv5-l46-btn:hover{border-color:#38bdf8;color:#f8fafc;background:rgba(30,41,59,0.95);}',
+      '.sv5-l46-btn.active{border-color:#38bdf8;background:rgba(56,189,248,0.18);color:#38bdf8;}',
+      '#sv5-l46-presets-pop{position:fixed;z-index:10060;min-width:210px;padding:8px;border-radius:9px;background:#0f172a;border:1px solid rgba(56,189,248,0.35);box-shadow:0 14px 34px rgba(0,0,0,0.55);color:#e2e8f0;font-family:Inter,system-ui,sans-serif;display:none;}',
+      '#sv5-l46-presets-pop.open{display:block;}',
+      '.sv5-l46-pop-title{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#94a3b8;margin-bottom:6px;font-weight:700;}',
+      '.sv5-l46-preset-row{display:flex;align-items:center;justify-content:space-between;width:100%;padding:6px 8px;margin-bottom:4px;border-radius:6px;border:1px solid rgba(148,163,184,0.16);background:rgba(30,41,59,0.55);color:#e2e8f0;font-size:11.5px;font-weight:600;cursor:pointer;text-align:left;}',
+      '.sv5-l46-preset-row:hover{border-color:#38bdf8;background:rgba(30,41,59,0.95);}',
+      '.sv5-l46-dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:6px;}',
+      '.sv5-l46-lbl-wrap{margin-top:6px;padding-top:6px;border-top:1px solid rgba(148,163,184,0.16);display:flex;gap:4px;}',
+      '.sv5-l46-lbl-inp{flex:1;min-width:0;height:24px;padding:0 6px;border-radius:5px;border:1px solid rgba(148,163,184,0.28);background:#020617;color:#f8fafc;font-size:11px;outline:none;}',
+      '.sv5-l46-lbl-inp:focus{border-color:#38bdf8;}'
+    ].join('');
+    document.head.appendChild(st);
+  }
+
+  let popCtx = { surface: null, drawing: null };
+
+  function closePresetsPop() {
+    const pop = typeof document !== 'undefined' && document.getElementById('sv5-l46-presets-pop');
+    if (pop) pop.classList.remove('open');
+  }
+
+  function mutateDrawing(surface, drawing, fn) {
+    if (!surface || !drawing) return;
+    const prev = D.geometry && D.geometry.deepClone && surface.getDrawings ? D.geometry.deepClone(surface.getDrawings()) : null;
+    fn(drawing);
+    drawing.updatedAt = Date.now();
+    if (prev && typeof surface._pushSnapshot === 'function') surface._pushSnapshot(prev);
+    surface.saveCurrent && surface.saveCurrent();
+    surface.requestRender && surface.requestRender();
+    if (typeof surface._notifySelection === 'function') surface._notifySelection();
+    else renderShapesProps(surface, drawing);
+  }
+
+  function ensurePresetsPop() {
+    if (typeof document === 'undefined') return null;
+    let pop = document.getElementById('sv5-l46-presets-pop');
+    if (pop) return pop;
+    ensureStyles();
+    pop = document.createElement('div');
+    pop.id = 'sv5-l46-presets-pop';
+    pop.setAttribute('data-sv5-l4-ui', '1');
+    const order = ['ob_bull', 'ob_bear', 'fvg', 'liq', 'sd_clean'];
+    const title = document.createElement('div');
+    title.className = 'sv5-l46-pop-title';
+    title.textContent = 'Presets Zona OB / FVG';
+    pop.appendChild(title);
+
+    order.forEach(pid => {
+      const p = S.OB_PRESETS[pid];
+      if (!p) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sv5-l46-preset-row';
+      btn.innerHTML = '<span><i class="sv5-l46-dot" style="background:' + p.color + '"></i>' + p.name + '</span><span style="color:' + p.color + ';font-size:10px">' + p.short + '</span>';
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        if (!popCtx.surface || !popCtx.drawing) return;
+        mutateDrawing(popCtx.surface, popCtx.drawing, d => S.applyRectPreset(d, pid));
+        closePresetsPop();
+      });
+      pop.appendChild(btn);
+    });
+
+    const wrap = document.createElement('div');
+    wrap.className = 'sv5-l46-lbl-wrap';
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.id = 'sv5-l46-zone-lbl-inp';
+    inp.className = 'sv5-l46-lbl-inp';
+    inp.placeholder = 'Etiqueta (ej. H4 OB)';
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'sv5-l46-btn';
+    okBtn.textContent = 'OK';
+    const applyLbl = () => {
+      if (!popCtx.surface || !popCtx.drawing) return;
+      const val = inp.value.trim();
+      mutateDrawing(popCtx.surface, popCtx.drawing, d => {
+        d.style = d.style || {};
+        d.style.zoneLabel = val;
+        if (d.text) d.text.content = '';
+      });
+      closePresetsPop();
+    };
+    okBtn.addEventListener('click', e => { e.stopPropagation(); applyLbl(); });
+    inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') applyLbl(); else if (e.key === 'Escape') closePresetsPop(); });
+    wrap.appendChild(inp);
+    wrap.appendChild(okBtn);
+    pop.appendChild(wrap);
+    document.body.appendChild(pop);
+    return pop;
+  }
+
+  function openPresetsPop(anchorEl, surface, drawing) {
+    const pop = ensurePresetsPop();
+    if (!pop) return;
+    popCtx = { surface, drawing };
+    const inp = document.getElementById('sv5-l46-zone-lbl-inp');
+    if (inp) inp.value = (drawing && drawing.style && drawing.style.zoneLabel) || '';
+    const r = anchorEl.getBoundingClientRect();
+    pop.classList.add('open');
+    const pw = pop.offsetWidth || 215, ph = pop.offsetHeight || 220;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.left));
+    const top = (r.bottom + ph + 10 < window.innerHeight) ? (r.bottom + 6) : Math.max(8, r.top - ph - 6);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+
+  // 5) Barra contextual en #sv5-l4-propsbar
+  function makeBtn(label, active, title, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sv5-l46-btn sv5-l46-ctx' + (active ? ' active' : '');
+    b.textContent = label;
+    if (title) b.title = title;
+    b.addEventListener('click', e => { e.stopPropagation(); onClick(b); });
+    return b;
+  }
+
+  function renderShapesProps(surface, drawing) {
+    if (typeof document === 'undefined') return;
+    const pb = document.getElementById('sv5-l4-propsbar');
+    if (!pb) return;
+    pb.querySelectorAll('.sv5-l46-ctx').forEach(el => el.remove());
+    if (!drawing || !SHAPE_IDS.has(drawing.tool)) { closePresetsPop(); return; }
+    ensureStyles();
+
+    const st = drawing.style || (drawing.style = {});
+    const sep = document.createElement('span');
+    sep.className = 'sv5-l46-sep sv5-l46-ctx';
+    const items = [];
+
+    if (drawing.tool === 'base_rect') {
+      const curP = st.presetId && S.OB_PRESETS[st.presetId] ? S.OB_PRESETS[st.presetId].short : 'OB/FVG';
+      items.push(makeBtn(curP + ' ▾', !!st.presetId, 'Presets OB Bull / OB Bear / FVG / Liquidez', btn => {
+        const pop = document.getElementById('sv5-l46-presets-pop');
+        if (pop && pop.classList.contains('open') && popCtx.drawing === drawing) closePresetsPop();
+        else openPresetsPop(btn, surface, drawing);
+      }));
+      items.push(makeBtn('50%', !!st.showMidline, 'Mostrar línea media 50% Equilibrium', () => {
+        mutateDrawing(surface, drawing, d => { d.style.showMidline = !d.style.showMidline; });
+      }));
+      items.push(makeBtn('Ext ▸', !!st.extendRight, 'Extender zona hacia la derecha', () => {
+        mutateDrawing(surface, drawing, d => { d.style.extendRight = !d.style.extendRight; });
+      }));
+      items.push(makeBtn('Pips', !!st.showRange, 'Mostrar rango de la zona en pips/pts', () => {
+        mutateDrawing(surface, drawing, d => { d.style.showRange = !d.style.showRange; });
+      }));
+    } else if (drawing.tool === 'shape_rotated_rect') {
+      items.push(makeBtn('50%', !!st.showMidline, 'Línea media 50%', () => {
+        mutateDrawing(surface, drawing, d => { d.style.showMidline = !d.style.showMidline; });
+      }));
+    } else if (drawing.tool === 'shape_brush') {
+      items.push(makeBtn('Suave', st.smooth !== false, 'Suavizado cuadrático del trazo', () => {
+        mutateDrawing(surface, drawing, d => { d.style.smooth = d.style.smooth === false; });
+      }));
+    } else if (drawing.tool === 'shape_highlighter') {
+      const widths = [12, 18, 26, 34];
+      const curW = Math.round(Number(st.lineWidth || 18));
+      items.push(makeBtn(curW + 'px', false, 'Cambiar grosor del resaltador', () => {
+        const nextW = widths[(widths.indexOf(curW) + 1) % widths.length];
+        mutateDrawing(surface, drawing, d => { d.style.lineWidth = nextW; });
+      }));
+      const ops = [0.22, 0.34, 0.48];
+      const curO = Number(st.strokeOpacity || 0.34);
+      items.push(makeBtn('Op ' + Math.round(curO * 100) + '%', false, 'Cambiar opacidad del resaltador', () => {
+        const idx = ops.findIndex(v => Math.abs(v - curO) < 0.05);
+        mutateDrawing(surface, drawing, d => { d.style.strokeOpacity = ops[(idx + 1) % ops.length]; });
+      }));
+    } else if (drawing.tool === 'shape_path') {
+      items.push(makeBtn('Flecha ▸', st.arrowEnd !== false, 'Punta de flecha final', () => {
+        mutateDrawing(surface, drawing, d => { d.style.arrowEnd = d.style.arrowEnd === false; });
+      }));
+      items.push(makeBtn('Nodos', st.showNodes !== false, 'Mostrar puntos en vértices', () => {
+        mutateDrawing(surface, drawing, d => { d.style.showNodes = d.style.showNodes === false; });
+      }));
+    } else if (drawing.tool === 'shape_polyline') {
+      items.push(makeBtn(st.closed ? 'Cerrada' : 'Abrir/Cerrar', !!st.closed, 'Cerrar polilínea como polígono con relleno', () => {
+        mutateDrawing(surface, drawing, d => { d.style.closed = !d.style.closed; });
+      }));
+    } else if (drawing.tool === 'shape_arc') {
+      items.push(makeBtn('Cuerda', !!st.showChord, 'Mostrar cuerda base del arco', () => {
+        mutateDrawing(surface, drawing, d => { d.style.showChord = !d.style.showChord; });
+      }));
+    } else if (drawing.tool === 'shape_curve') {
+      items.push(makeBtn('Flecha ▸', !!st.arrowEnd, 'Flecha al final de la curva', () => {
+        mutateDrawing(surface, drawing, d => { d.style.arrowEnd = !d.style.arrowEnd; });
+      }));
+      items.push(makeBtn('◂ Inicio', !!st.arrowStart, 'Flecha al inicio de la curva', () => {
+        mutateDrawing(surface, drawing, d => { d.style.arrowStart = !d.style.arrowStart; });
+      }));
+    }
+
+    if (items.length) {
+      pb.appendChild(sep);
+      items.forEach(el => pb.appendChild(el));
+    }
+  }
+
+  function hookUIHooks() {
+    const hooks = D.getUIHooks && D.getUIHooks();
+    if (!hooks || hooks.__sv5L46SelHooked) return;
+    hooks.__sv5L46SelHooked = true;
+    const origSel = hooks.onSelectionChange;
+    hooks.onSelectionChange = function (surface, drawing) {
+      const res = typeof origSel === 'function' ? origSel.apply(this, arguments) : undefined;
+      try { renderShapesProps(surface, drawing); } catch (e) { console.warn('[SV5 L4-6] propsbar:', e); }
+      return res;
+    };
+  }
+
+  if (!D.__sv5L46BindHooked && typeof D.bindUIHooks === 'function') {
+    D.__sv5L46BindHooked = true;
+    const origBind = D.bindUIHooks;
+    D.bindUIHooks = function () {
+      const res = origBind.apply(this, arguments);
+      hookUIHooks();
+      return res;
+    };
+  }
+  hookUIHooks();
+  activateShapesGroup();
+
+  // 6) Eventos globales aislados 100% a MT5 Live (#sv5-mt5live-overlay.sv5-open)
+  if (typeof document !== 'undefined' && !window.__SV5_L46_KEYS_BOUND__) {
+    window.__SV5_L46_KEYS_BOUND__ = true;
+    document.addEventListener('mousedown', e => {
+      const pop = document.getElementById('sv5-l46-presets-pop');
+      if (pop && pop.classList.contains('open') && !pop.contains(e.target) && !(e.target && e.target.closest && e.target.closest('.sv5-l46-btn'))) {
+        closePresetsPop();
+      }
+    });
+
+    document.addEventListener('keydown', e => {
+      const ov = document.getElementById('sv5-mt5live-overlay');
+      if (!ov || !ov.classList.contains('sv5-open')) return;
+      const tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+
+      if (e.key === 'Escape') { closePresetsPop(); return; }
+
+      const surf = (D.getActiveInstance && D.getActiveInstance()) || (D.getPrimaryInstance && D.getPrimaryInstance());
+      if (surf && surf.draft && isVarAnchorDrawing(surf.draft)) {
+        if (e.key === 'Enter') {
+          e.preventDefault(); e.stopPropagation();
+          finishVariableDraft(surf, false);
+          return;
+        }
+        if (e.key === 'Backspace') {
+          e.preventDefault(); e.stopPropagation();
+          if (surf.draft.anchors.length > 2) {
+            surf.draft.anchors.splice(surf.draft.anchors.length - 2, 1);
+            surf.requestRender && surf.requestRender();
+          } else {
+            surf.cancelDraft && surf.cancelDraft();
+          }
+          return;
+        }
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const k = String(e.key || '').toLowerCase();
+        if (k === 'r') { e.preventDefault(); D.setActiveTool && D.setActiveTool('base_rect'); }
+        else if (k === 'b') { e.preventDefault(); D.setActiveTool && D.setActiveTool('shape_brush'); }
+        else if (k === 'h') { e.preventDefault(); D.setActiveTool && D.setActiveTool('shape_highlighter'); }
+      }
+    });
+  }
+})();
+</script>
 </body>
 </html>
       
