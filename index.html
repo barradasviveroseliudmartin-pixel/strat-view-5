@@ -35244,6 +35244,374 @@ function registerSafe(def) {
   console.log('[SV5 L4-5] Grupo #5 Predicción, Posiciones RR y Volumen (<TICKVOL>) activo (9 herramientas).');
 })();
 </script>
+  <script id="sv5-mt5-live-drawings-l45-patch">
+(function () {
+  'use strict';
+  const D = window.SV5MT5LiveDrawings;
+  const UI = window.SV5MT5LiveDrawingsUI;
+  const S = window.__SV5_L45_G5_SHARED__;
+  if (!D || !S || typeof D.registerTool !== 'function') {
+    console.warn('[SV5 L4-5 Patch] Dependencias L4-5 no disponibles.');
+    return;
+  }
+
+  function getTfSec(surf, h) {
+    const hSec = Number(h?.tfSec);
+    if (hSec > 0 && isFinite(hSec)) return Math.max(60, hSec);
+    const meta = typeof surf?.getMeta === 'function' ? (surf.getMeta() || {}) : {};
+    if (D.TF_SECONDS && D.TF_SECONDS[meta.tf]) return D.TF_SECONDS[meta.tf];
+    const cs = typeof surf?.getCandles === 'function' ? (surf.getCandles() || []) : (Array.isArray(h?.candles) ? h.candles : []);
+    return cs.length >= 2 ? Math.max(60, cs[cs.length - 1].time - cs[cs.length - 2].time) : 900;
+  }
+
+  // Normaliza cualquier posición (1, 3 o 4 anclas) al formato TradingView de 4 handles:
+  // [0]=Entrada izq-centro, [1]=TP izq, [2]=SL izq, [3]=Borde derecho-centro (independiente)
+  function upgradePosAnchors(d, tfSec) {
+    if (!d || !Array.isArray(d.anchors) || !d.anchors.length) return false;
+    const step = Math.max(60, Number(tfSec) || 900);
+    if (d.anchors.length === 3) {
+      const a0 = d.anchors[0], a1 = d.anchors[1], a2 = d.anchors[2];
+      const tLeft = Number(a0.time);
+      const tRight = Math.max(tLeft + step * 2, Number(a1.time) || (tLeft + step * 16));
+      d.anchors = [
+        { time: tLeft, price: Number(a0.price) },
+        { time: tLeft, price: Number(a1.price) },
+        { time: tLeft, price: Number(a2.price) },
+        { time: tRight, price: Number(a0.price) }
+      ];
+      return true;
+    }
+    return false;
+  }
+
+  function getPositionAnchorsV2(d, h, isLong) {
+    const a = d?.anchors || [];
+    if (!a.length) return null;
+    const tfSec = getTfSec(h?.surface, h);
+    if (a.length === 3) upgradePosAnchors(d, tfSec);
+    const cur = d.anchors;
+    if (cur.length >= 4) {
+      return { entry: cur[0], tp: cur[1], sl: cur[2], right: cur[3] };
+    }
+    const a0 = cur[0];
+    const atr = S.calcATR(h?.candles, a0.time, 14) || Math.abs(a0.price) * 0.002 || 0.001;
+    const slDist = atr * 1.5, tpDist = slDist * 2.0;
+    return {
+      entry: a0,
+      tp: { time: a0.time, price: isLong ? (a0.price + tpDist) : (a0.price - tpDist) },
+      sl: { time: a0.time, price: isLong ? (a0.price - slDist) : (a0.price + slDist) },
+      right: { time: a0.time + tfSec * 16, price: a0.price }
+    };
+  }
+  S.getPositionAnchors = getPositionAnchorsV2;
+  S.upgradePosAnchors = upgradePosAnchors;
+
+  function drawClampedPill(ctx, text, cx, cy, bg, fg, borderCol, font, bounds) {
+    if (!text) return;
+    ctx.save();
+    ctx.font = font || '600 10.5px Inter, system-ui, sans-serif';
+    const padX = 7, h = 19, w = ctx.measureText(text).width + padX * 2;
+    const b = bounds || { left: 0, right: 800, top: 0, bottom: 500 };
+    const bx = Math.max(b.left + 6, Math.min(b.right - w - 6, cx - w / 2));
+    const by = Math.max(b.top + 4, Math.min(b.bottom - h - 4, cy - h / 2));
+    S.drawRoundRect(ctx, bx, by, w, h, 4);
+    ctx.fillStyle = bg || 'rgba(15,23,42,0.94)';
+    ctx.fill();
+    if (borderCol) {
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = borderCol;
+      ctx.stroke();
+    }
+    ctx.fillStyle = fg || '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + padX, by + h / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawPositionRRV2(ctx, d, h, isLong) {
+    const pos = getPositionAnchorsV2(d, h, isLong);
+    if (!pos) return;
+    const pE = h.toXY(pos.entry), pTP = h.toXY(pos.tp), pSL = h.toXY(pos.sl), pR = h.toXY(pos.right);
+    if (!pE || !pTP || !pSL || !pR) return;
+
+    const st = S.getStyle(d, d.tool);
+    const xL = Math.min(pE.x, pR.x);
+    const xR = Math.max(Math.max(pE.x, pR.x), xL + 16);
+    const w = xR - xL;
+    const yE = pE.y, yTP = pTP.y, ySL = pSL.y;
+
+    const entry = pos.entry.price, tp = pos.tp.price, sl = pos.sl.price;
+    const tpDiff = isLong ? (tp - entry) : (entry - tp);
+    const slDiff = isLong ? (entry - sl) : (sl - entry);
+    const tpAbs = Math.abs(tp - entry), slAbs = Math.abs(entry - sl);
+    const rr = slAbs > 1e-12 ? (tpAbs / slAbs) : 0;
+    const tpPct = entry ? (tpDiff / entry) * 100 : 0;
+    const slPct = entry ? (-slDiff / entry) * 100 : 0;
+
+    const specs = S.getInstrumentSpecs(h?.symbol, h?.digits, entry, st.pipValueOverride);
+    const tpPips = tpAbs / specs.pipSize, slPips = slAbs / specs.pipSize;
+    const acct = Math.max(10, Number(st.accountSize) || 10000);
+    const riskPct = Math.max(0.05, Math.min(100, Number(st.riskPct) || 1));
+    const riskUsd = acct * (riskPct / 100);
+    const lots = (slPips > 0 && specs.pipValPerLot > 0) ? (riskUsd / (slPips * specs.pipValPerLot)) : 0;
+    const rewardUsd = riskUsd * rr;
+
+    const tpCol = st.tpColor || '#10b981';
+    const slCol = st.slColor || '#f43f5e';
+    const fillOp = (st.fillOpacity != null) ? Number(st.fillOpacity) : 0.22;
+
+    S.withPlotClip(ctx, h, (b) => {
+      // 1. Zonas TP (verde) y SL (roja) + línea de entrada (siempre visibles, limpias)
+      const tpTop = Math.min(yE, yTP), tpH = Math.abs(yTP - yE);
+      const slTop = Math.min(yE, ySL), slH = Math.abs(ySL - yE);
+      ctx.lineWidth = Math.max(1, Number(st.lineWidth) || 1.2);
+
+      ctx.fillStyle = S.hexToRgba(tpCol, fillOp);
+      ctx.fillRect(xL, tpTop, w, tpH);
+      ctx.strokeStyle = S.hexToRgba(tpCol, 0.85);
+      ctx.strokeRect(xL, tpTop, w, tpH);
+
+      ctx.fillStyle = S.hexToRgba(slCol, fillOp);
+      ctx.fillRect(xL, slTop, w, slH);
+      ctx.strokeStyle = S.hexToRgba(slCol, 0.85);
+      ctx.strokeRect(xL, slTop, w, slH);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(xL, yE);
+      ctx.lineTo(xR, yE);
+      ctx.strokeStyle = st.color || '#e2e8f0';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 3]);
+      ctx.stroke();
+      ctx.restore();
+
+      // 2. Modo limpio TradingView: estadísticas SOLO cuando está seleccionada (o si el usuario activó "Fijar Info")
+      const showStats = !!(h?.isSelected || st.alwaysShowStats);
+      if (showStats) {
+        const cx = (xL + xR) / 2;
+        const compact = !!st.compact;
+        const dirTxt = isLong ? 'LONG' : 'SHORT';
+
+        // Posición exacta POR FUERA de los bordes extremos (Long: TP arriba / SL abajo; Short: SL arriba / TP abajo)
+        const tpAbove = yTP < yE;
+        const slAbove = ySL < yE;
+        let yTpPill = tpAbove ? (yTP - 15) : (yTP + 15);
+        let ySlPill = slAbove ? (ySL - 15) : (ySL + 15);
+
+        // Guard anti-solapamiento si el box está muy comprimido en zoom extremo
+        if (Math.abs(yTpPill - yE) < 22) yTpPill = tpAbove ? (yE - 22) : (yE + 22);
+        if (Math.abs(ySlPill - yE) < 22) ySlPill = slAbove ? (yE - 22) : (yE + 22);
+
+        const tpTxt = compact
+          ? `TP +${tpPips.toFixed(1)} ${specs.unitLabel} (${S.fmtMoney(rewardUsd)})`
+          : `Objetivo: ${S.fmtPrice(tp, h?.digits)} · +${tpPips.toFixed(1)} ${specs.unitLabel} (${tpPct >= 0 ? '+' : ''}${tpPct.toFixed(2)}%) · +${S.fmtMoney(rewardUsd)}`;
+        drawClampedPill(ctx, tpTxt, cx, yTpPill, S.hexToRgba('#059669', 0.94), '#ffffff', S.hexToRgba('#6ee7b7', 0.55), '600 10.5px Inter, system-ui, sans-serif', b);
+
+        const slTxt = compact
+          ? `SL -${slPips.toFixed(1)} ${specs.unitLabel} (-${S.fmtMoney(riskUsd)})`
+          : `Stop: ${S.fmtPrice(sl, h?.digits)} · -${slPips.toFixed(1)} ${specs.unitLabel} (${slPct.toFixed(2)}%) · -${S.fmtMoney(riskUsd)}`;
+        drawClampedPill(ctx, slTxt, cx, ySlPill, S.hexToRgba('#e11d48', 0.94), '#ffffff', S.hexToRgba('#fda4af', 0.55), '600 10.5px Inter, system-ui, sans-serif', b);
+
+        let statusSuffix = '', bannerBg = 'rgba(15,23,42,0.95)', bannerFg = '#f8fafc', bannerBorder = 'rgba(148,163,184,0.45)';
+        if (st.showLiveStatus !== false) {
+          const liveBid = window.SV5MT5Live?.getState?.()?.bid;
+          const tStart = Math.min(pos.entry.time, pos.right.time);
+          const tEnd = Math.max(pos.entry.time, pos.right.time);
+          const out = S.evalPositionOutcome(h?.candles, tStart, tEnd, entry, tp, sl, isLong, liveBid);
+          if (out.status === 'tp') {
+            statusSuffix = ' · 🎯 TP HIT'; bannerBg = 'rgba(5,150,105,0.95)'; bannerFg = '#ffffff'; bannerBorder = 'rgba(110,231,183,0.7)';
+          } else if (out.status === 'sl') {
+            statusSuffix = ' · 🛑 SL HIT'; bannerBg = 'rgba(220,38,38,0.95)'; bannerFg = '#ffffff'; bannerBorder = 'rgba(253,164,175,0.7)';
+          } else if (out.status === 'open') {
+            const curUsd = ((isLong ? (out.price - entry) : (entry - out.price)) / specs.pipSize) * lots * specs.pipValPerLot;
+            statusSuffix = ` · Vivo ${curUsd >= 0 ? '+' : ''}${S.fmtMoney(curUsd)}`;
+          }
+        }
+        const midTxt = compact
+          ? `${dirTxt} R:R 1:${rr.toFixed(2)} · ${lots.toFixed(2)}L${statusSuffix}`
+          : `${dirTxt} · R:R 1 : ${rr.toFixed(2)} · Lote ${lots.toFixed(2)} · Riesgo ${riskPct}% (${S.fmtMoney(riskUsd)})${statusSuffix}`;
+        drawClampedPill(ctx, midTxt, cx, yE, bannerBg, bannerFg, bannerBorder, '700 10.5px Inter, system-ui, sans-serif', b);
+      }
+
+      if (h?.isSelected || st.alwaysShowAxisTags || st.alwaysShowStats) {
+        S.drawPriceAxisTag(ctx, tp, yTP, tpCol, '#052e16', h);
+        S.drawPriceAxisTag(ctx, entry, yE, '#334155', '#f8fafc', h);
+        S.drawPriceAxisTag(ctx, sl, ySL, slCol, '#ffffff', h);
+      }
+    });
+  }
+
+  function hitTestPositionRRV2(px, py, d, h, isLong) {
+    const pos = getPositionAnchorsV2(d, h, isLong);
+    if (!pos) return false;
+    const pE = h.toXY(pos.entry), pTP = h.toXY(pos.tp), pSL = h.toXY(pos.sl), pR = h.toXY(pos.right);
+    if (!pE || !pTP || !pSL || !pR) return false;
+    const xL = Math.min(pE.x, pR.x);
+    const xR = Math.max(Math.max(pE.x, pR.x), xL + 16);
+    return S.pointInRect(px, py, xL, Math.min(pE.y, pTP.y, pSL.y), xR, Math.max(pE.y, pTP.y, pSL.y), 6);
+  }
+
+  // 1. Actualizar definiciones pred_long y pred_short preservando sus metadatos
+  ['pred_long', 'pred_short'].forEach((id) => {
+    const cur = D.getTool?.(id);
+    if (!cur) return;
+    const isLong = id === 'pred_long';
+    const nextDef = Object.assign({}, cur, {
+      defaultStyle: Object.assign({}, cur.defaultStyle || {}, { alwaysShowStats: false }),
+      draw(ctx, d, h) { drawPositionRRV2(ctx, d, h, isLong); },
+      hitTest(px, py, d, h) { return hitTestPositionRRV2(px, py, d, h, isLong); }
+    });
+    try { D.registerTool(nextDef); } catch (err) { console.error('[SV5 L4-5 Patch] Error actualizando', id, err); }
+  });
+
+  // 2. Hooks determinísticos v2 en SV5DrawingSurface (4 handles independientes estilo TradingView)
+  function hookSurfacePatch(instance) {
+    const surf = instance || D.getPrimaryInstance?.() || D.getActiveInstance?.();
+    const proto = surf ? Object.getPrototypeOf(surf) : null;
+    if (!proto) return false;
+
+    if (!proto.__sv5L45PatchCommitHooked && typeof proto._commitNewDrawing === 'function') {
+      const prevCommit = proto._commitNewDrawing;
+      proto._commitNewDrawing = function (done) {
+        try {
+          if (done && (done.tool === 'pred_long' || done.tool === 'pred_short') && Array.isArray(done.anchors) && done.anchors.length === 1) {
+            const isLong = done.tool === 'pred_long', a0 = done.anchors[0];
+            const cs = typeof this.getCandles === 'function' ? (this.getCandles() || []) : [];
+            const tfSec = getTfSec(this);
+            const atr = S.calcATR(cs, a0.time, 14) || Math.abs(a0.price) * 0.002 || 0.001;
+            const slDist = atr * 1.5, tpDist = slDist * 2.0;
+            done.anchors = [
+              { time: a0.time, price: a0.price },
+              { time: a0.time, price: isLong ? (a0.price + tpDist) : (a0.price - tpDist) },
+              { time: a0.time, price: isLong ? (a0.price - slDist) : (a0.price + slDist) },
+              { time: a0.time + tfSec * 16, price: a0.price }
+            ];
+          }
+        } catch (err) { console.error('[SV5 L4-5 Patch] Error creando 4 handles:', err); }
+        return prevCommit.call(this, done);
+      };
+      proto.__sv5L45PatchCommitHooked = true;
+    }
+
+    if (!proto.__sv5L45PatchDragHooked && typeof proto._updateDrag === 'function') {
+      const prevDrag = proto._updateDrag;
+      proto._updateDrag = function (pt, e) {
+        const dsPre = this.dragState;
+        if (dsPre && dsPre.mode === 'handle') {
+          const dPre = this.getDrawing?.(dsPre.id);
+          if (dPre && (dPre.tool === 'pred_long' || dPre.tool === 'pred_short') && dPre.anchors?.length === 3) {
+            upgradePosAnchors(dPre, getTfSec(this));
+          }
+        }
+        const res = prevDrag.call(this, pt, e);
+        try {
+          const ds = this.dragState;
+          if (ds && ds.mode === 'handle') {
+            const d = this.getDrawing?.(ds.id);
+            if (d && (d.tool === 'pred_long' || d.tool === 'pred_short') && d.anchors?.length >= 4) {
+              const tfSec = getTfSec(this);
+              const minSpan = tfSec * 2;
+              const isLong = d.tool === 'pred_long';
+              const a = d.anchors;
+              const minPriceGap = Math.max(Math.abs(a[0].price) * 1e-6, 1e-7);
+
+              if (ds.handleIdx === 0) {
+                // Handle 0 (Izquierda-Centro / Entrada): ajusta borde izquierdo independientemente y precio de entrada
+                if (a[0].time > a[3].time - minSpan) a[0].time = a[3].time - minSpan;
+                if (isLong) {
+                  if (a[0].price > a[1].price - minPriceGap) a[0].price = a[1].price - minPriceGap;
+                  if (a[0].price < a[2].price + minPriceGap) a[0].price = a[2].price + minPriceGap;
+                } else {
+                  if (a[0].price < a[1].price + minPriceGap) a[0].price = a[1].price + minPriceGap;
+                  if (a[0].price > a[2].price - minPriceGap) a[0].price = a[2].price - minPriceGap;
+                }
+                a[1].time = a[0].time;
+                a[2].time = a[0].time;
+                a[3].price = a[0].price;
+              } else if (ds.handleIdx === 1) {
+                // Handle 1 (TP Izquierda): solo vertical, alineado al borde izquierdo
+                a[1].time = a[0].time;
+                if (isLong && a[1].price < a[0].price + minPriceGap) a[1].price = a[0].price + minPriceGap;
+                if (!isLong && a[1].price > a[0].price - minPriceGap) a[1].price = a[0].price - minPriceGap;
+              } else if (ds.handleIdx === 2) {
+                // Handle 2 (SL Izquierda): solo vertical, alineado al borde izquierdo
+                a[2].time = a[0].time;
+                if (isLong && a[2].price > a[0].price - minPriceGap) a[2].price = a[0].price - minPriceGap;
+                if (!isLong && a[2].price < a[0].price + minPriceGap) a[2].price = a[0].price + minPriceGap;
+              } else if (ds.handleIdx === 3) {
+                // Handle 3 (Derecha-Centro): solo horizontal, expande/encoge borde derecho independientemente
+                a[3].price = a[0].price;
+                if (a[3].time < a[0].time + minSpan) a[3].time = a[0].time + minSpan;
+              }
+            }
+          }
+        } catch (_) {}
+        return res;
+      };
+      proto.__sv5L45PatchDragHooked = true;
+    }
+    return true;
+  }
+
+  hookSurfacePatch();
+  if (typeof D.createInstance === 'function' && !D.__sv5L45PatchCreateHooked) {
+    const prevCreate = D.createInstance.bind(D);
+    D.createInstance = function () {
+      const inst = prevCreate.apply(D, arguments);
+      try { hookSurfacePatch(inst); } catch (_) {}
+      return inst;
+    };
+    D.__sv5L45PatchCreateHooked = true;
+  }
+
+  // 3. Botón contextual "Fijar Info" en la propsbar para Long/Short (opcional, apagado por defecto como TradingView)
+  if (UI && typeof UI.refreshPropsBar === 'function' && !UI.__sv5L45PatchPropsHooked) {
+    const prevRefresh = UI.refreshPropsBar.bind(UI);
+    UI.refreshPropsBar = function () {
+      const res = prevRefresh();
+      try {
+        const bar = document.getElementById('sv5-l4-propsbar');
+        if (!bar) return res;
+        bar.querySelectorAll('[data-sv5-l45-patch="1"]').forEach(el => el.remove());
+        const surf = UI.getSurface?.() || D.getActiveInstance?.() || D.getPrimaryInstance?.();
+        if (surf) hookSurfacePatch(surf);
+        const d = (typeof surf?.getSelected === 'function' ? surf.getSelected() : null)
+          || (surf?.selectedId && typeof surf?.getDrawing === 'function' ? surf.getDrawing(surf.selectedId) : null);
+        if (!d || (d.tool !== 'pred_long' && d.tool !== 'pred_short')) return res;
+
+        const st = S.getStyle(d, d.tool);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sv5-l4-pbtn' + (st.alwaysShowStats ? ' active' : '');
+        btn.setAttribute('data-sv5-l45-patch', '1');
+        btn.title = 'Mostrar siempre etiquetas aunque no esté seleccionada (como Always show stats en TradingView)';
+        btn.textContent = 'Fijar Info';
+        btn.style.cssText = 'font-size:11px;padding:0 7px;width:auto;min-width:unset;white-space:nowrap;';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (typeof surf.pushHistory === 'function') { try { surf.pushHistory(); } catch (_) {} }
+          d.style = Object.assign({}, d.style, { alwaysShowStats: !st.alwaysShowStats });
+          d.updatedAt = Date.now();
+          if (typeof surf.saveCurrent === 'function') surf.saveCurrent();
+          if (typeof surf.requestRender === 'function') surf.requestRender();
+          UI.refreshPropsBar();
+        });
+
+        const dangerBtn = bar.querySelector('.sv5-l4-pbtn.danger');
+        if (dangerBtn) bar.insertBefore(btn, dangerBtn);
+        else bar.appendChild(btn);
+      } catch (err) { console.error('[SV5 L4-5 Patch UI]', err); }
+      return res;
+    };
+    UI.__sv5L45PatchPropsHooked = true;
+  }
+
+  try { D.broadcastRender?.(); } catch (_) {}
+  console.log('[SV5 L4-5 Patch v1.1] Long/Short RR actualizados: etiquetas por fuera, 4º handle derecho independiente y modo limpio TradingView.');
+})();
+</script>
 </body>
 </html>
       
