@@ -36556,7 +36556,7 @@ function registerSafe(def) {
   });
 })();
 </script>
-  <script id="sv5-mt5-live-drawings-g6-ui-module">
+<script id="sv5-mt5-live-drawings-g6-ui-module">
 (function () {
   'use strict';
   if (window.__SV5_L46_G6_UI_LOADED__) return;
@@ -36570,6 +36570,7 @@ function registerSafe(def) {
     'base_rect', 'shape_rotated_rect', 'shape_brush', 'shape_highlighter', 'shape_path',
     'shape_circle', 'shape_ellipse', 'shape_triangle', 'shape_polyline', 'shape_arc', 'shape_curve'
   ]);
+  const UI_IGNORE = '#sv5-l4-sidebar,#sv5-l4-propsbar,#sv5-l4-popover,#sv5-l4-modal-bg,#sv5-l46-presets-pop';
 
   // 1) Activar grupo 'shapes' y limpiar plannedNote
   function activateShapesGroup() {
@@ -36599,21 +36600,27 @@ function registerSafe(def) {
     return !!(td && td.variableAnchors);
   }
 
+  function getActiveSurface() {
+    return (D.getActiveInstance && D.getActiveInstance()) || (D.getPrimaryInstance && D.getPrimaryInstance()) || null;
+  }
+
   function finishVariableDraft(surface, closePolyline) {
     if (!surface || !surface.draft || !isVarAnchorDrawing(surface.draft)) return false;
     const done = surface.draft;
     surface.draft = null;
     surface.downInfo = null;
+    surface._sv5L46LastClick = null;
+    surface._sv5L46JustCommittedTs = Date.now();
     // Quitar el ancla fantasma del cursor si hay >= 3 puntos
     if (done.anchors && done.anchors.length >= 3) done.anchors.pop();
-    // Deduplicar si el 2do clic del doble clic cayó encima del último vértice real
+    // Deduplicar si el último vértice cayó encima del penúltimo
     while (done.anchors && done.anchors.length >= 3) {
       const a = surface.toXY ? surface.toXY(done.anchors[done.anchors.length - 1]) : null;
       const b = surface.toXY ? surface.toXY(done.anchors[done.anchors.length - 2]) : null;
       if (a && b && Math.hypot(a.x - b.x, a.y - b.y) <= 6) done.anchors.pop();
       else break;
     }
-    if (closePolyline && done.tool === 'shape_polyline') {
+    if (closePolyline && done.tool === 'shape_polyline' && done.anchors && done.anchors.length >= 3) {
       done.style = done.style || {};
       done.style.closed = true;
     }
@@ -36640,7 +36647,7 @@ function registerSafe(def) {
     return slim;
   }
 
-  // 3) Hooks quirúrgicos idempotentes en SV5DrawingSurface.prototype
+  // 3) Hooks quirúrgicos idempotentes en SV5DrawingSurface.prototype (handles + commit freehand)
   function patchSurfaceProto(proto) {
     if (!proto) return;
 
@@ -36680,54 +36687,6 @@ function registerSafe(def) {
       };
     }
 
-    if (!proto.__sv5L46VarDownHooked && typeof proto._handleMouseDown === 'function') {
-      proto.__sv5L46VarDownHooked = true;
-      const origDown = proto._handleMouseDown;
-      proto._handleMouseDown = function (e) {
-        if (!this._destroyed && e && e.button === 0 && this.draft && isVarAnchorDrawing(this.draft)) {
-          const pt = this._eventToLocal ? this._eventToLocal(e) : null;
-          if (pt && (!this._inPlot || this._inPlot(pt.x, pt.y))) {
-            // Cierre magnético en shape_polyline al hacer clic sobre el primer vértice
-            if (this.draft.tool === 'shape_polyline' && this.draft.anchors.length >= 4) {
-              const p0 = this.toXY ? this.toXY(this.draft.anchors[0]) : null;
-              if (p0 && Math.hypot(pt.x - p0.x, pt.y - p0.y) <= 13) {
-                e.stopPropagation && e.stopPropagation();
-                e.preventDefault && e.preventDefault();
-                finishVariableDraft(this, true);
-                return;
-              }
-            }
-            // Evitar vértice duplicado justo en el segundo clic de un doble clic
-            const now = Date.now();
-            if (this.draft.anchors.length >= 3 && (now - (this._sv5L46LastClickTs || 0)) < 340) {
-              const prevA = this.toXY ? this.toXY(this.draft.anchors[this.draft.anchors.length - 2]) : null;
-              if (prevA && Math.hypot(pt.x - prevA.x, pt.y - prevA.y) <= 6) {
-                e.stopPropagation && e.stopPropagation();
-                e.preventDefault && e.preventDefault();
-                return;
-              }
-            }
-            this._sv5L46LastClickTs = now;
-          }
-        }
-        return origDown.call(this, e);
-      };
-    }
-
-    if (!proto.__sv5L46VarDblHooked && typeof proto._handleDblClick === 'function') {
-      proto.__sv5L46VarDblHooked = true;
-      const origDbl = proto._handleDblClick;
-      proto._handleDblClick = function (e) {
-        if (!this._destroyed && this.draft && isVarAnchorDrawing(this.draft)) {
-          e && e.stopPropagation && e.stopPropagation();
-          e && e.preventDefault && e.preventDefault();
-          finishVariableDraft(this, false);
-          return;
-        }
-        return origDbl.call(this, e);
-      };
-    }
-
     if (!proto.__sv5L46CommitHooked && typeof proto._commitNewDrawing === 'function') {
       proto.__sv5L46CommitHooked = true;
       const origCommit = proto._commitNewDrawing;
@@ -36740,8 +36699,7 @@ function registerSafe(def) {
     }
   }
 
-  function tryPatchExistingSurfaces() {
-    const inst = (D.getActiveInstance && D.getActiveInstance()) || (D.getPrimaryInstance && D.getPrimaryInstance());
+  function wireSurface(inst) {
     if (inst) patchSurfaceProto(Object.getPrototypeOf(inst));
   }
 
@@ -36750,11 +36708,11 @@ function registerSafe(def) {
     const origCreate = D.createInstance;
     D.createInstance = function () {
       const inst = origCreate.apply(this, arguments);
-      if (inst) patchSurfaceProto(Object.getPrototypeOf(inst));
+      wireSurface(inst);
       return inst;
     };
   }
-  tryPatchExistingSurfaces();
+  wireSurface(getActiveSurface());
 
   // 4) Estilos CSS aislados + Popover #sv5-l46-presets-pop
   function ensureStyles() {
@@ -36970,6 +36928,7 @@ function registerSafe(def) {
     hooks.__sv5L46SelHooked = true;
     const origSel = hooks.onSelectionChange;
     hooks.onSelectionChange = function (surface, drawing) {
+      wireSurface(surface);
       const res = typeof origSel === 'function' ? origSel.apply(this, arguments) : undefined;
       try { renderShapesProps(surface, drawing); } catch (e) { console.warn('[SV5 L4-6] propsbar:', e); }
       return res;
@@ -36988,25 +36947,95 @@ function registerSafe(def) {
   hookUIHooks();
   activateShapesGroup();
 
-  // 6) Eventos globales aislados 100% a MT5 Live (#sv5-mt5live-overlay.sv5-open)
-  if (typeof document !== 'undefined' && !window.__SV5_L46_KEYS_BOUND__) {
-    window.__SV5_L46_KEYS_BOUND__ = true;
+  // 6) Captura global a nivel document (se ejecuta SIEMPRE ANTES que cualquier listener de stageEl/canvas)
+  function isLiveOpen() {
+    const ov = typeof document !== 'undefined' && document.getElementById('sv5-mt5live-overlay');
+    return !!(ov && ov.classList.contains('sv5-open'));
+  }
+
+  function targetInsideStage(inst, target) {
+    return !!(inst && !inst._destroyed && inst.stageEl && target && (inst.stageEl === target || (inst.stageEl.contains && inst.stageEl.contains(target))));
+  }
+
+  if (typeof document !== 'undefined' && !window.__SV5_L46_DOC_BOUND__) {
+    window.__SV5_L46_DOC_BOUND__ = true;
+
     document.addEventListener('mousedown', e => {
       const pop = document.getElementById('sv5-l46-presets-pop');
       if (pop && pop.classList.contains('open') && !pop.contains(e.target) && !(e.target && e.target.closest && e.target.closest('.sv5-l46-btn'))) {
         closePresetsPop();
       }
-    });
+      if (!isLiveOpen()) return;
+      const inst = getActiveSurface();
+      if (!inst || !inst.draft || !isVarAnchorDrawing(inst.draft) || !targetInsideStage(inst, e.target)) return;
+      if (e.target && e.target.closest && e.target.closest(UI_IGNORE)) return;
+
+      // Clic derecho finaliza y suelta cursor (1:1 con TradingView)
+      if (e.button === 2) {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        finishVariableDraft(inst, false);
+        return;
+      }
+      if (e.button !== 0) return;
+
+      const pt = inst._eventToLocal ? inst._eventToLocal(e) : null;
+      if (!pt || (inst._inPlot && !inst._inPlot(pt.x, pt.y))) return;
+
+      // Cierre magnético en shape_polyline al tocar el vértice inicial
+      if (inst.draft.tool === 'shape_polyline' && inst.draft.anchors.length >= 4) {
+        const p0 = inst.toXY ? inst.toXY(inst.draft.anchors[0]) : null;
+        if (p0 && Math.hypot(pt.x - p0.x, pt.y - p0.y) <= 14) {
+          e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+          finishVariableDraft(inst, true);
+          return;
+        }
+      }
+
+      // Doble clic nativo (e.detail >= 2) o 2do clic rápido en el mismo punto -> finalizar y soltar cursor
+      const now = Date.now();
+      const prev = inst._sv5L46LastClick;
+      const isRapidSame = !!(prev && (now - prev.ts) < 400 && Math.hypot(pt.x - prev.x, pt.y - prev.y) <= 14);
+      if ((e.detail >= 2 || isRapidSame) && inst.draft.anchors.length >= 3) {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        finishVariableDraft(inst, false);
+        return;
+      }
+
+      inst._sv5L46LastClick = { ts: now, x: pt.x, y: pt.y };
+    }, true);
+
+    document.addEventListener('dblclick', e => {
+      if (!isLiveOpen()) return;
+      const inst = getActiveSurface();
+      if (!inst || !targetInsideStage(inst, e.target)) return;
+      if (inst.draft && isVarAnchorDrawing(inst.draft)) {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        finishVariableDraft(inst, false);
+        return;
+      }
+      if (inst._sv5L46JustCommittedTs && (Date.now() - inst._sv5L46JustCommittedTs) < 500) {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      }
+    }, true);
+
+    document.addEventListener('contextmenu', e => {
+      if (!isLiveOpen()) return;
+      const inst = getActiveSurface();
+      if (!inst || !targetInsideStage(inst, e.target)) return;
+      if (inst._sv5L46JustCommittedTs && (Date.now() - inst._sv5L46JustCommittedTs) < 500) {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      }
+    }, true);
 
     document.addEventListener('keydown', e => {
-      const ov = document.getElementById('sv5-mt5live-overlay');
-      if (!ov || !ov.classList.contains('sv5-open')) return;
+      if (!isLiveOpen()) return;
       const tag = e.target && e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
 
       if (e.key === 'Escape') { closePresetsPop(); return; }
 
-      const surf = (D.getActiveInstance && D.getActiveInstance()) || (D.getPrimaryInstance && D.getPrimaryInstance());
+      const surf = getActiveSurface();
+      if (surf) wireSurface(surf);
       if (surf && surf.draft && isVarAnchorDrawing(surf.draft)) {
         if (e.key === 'Enter') {
           e.preventDefault(); e.stopPropagation();
