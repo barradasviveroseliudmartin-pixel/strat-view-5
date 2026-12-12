@@ -32159,7 +32159,9 @@ const strategy = {
   }
 
   function registerSafe(def) {
-    if (typeof G2.registerSafe === 'function') return G2.registerSafe(def);
+function registerSafe(def) {
+  try { D.registerTool(def); } catch (e) { console.warn('[SV5 L4-3] registerTool:', def && def.id, e); }
+}
     try { D.registerTool(def); } catch (e) { console.warn('[SV5 L4-3] registerTool:', def && def.id, e); }
   }
 
