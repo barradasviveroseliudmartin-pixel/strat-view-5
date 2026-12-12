@@ -33104,6 +33104,960 @@ function registerSafe(def) {
   if (typeof D.broadcastRender === 'function') D.broadcastRender();
 })();
 </script>
+  <script id="sv5-mt5-live-drawings-g4-harmonics-module">
+/* ============================================================================
+   STRATVIEW-5 · FASE L4 · PASO L4-4 · BLOQUE 1/3
+   GRUPO #4: PATRONES ARMÓNICOS Y CHARTISTAS (6 HERRAMIENTAS) + SHARED G4
+   100% aislado a MT5 Live (#sv5-mt5live-overlay) · 60 FPS HiDPI
+   ============================================================================ */
+(function () {
+  'use strict';
+  if (window.__SV5_L44_G4_HARMONICS_LOADED__) return;
+  window.__SV5_L44_G4_HARMONICS_LOADED__ = true;
+
+  const D = window.SV5MT5LiveDrawings;
+  if (!D || typeof D.registerTool !== 'function') {
+    console.warn('[SV5 L4-4 B1] SV5MT5LiveDrawings no disponible.');
+    return;
+  }
+
+  function registerSafe(def) {
+    try { D.registerTool(def); return true; }
+    catch (err) { console.warn('[SV5 L4-4] registerSafe error:', def && def.id, err); return false; }
+  }
+
+  function hexToRgba(hex, alpha) {
+    const a = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 0.2));
+    if (!hex || typeof hex !== 'string') return `rgba(56,189,248,${a})`;
+    if (hex.startsWith('rgba') || hex.startsWith('rgb')) return hex;
+    let c = hex.replace('#', '').trim();
+    if (c.length === 3) c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2];
+    const n = c.length === 6 ? parseInt(c, 16) : NaN;
+    return Number.isNaN(n) ? `rgba(56,189,248,${a})` : `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
+  function applyDash(ctx, lineStyle, lw) {
+    const w = Math.max(1, lw || 1.5);
+    if (lineStyle === 'dashed') ctx.setLineDash([6 + w, 4 + w * 0.5]);
+    else if (lineStyle === 'dotted') ctx.setLineDash([w, 3 + w]);
+    else ctx.setLineDash([]);
+  }
+
+  function plotBounds(h) {
+    const left = Number.isFinite(h?.plotLeft) ? h.plotLeft : 0;
+    const width = Number.isFinite(h?.plotW) ? h.plotW : 800;
+    const height = Number.isFinite(h?.plotH) ? h.plotH : 450;
+    return { left, top: 0, width, height, right: left + width, bottom: height };
+  }
+
+  function getStyle(d, defaults, h) {
+    const st = Object.assign({}, defaults || {}, d?.style || {});
+    if (h?.isEraserHover) st.color = '#ef4444';
+    return st;
+  }
+
+  function distToSeg(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+    if (l2 < 1e-6) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / l2));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function pointInPoly(px, py, pts) {
+    if (!pts || pts.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-9) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function ptsFromAnchors(d, h) {
+    const out = [], arr = d?.anchors || [];
+    for (let i = 0; i < arr.length; i++) {
+      const xy = h?.toXY ? h.toXY(arr[i]) : null;
+      if (!xy || !Number.isFinite(xy.x) || !Number.isFinite(xy.y)) return null;
+      out.push({ x: xy.x, y: xy.y, price: Number(arr[i].price), time: Number(arr[i].time) });
+    }
+    return out;
+  }
+
+  function safeRatio(num, den) {
+    const a = Math.abs(num), b = Math.abs(den);
+    return (Number.isFinite(a) && Number.isFinite(b) && b >= 1e-12) ? (a / b) : null;
+  }
+
+  function fmtPrice(v, digits) {
+    const dg = Number.isFinite(digits) ? Math.max(0, Math.min(8, digits)) : 5;
+    return Number.isFinite(v) ? v.toFixed(dg) : '';
+  }
+
+  function drawRoundRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r || 4, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, rad);
+    else {
+      ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+      ctx.lineTo(x + w, y + h - rad); ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+      ctx.lineTo(x + rad, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+      ctx.lineTo(x, y + rad); ctx.quadraticCurveTo(x, y, x + rad, y); ctx.closePath();
+    }
+  }
+
+  function drawBadge(ctx, cx, cy, text, bg, fg, border, fontSize) {
+    if (!text) return;
+    ctx.save();
+    ctx.font = `600 ${fontSize || 10.5}px Inter, system-ui, sans-serif`;
+    const h = (fontSize || 10.5) + 7, w = Math.max(18, ctx.measureText(text).width + 12);
+    drawRoundRect(ctx, cx - w / 2, cy - h / 2, w, h, 4);
+    ctx.fillStyle = bg || 'rgba(15, 23, 42, 0.9)'; ctx.fill();
+    if (border) { ctx.strokeStyle = border; ctx.lineWidth = 1; ctx.stroke(); }
+    ctx.fillStyle = fg || '#f8fafc'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx, cy + 0.5);
+    ctx.restore();
+  }
+
+  function vertexOffsetDir(pts, idx) {
+    const cur = pts[idx], prev = idx > 0 ? pts[idx - 1] : null, next = idx < pts.length - 1 ? pts[idx + 1] : null;
+    if (prev && next) return cur.y <= (prev.y + next.y) / 2 ? -1 : 1;
+    if (prev) return cur.y <= prev.y ? -1 : 1;
+    if (next) return cur.y <= next.y ? -1 : 1;
+    return -1;
+  }
+
+  function drawVertexTag(ctx, pts, idx, label, color, fontSize) {
+    const p = pts[idx];
+    if (!p || !label) return;
+    drawBadge(ctx, p.x, p.y + vertexOffsetDir(pts, idx) * 16, label, 'rgba(11, 18, 32, 0.92)', '#f8fafc', color || '#38bdf8', fontSize || 10.5);
+  }
+
+  function isClassicFib(r) {
+    if (!Number.isFinite(r)) return false;
+    const t = [0.382, 0.5, 0.618, 0.707, 0.786, 0.886, 1.0, 1.13, 1.272, 1.414, 1.618, 2.0, 2.24, 2.618, 3.618];
+    for (let i = 0; i < t.length; i++) if (Math.abs(r - t[i]) <= Math.max(0.025, t[i] * 0.035)) return true;
+    return false;
+  }
+
+  function drawDiagonalRatio(ctx, p1, p2, ratio, color, prefix) {
+    if (!p1 || !p2) return;
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(color, 0.72); ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+    ctx.setLineDash([]);
+    if (Number.isFinite(ratio)) {
+      const hit = isClassicFib(ratio);
+      drawBadge(
+        ctx, (p1.x + p2.x) / 2, (p1.y + p2.y) / 2, (prefix ? prefix + ' ' : '') + ratio.toFixed(3),
+        hit ? 'rgba(16, 42, 34, 0.94)' : 'rgba(15, 23, 42, 0.86)',
+        hit ? '#34d399' : '#e2e8f0', hit ? '#10b981' : hexToRgba(color, 0.65), 10
+      );
+    }
+    ctx.restore();
+  }
+
+  function inRng(v, lo, hi) { return Number.isFinite(v) && v >= lo && v <= hi; }
+
+  function detectXABCDPattern(rB, rC, rD_BC, rD_XA) {
+    if (!Number.isFinite(rB) || !Number.isFinite(rC) || !Number.isFinite(rD_XA)) return null;
+    if (inRng(rB, 0.56, 0.67) && inRng(rC, 0.35, 0.92) && inRng(rD_XA, 0.74, 0.83)) return 'GARTLEY';
+    if (inRng(rB, 0.35, 0.55) && inRng(rC, 0.35, 0.92) && inRng(rD_XA, 0.84, 0.93)) return 'BAT';
+    if (inRng(rB, 0.34, 0.42) && inRng(rC, 0.35, 0.92) && inRng(rD_XA, 1.08, 1.18)) return 'ALT BAT';
+    if (inRng(rB, 0.74, 0.83) && inRng(rC, 0.35, 0.92) && inRng(rD_XA, 1.22, 1.66)) return 'BUTTERFLY';
+    if (inRng(rB, 0.35, 0.65) && inRng(rC, 0.35, 0.92) && inRng(rD_XA, 1.54, 1.70)) return 'CRAB';
+    if (inRng(rB, 0.84, 0.93) && inRng(rC, 0.35, 0.92) && inRng(rD_XA, 1.54, 1.70)) return 'DEEP CRAB';
+    if (inRng(rC, 1.10, 1.65) && (inRng(rD_XA, 0.84, 0.93) || inRng(rD_XA, 1.08, 1.18))) return 'SHARK';
+    if (inRng(rB, 1.10, 1.65) && inRng(rC, 1.55, 2.30) && inRng(rD_BC, 0.46, 0.54)) return '5-0';
+    return null;
+  }
+
+  function strokePolyline(ctx, pts, st) {
+    if (!pts || pts.length < 2) return;
+    ctx.save();
+    ctx.strokeStyle = st.color; ctx.lineWidth = st.lineWidth || 2; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    applyDash(ctx, st.lineStyle, st.lineWidth);
+    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke(); ctx.restore();
+  }
+
+  function fillPoly(ctx, pts, fillColor, opacity) {
+    if (!pts || pts.length < 3 || !(opacity > 0)) return;
+    ctx.save(); ctx.fillStyle = hexToRgba(fillColor, opacity);
+    ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.closePath(); ctx.fill(); ctx.restore();
+  }
+
+  function hitTestPolylineAndPolys(px, py, pts, polys, tol) {
+    const t = tol || 7;
+    for (let i = 0; i < pts.length - 1; i++) if (distToSeg(px, py, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= t) return true;
+    if (polys) for (let k = 0; k < polys.length; k++) if (pointInPoly(px, py, polys[k])) return true;
+    return false;
+  }
+
+  const G4 = {
+    registerSafe, hexToRgba, applyDash, plotBounds, getStyle, distToSeg, pointInPoly,
+    ptsFromAnchors, safeRatio, fmtPrice, drawRoundRect, drawBadge, vertexOffsetDir,
+    drawVertexTag, isClassicFib, drawDiagonalRatio, detectXABCDPattern,
+    strokePolyline, fillPoly, hitTestPolylineAndPolys,
+    ELLIOTT_DEGREES: [
+      { id: 'grand_supercycle', label: 'Grand Supercycle ((I))', imp: ['((I))', '((II))', '((III))', '((IV))', '((V))'], cor: ['((A))', '((B))', '((C))', '((D))', '((E))'], wxy: ['((W))', '((X))', '((Y))', '((X))', '((Z))'] },
+      { id: 'supercycle',       label: 'Supercycle (I)',         imp: ['(I)', '(II)', '(III)', '(IV)', '(V)'],           cor: ['(A)', '(B)', '(C)', '(D)', '(E)'],           wxy: ['(W)', '(X)', '(Y)', '(X)', '(Z)'] },
+      { id: 'cycle',            label: 'Cycle I',                imp: ['I', 'II', 'III', 'IV', 'V'],                     cor: ['A', 'B', 'C', 'D', 'E'],                     wxy: ['W', 'X', 'Y', 'X', 'Z'] },
+      { id: 'primary',          label: 'Primary [1]',            imp: ['[1]', '[2]', '[3]', '[4]', '[5]'],               cor: ['[A]', '[B]', '[C]', '[D]', '[E]'],           wxy: ['[W]', '[X]', '[Y]', '[X]', '[Z]'] },
+      { id: 'intermediate',     label: 'Intermediate (1)',       imp: ['(1)', '(2)', '(3)', '(4)', '(5)'],               cor: ['(A)', '(B)', '(C)', '(D)', '(E)'],           wxy: ['(W)', '(X)', '(Y)', '(X)', '(Z)'] },
+      { id: 'minor',            label: 'Minor 1',                imp: ['1', '2', '3', '4', '5'],                         cor: ['A', 'B', 'C', 'D', 'E'],                     wxy: ['W', 'X', 'Y', 'X', 'Z'] },
+      { id: 'minute',           label: 'Minute (i)',             imp: ['(i)', '(ii)', '(iii)', '(iv)', '(v)'],           cor: ['(a)', '(b)', '(c)', '(d)', '(e)'],           wxy: ['(w)', '(x)', '(y)', '(x)', '(z)'] },
+      { id: 'minuette',         label: 'Minuette i',             imp: ['i', 'ii', 'iii', 'iv', 'v'],                     cor: ['a', 'b', 'c', 'd', 'e'],                     wxy: ['w', 'x', 'y', 'x', 'z'] },
+      { id: 'subminuette',      label: 'Subminuette ①',          imp: ['①', '②', '③', '④', '⑤'],                        cor: ['ⓐ', 'ⓑ', 'ⓒ', 'ⓓ', 'ⓔ'],                   wxy: ['ⓦ', 'ⓧ', 'ⓨ', 'ⓧ', 'ⓩ'] }
+    ]
+  };
+  window.__SV5_L44_G4_SHARED__ = G4;
+
+  /* 1. PATRÓN XABCD (5 anclas · Detector Armónico Automático) */
+  const XABCD_DEF = { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.16, showRatios: true };
+  registerSafe({
+    id: 'pat_xabcd', group: 'patterns', kind: 'drawing', name: 'Patrón XABCD',
+    anchorsCount: 5, supportsFill: true, supportsExtend: false, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><polygon points="3,17 8,6 12,13" fill="currentColor" opacity="0.22"/><polygon points="12,13 16,7 21,16" fill="currentColor" opacity="0.22"/><polyline points="3,17 8,6 12,13 16,7 21,16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="3" cy="17" r="1.4" fill="currentColor"/><circle cx="8" cy="6" r="1.4" fill="currentColor"/><circle cx="12" cy="13" r="1.4" fill="currentColor"/><circle cx="16" cy="7" r="1.4" fill="currentColor"/><circle cx="21" cy="16" r="1.4" fill="currentColor"/></svg>',
+    defaultStyle: XABCD_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, XABCD_DEF, h), fc = st.fillColor || st.color, fo = st.fillOpacity ?? 0.16, showR = st.showRatios !== false;
+      if (pts.length >= 3) fillPoly(ctx, [pts[0], pts[1], pts[2]], fc, fo);
+      if (pts.length >= 5) fillPoly(ctx, [pts[2], pts[3], pts[4]], fc, fo);
+      strokePolyline(ctx, pts, st);
+      let rB = null, rC = null, rD_BC = null, rD_XA = null;
+      if (pts.length >= 3) { rB = safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price); if (showR) drawDiagonalRatio(ctx, pts[0], pts[2], rB, st.color); }
+      if (pts.length >= 4) { rC = safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price); if (showR) drawDiagonalRatio(ctx, pts[1], pts[3], rC, st.color); }
+      if (pts.length >= 5) {
+        rD_BC = safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[2].price);
+        rD_XA = safeRatio(pts[4].price - pts[1].price, pts[1].price - pts[0].price);
+        if (showR) { drawDiagonalRatio(ctx, pts[2], pts[4], rD_BC, st.color); drawDiagonalRatio(ctx, pts[0], pts[4], rD_XA, '#f59e0b', 'XA'); }
+        const detected = detectXABCDPattern(rB, rC, rD_BC, rD_XA);
+        if (showR && detected) {
+          const bull = pts[4].price < pts[3].price, dir = vertexOffsetDir(pts, 4);
+          drawBadge(ctx, pts[4].x, pts[4].y + dir * 34, `${bull ? '▲' : '▼'} ${detected}`, bull ? 'rgba(13,46,38,0.95)' : 'rgba(58,18,24,0.95)', bull ? '#34d399' : '#f87171', bull ? '#10b981' : '#ef4444', 10);
+        }
+      }
+      ['X', 'A', 'B', 'C', 'D'].forEach((t, i) => { if (i < pts.length) drawVertexTag(ctx, pts, i, t, st.color); });
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const polys = [];
+      if (pts.length >= 3) polys.push([pts[0], pts[1], pts[2]]);
+      if (pts.length >= 5) polys.push([pts[2], pts[3], pts[4]]);
+      return hitTestPolylineAndPolys(px, py, pts, polys, 7) || (pts.length >= 5 && distToSeg(px, py, pts[0].x, pts[0].y, pts[4].x, pts[4].y) <= 6);
+    }
+  });
+
+  /* 2. PATRÓN CYPHER (5 anclas · XAB + XCD con D/XC = 0.786) */
+  const CYPHER_DEF = { color: '#a855f7', lineWidth: 2, lineStyle: 'solid', fillColor: '#a855f7', fillOpacity: 0.16, showRatios: true };
+  registerSafe({
+    id: 'pat_cypher', group: 'patterns', kind: 'drawing', name: 'Patrón Cypher',
+    anchorsCount: 5, supportsFill: true, supportsExtend: false, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><polygon points="3,16 8,7 12,13" fill="currentColor" opacity="0.2"/><polygon points="3,16 16,4 21,15" fill="currentColor" opacity="0.16"/><polyline points="3,16 8,7 12,13 16,4 21,15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><line x1="3" y1="16" x2="16" y2="4" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5,2"/></svg>',
+    defaultStyle: CYPHER_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, CYPHER_DEF, h), fc = st.fillColor || st.color, fo = st.fillOpacity ?? 0.16, showR = st.showRatios !== false;
+      if (pts.length >= 3) fillPoly(ctx, [pts[0], pts[1], pts[2]], fc, fo);
+      if (pts.length >= 5) fillPoly(ctx, [pts[0], pts[3], pts[4]], fc, fo * 0.85);
+      strokePolyline(ctx, pts, st);
+      let rB = null, rC = null, rD_XC = null;
+      if (pts.length >= 3) { rB = safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price); if (showR) drawDiagonalRatio(ctx, pts[0], pts[2], rB, st.color); }
+      if (pts.length >= 4) { rC = safeRatio(pts[3].price - pts[0].price, pts[1].price - pts[0].price); if (showR) drawDiagonalRatio(ctx, pts[0], pts[3], rC, st.color, 'XC'); }
+      if (pts.length >= 5) {
+        rD_XC = safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[0].price);
+        if (showR) {
+          drawDiagonalRatio(ctx, pts[0], pts[4], rD_XC, '#f59e0b', 'D/XC');
+          if (inRng(rB, 0.35, 0.65) && inRng(rC, 1.13, 1.48) && inRng(rD_XC, 0.74, 0.83)) {
+            drawBadge(ctx, pts[4].x, pts[4].y + vertexOffsetDir(pts, 4) * 34, '✓ CYPHER 0.786', 'rgba(38,20,62,0.95)', '#d8b4fe', '#a855f7', 10);
+          }
+        }
+      }
+      ['X', 'A', 'B', 'C', 'D'].forEach((t, i) => { if (i < pts.length) drawVertexTag(ctx, pts, i, t, st.color); });
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const polys = [];
+      if (pts.length >= 3) polys.push([pts[0], pts[1], pts[2]]);
+      if (pts.length >= 5) polys.push([pts[0], pts[3], pts[4]]);
+      return hitTestPolylineAndPolys(px, py, pts, polys, 7);
+    }
+  });
+
+  /* 3. PATRÓN ABCD (4 anclas · Simetría CD/AB y Ratios Fib) */
+  const ABCD_DEF = { color: '#22c55e', lineWidth: 2, lineStyle: 'solid', fillColor: '#22c55e', fillOpacity: 0.12, showRatios: true };
+  registerSafe({
+    id: 'pat_abcd', group: 'patterns', kind: 'drawing', name: 'Patrón ABCD',
+    anchorsCount: 4, supportsFill: true, supportsExtend: false, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><polyline points="3,17 9,7 15,15 21,5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><line x1="3" y1="17" x2="15" y2="15" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5,2"/><line x1="9" y1="7" x2="21" y2="5" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5,2"/><circle cx="3" cy="17" r="1.5" fill="currentColor"/><circle cx="9" cy="7" r="1.5" fill="currentColor"/><circle cx="15" cy="15" r="1.5" fill="currentColor"/><circle cx="21" cy="5" r="1.5" fill="currentColor"/></svg>',
+    defaultStyle: ABCD_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, ABCD_DEF, h), showR = st.showRatios !== false;
+      if (pts.length >= 4) fillPoly(ctx, [pts[0], pts[1], pts[3], pts[2]], st.fillColor || st.color, st.fillOpacity ?? 0.12);
+      strokePolyline(ctx, pts, st);
+      if (pts.length >= 3 && showR) drawDiagonalRatio(ctx, pts[0], pts[2], safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price), st.color);
+      if (pts.length >= 4 && showR) {
+        drawDiagonalRatio(ctx, pts[1], pts[3], safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price), st.color);
+        const sym = safeRatio(pts[3].price - pts[2].price, pts[1].price - pts[0].price);
+        if (Number.isFinite(sym)) drawBadge(ctx, pts[3].x, pts[3].y + vertexOffsetDir(pts, 3) * 34, `CD/AB ${sym.toFixed(2)}`, 'rgba(15,23,42,0.92)', '#86efac', st.color, 10);
+      }
+      ['A', 'B', 'C', 'D'].forEach((t, i) => { if (i < pts.length) drawVertexTag(ctx, pts, i, t, st.color); });
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      return hitTestPolylineAndPolys(px, py, pts, pts.length >= 4 ? [[pts[0], pts[1], pts[3], pts[2]]] : null, 7);
+    }
+  });
+
+  /* 4. PATRÓN TRIÁNGULO (4 anclas A-B-C-D) */
+  const TRI_DEF = { color: '#f59e0b', lineWidth: 2, lineStyle: 'solid', fillColor: '#f59e0b', fillOpacity: 0.14, showRatios: true };
+  registerSafe({
+    id: 'pat_triangle', group: 'patterns', kind: 'drawing', name: 'Patrón Triángulo',
+    anchorsCount: 4, supportsFill: true, supportsExtend: false, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><polygon points="3,5 21,10 15,17 7,19" fill="currentColor" opacity="0.2"/><polyline points="3,5 7,19 15,9 21,14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><line x1="3" y1="5" x2="21" y2="14" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5,2"/></svg>',
+    defaultStyle: TRI_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, TRI_DEF, h), showR = st.showRatios !== false;
+      if (pts.length >= 4) fillPoly(ctx, [pts[0], pts[2], pts[3], pts[1]], st.fillColor || st.color, st.fillOpacity ?? 0.14);
+      else if (pts.length === 3) fillPoly(ctx, pts, st.fillColor || st.color, st.fillOpacity ?? 0.14);
+      strokePolyline(ctx, pts, st);
+      if (pts.length >= 3) drawDiagonalRatio(ctx, pts[0], pts[2], showR ? safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price) : null, st.color);
+      if (pts.length >= 4) drawDiagonalRatio(ctx, pts[1], pts[3], showR ? safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price) : null, st.color);
+      ['A', 'B', 'C', 'D'].forEach((t, i) => { if (i < pts.length) drawVertexTag(ctx, pts, i, t, st.color); });
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const polys = pts.length >= 4 ? [[pts[0], pts[2], pts[3], pts[1]]] : (pts.length === 3 ? [pts] : null);
+      return hitTestPolylineAndPolys(px, py, pts, polys, 7);
+    }
+  });
+
+  /* 5. PATRÓN TRES IMPULSOS / THREE DRIVES (6 anclas: 0-1-A-2-B-3) */
+  const DRIVES_DEF = { color: '#ec4899', lineWidth: 2, lineStyle: 'solid', fillColor: '#ec4899', fillOpacity: 0.14, showRatios: true };
+  registerSafe({
+    id: 'pat_three_drives', group: 'patterns', kind: 'drawing', name: 'Patrón Tres Impulsos',
+    anchorsCount: 6, supportsFill: true, supportsExtend: false, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><polyline points="2,18 6,11 9,15 13,8 16,12 21,5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6" cy="11" r="1.4" fill="currentColor"/><circle cx="13" cy="8" r="1.4" fill="currentColor"/><circle cx="21" cy="5" r="1.4" fill="currentColor"/></svg>',
+    defaultStyle: DRIVES_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, DRIVES_DEF, h), fc = st.fillColor || st.color, fo = st.fillOpacity ?? 0.14, showR = st.showRatios !== false;
+      if (pts.length >= 3) fillPoly(ctx, [pts[0], pts[1], pts[2]], fc, fo);
+      if (pts.length >= 5) fillPoly(ctx, [pts[2], pts[3], pts[4]], fc, fo);
+      if (pts.length >= 6) fillPoly(ctx, [pts[3], pts[4], pts[5]], fc, fo);
+      strokePolyline(ctx, pts, st);
+      if (showR) {
+        if (pts.length >= 3) drawDiagonalRatio(ctx, pts[0], pts[2], safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price), st.color);
+        if (pts.length >= 4) drawDiagonalRatio(ctx, pts[1], pts[3], safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price), st.color);
+        if (pts.length >= 5) drawDiagonalRatio(ctx, pts[2], pts[4], safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[2].price), st.color);
+        if (pts.length >= 6) drawDiagonalRatio(ctx, pts[3], pts[5], safeRatio(pts[5].price - pts[4].price, pts[4].price - pts[3].price), '#f59e0b');
+      }
+      ['0', '1', 'A', '2', 'B', '3'].forEach((t, i) => { if (i < pts.length) drawVertexTag(ctx, pts, i, t, st.color); });
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const polys = [];
+      if (pts.length >= 3) polys.push([pts[0], pts[1], pts[2]]);
+      if (pts.length >= 5) polys.push([pts[2], pts[3], pts[4]]);
+      if (pts.length >= 6) polys.push([pts[3], pts[4], pts[5]]);
+      return hitTestPolylineAndPolys(px, py, pts, polys, 7);
+    }
+  });
+
+  /* 6. HOMBRO-CABEZA-HOMBRO / HCH + INVERTIDO (7 anclas + Neckline + Target 1:1) */
+  const HS_DEF = { color: '#14b8a6', lineWidth: 2, lineStyle: 'solid', fillColor: '#14b8a6', fillOpacity: 0.15, showRatios: true, extendRight: true };
+  registerSafe({
+    id: 'pat_head_shoulders', group: 'patterns', kind: 'drawing', name: 'Hombro-Cabeza-Hombro',
+    anchorsCount: 7, supportsFill: true, supportsExtend: true, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><polyline points="2,18 6,11 9,15 12,5 15,15 18,11 22,18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><line x1="2" y1="15" x2="22" y2="15" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5,2"/></svg>',
+    defaultStyle: HS_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, HS_DEF, h), fc = st.fillColor || st.color, fo = st.fillOpacity ?? 0.15;
+      if (pts.length >= 3) fillPoly(ctx, [pts[0], pts[1], pts[2]], fc, fo);
+      if (pts.length >= 5) fillPoly(ctx, [pts[2], pts[3], pts[4]], fc, fo * 1.25);
+      if (pts.length >= 7) fillPoly(ctx, [pts[4], pts[5], pts[6]], fc, fo);
+      strokePolyline(ctx, pts, st);
+      if (pts.length >= 5) {
+        const n1 = pts[2], n2 = pts[4], b = plotBounds(h), dx = n2.x - n1.x;
+        const slope = Math.abs(dx) > 1e-3 ? (n2.y - n1.y) / dx : 0;
+        const xStart = Math.min(pts[0].x, n1.x), xEnd = st.extendRight !== false ? b.right : Math.max(pts[pts.length - 1].x, n2.x);
+        ctx.save();
+        ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.6; ctx.setLineDash([6, 4]);
+        ctx.beginPath(); ctx.moveTo(xStart, n1.y + slope * (xStart - n1.x)); ctx.lineTo(xEnd, n1.y + slope * (xEnd - n1.x)); ctx.stroke();
+        if (st.showRatios !== false) {
+          const head = pts[3], yNH = n1.y + slope * (head.x - n1.x);
+          const pSlope = Math.abs(dx) > 1e-3 ? (n2.price - n1.price) / dx : 0;
+          const hPrice = head.price - (n1.price + pSlope * (head.x - n1.x)), hPx = yNH - head.y;
+          ctx.strokeStyle = hexToRgba('#f59e0b', 0.75); ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(head.x, head.y); ctx.lineTo(head.x, yNH); ctx.stroke();
+          if (pts.length >= 7) {
+            const brk = pts[6], yNB = n1.y + slope * (brk.x - n1.x), tgtY = yNB + hPx;
+            const tgtPrice = (n1.price + pSlope * (brk.x - n1.x)) - hPrice, isInv = hPrice < 0, col = isInv ? '#10b981' : '#ef4444';
+            ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(brk.x, yNB); ctx.lineTo(brk.x, tgtY); ctx.stroke();
+            ctx.setLineDash([]); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(brk.x - 10, tgtY); ctx.lineTo(brk.x + 10, tgtY); ctx.stroke();
+            drawBadge(ctx, brk.x, tgtY + (isInv ? -14 : 14), `${isInv ? 'HCH Inv ▲' : 'HCH ▼'} ${fmtPrice(tgtPrice, h?.digits)}`, isInv ? 'rgba(13,46,38,0.95)' : 'rgba(58,18,24,0.95)', isInv ? '#34d399' : '#fca5a5', col, 10);
+          }
+        }
+        ctx.restore();
+      }
+      ['', 'Hombro Izq', '', 'Cabeza', '', 'Hombro Der', ''].forEach((t, i) => { if (t && i < pts.length) drawVertexTag(ctx, pts, i, t, st.color, 10); });
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const polys = [];
+      if (pts.length >= 3) polys.push([pts[0], pts[1], pts[2]]);
+      if (pts.length >= 5) polys.push([pts[2], pts[3], pts[4]]);
+      if (pts.length >= 7) polys.push([pts[4], pts[5], pts[6]]);
+      if (hitTestPolylineAndPolys(px, py, pts, polys, 7)) return true;
+      if (pts.length >= 5) {
+        const n1 = pts[2], n2 = pts[4], b = plotBounds(h), dx = n2.x - n1.x;
+        const slope = Math.abs(dx) > 1e-3 ? (n2.y - n1.y) / dx : 0;
+        const xEnd = d?.style?.extendRight !== false ? b.right : Math.max(pts[pts.length - 1].x, n2.x);
+        if (distToSeg(px, py, n1.x, n1.y, xEnd, n1.y + slope * (xEnd - n1.x)) <= 7) return true;
+      }
+      return false;
+    }
+  });
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g4-elliott-cycles-module">
+/* ============================================================================
+   STRATVIEW-5 · FASE L4 · PASO L4-4 · BLOQUE 2/3
+   GRUPO #4: ONDAS DE ELLIOTT (5) Y CICLOS DE TIEMPO (3) — 8 HERRAMIENTAS
+   100% aislado a MT5 Live (#sv5-mt5live-overlay) · 60 FPS HiDPI
+   ============================================================================ */
+(function () {
+  'use strict';
+  if (window.__SV5_L44_G4_ELLIOTT_CYCLES_LOADED__) return;
+  window.__SV5_L44_G4_ELLIOTT_CYCLES_LOADED__ = true;
+
+  const G4 = window.__SV5_L44_G4_SHARED__;
+  if (!G4 || typeof G4.registerSafe !== 'function') {
+    console.warn('[SV5 L4-4 B2] __SV5_L44_G4_SHARED__ no disponible.');
+    return;
+  }
+
+  const {
+    registerSafe, hexToRgba, applyDash, plotBounds, getStyle, distToSeg,
+    ptsFromAnchors, safeRatio, drawBadge, vertexOffsetDir, strokePolyline,
+    fillPoly, hitTestPolylineAndPolys, ELLIOTT_DEGREES
+  } = G4;
+
+  function getDegreeObj(id) {
+    return ELLIOTT_DEGREES.find(x => x.id === id) || ELLIOTT_DEGREES[4];
+  }
+
+  function validateElliottImpulse(pts) {
+    if (!pts || pts.length < 4) return [];
+    const warns = [];
+    const up = pts[1].price > pts[0].price;
+    const p0 = pts[0].price, p1 = pts[1].price, p2 = pts[2].price;
+    if ((up && p2 <= p0) || (!up && p2 >= p0)) warns.push('W2 supera 0');
+    if (pts.length >= 6) {
+      const w1 = Math.abs(pts[1].price - pts[0].price);
+      const w3 = Math.abs(pts[3].price - pts[2].price);
+      const w5 = Math.abs(pts[5].price - pts[4].price);
+      if (w3 < w1 && w3 < w5) warns.push('W3 es la más corta');
+    }
+    if (pts.length >= 5) {
+      const p4 = pts[4].price;
+      if ((up && p4 <= p1) || (!up && p4 >= p1)) warns.push('W4 solapa W1');
+    }
+    return warns;
+  }
+
+  function drawElliottWave(ctx, d, h, cfg) {
+    const pts = ptsFromAnchors(d, h);
+    if (!pts || pts.length < 2) return;
+    const st = getStyle(d, cfg.defaults, h);
+
+    if (cfg.triangleGuide && pts.length >= 4) {
+      const triPoly = pts.length >= 6 ? [pts[1], pts[3], pts[5], pts[4], pts[2]] : (pts.length >= 5 ? [pts[1], pts[3], pts[4], pts[2]] : null);
+      if (triPoly) fillPoly(ctx, triPoly, st.fillColor || st.color, st.fillOpacity ?? 0.1);
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(st.color, 0.72);
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pts[1].x, pts[1].y);
+      ctx.lineTo(pts[3].x, pts[3].y);
+      if (pts.length >= 6) ctx.lineTo(pts[5].x, pts[5].y);
+      if (pts.length >= 5) {
+        ctx.moveTo(pts[2].x, pts[2].y);
+        ctx.lineTo(pts[4].x, pts[4].y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    strokePolyline(ctx, pts, st);
+
+    const deg = getDegreeObj(st.degree);
+    const labels = deg[cfg.labelKey] || deg.imp;
+    const showRatios = st.showRatios === true;
+    const showRules = st.showRules !== false;
+
+    for (let i = 1; i < pts.length && i <= labels.length; i++) {
+      const p = pts[i];
+      const dir = vertexOffsetDir(pts, i);
+      let txt = labels[i - 1];
+      if (showRatios && i >= 2) {
+        const refIdx = cfg.ratioMode === 'impulse' && i === 3 ? 0 : (i - 2);
+        const r = safeRatio(p.price - pts[i - 1].price, pts[refIdx + 1].price - pts[refIdx].price);
+        if (Number.isFinite(r)) txt += ` ${r.toFixed(2)}`;
+      }
+      drawBadge(ctx, p.x, p.y + dir * 16, txt, 'rgba(11, 18, 32, 0.92)', '#f8fafc', st.color, 10.5);
+    }
+
+    if (cfg.validateImpulse && showRules && pts.length >= 4) {
+      const warns = validateElliottImpulse(pts);
+      if (warns.length) {
+        const last = pts[pts.length - 1];
+        const dir = vertexOffsetDir(pts, pts.length - 1);
+        drawBadge(ctx, last.x, last.y + dir * 35, `⚠ ${warns[0]}`, 'rgba(58, 38, 10, 0.95)', '#fde68a', '#f59e0b', 9.5);
+      }
+    }
+  }
+
+  function makeElliottTool(cfg) {
+    registerSafe({
+      id: cfg.id, group: 'patterns', kind: 'drawing', name: cfg.name,
+      anchorsCount: cfg.anchorsCount, supportsFill: !!cfg.triangleGuide, supportsExtend: false, supportsText: false,
+      icon: cfg.icon, defaultStyle: cfg.defaults,
+      draw(ctx, d, h) { drawElliottWave(ctx, d, h, cfg); },
+      hitTest(px, py, d, h) {
+        const pts = ptsFromAnchors(d, h);
+        if (!pts || pts.length < 2) return false;
+        const polys = cfg.triangleGuide && pts.length >= 5
+          ? [pts.length >= 6 ? [pts[1], pts[3], pts[5], pts[4], pts[2]] : [pts[1], pts[3], pts[4], pts[2]]]
+          : null;
+        return hitTestPolylineAndPolys(px, py, pts, polys, 7);
+      }
+    });
+  }
+
+  /* 7-11. ONDAS DE ELLIOTT (5 HERRAMIENTAS) */
+  makeElliottTool({
+    id: 'ew_impulse', name: 'Onda de Impulso Elliott (12345)', anchorsCount: 6, labelKey: 'imp',
+    ratioMode: 'impulse', validateImpulse: true,
+    defaults: { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', degree: 'intermediate', showRatios: false, showRules: true },
+    icon: '<svg viewBox="0 0 24 24"><polyline points="2,18 6,10 9,14 14,5 17,11 22,4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><text x="12" y="21" font-size="7" fill="currentColor" font-family="sans-serif" text-anchor="middle" font-weight="700">12345</text></svg>'
+  });
+
+  makeElliottTool({
+    id: 'ew_correction', name: 'Onda de Corrección Elliott (ABC)', anchorsCount: 4, labelKey: 'cor',
+    defaults: { color: '#f97316', lineWidth: 2, lineStyle: 'solid', degree: 'intermediate', showRatios: false },
+    icon: '<svg viewBox="0 0 24 24"><polyline points="3,6 9,15 15,9 21,18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><text x="12" y="22" font-size="7.5" fill="currentColor" font-family="sans-serif" text-anchor="middle" font-weight="700">ABC</text></svg>'
+  });
+
+  makeElliottTool({
+    id: 'ew_triangle', name: 'Onda Triángulo Elliott (ABCDE)', anchorsCount: 6, labelKey: 'cor',
+    triangleGuide: true,
+    defaults: { color: '#eab308', lineWidth: 1.9, lineStyle: 'solid', fillColor: '#eab308', fillOpacity: 0.1, degree: 'intermediate', showRatios: false },
+    icon: '<svg viewBox="0 0 24 24"><polyline points="2,18 6,5 10,16 14,8 18,14 22,10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><line x1="6" y1="5" x2="22" y2="10" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2,2"/><line x1="10" y1="16" x2="18" y2="14" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2,2"/></svg>'
+  });
+
+  makeElliottTool({
+    id: 'ew_double_combo', name: 'Onda Doble Combinación (WXY)', anchorsCount: 4, labelKey: 'wxy',
+    defaults: { color: '#c084fc', lineWidth: 2, lineStyle: 'solid', degree: 'intermediate', showRatios: false },
+    icon: '<svg viewBox="0 0 24 24"><polyline points="3,7 9,16 15,10 21,18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><text x="12" y="22" font-size="7" fill="currentColor" font-family="sans-serif" text-anchor="middle" font-weight="700">WXY</text></svg>'
+  });
+
+  makeElliottTool({
+    id: 'ew_triple_combo', name: 'Onda Triple Combinación (WXYXZ)', anchorsCount: 6, labelKey: 'wxy',
+    defaults: { color: '#f43f5e', lineWidth: 2, lineStyle: 'solid', degree: 'intermediate', showRatios: false },
+    icon: '<svg viewBox="0 0 24 24"><polyline points="2,6 6,14 10,9 14,16 18,11 22,18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><text x="12" y="22" font-size="6.5" fill="currentColor" font-family="sans-serif" text-anchor="middle" font-weight="700">WXYXZ</text></svg>'
+  });
+
+  /* 12. LÍNEAS CÍCLICAS (2 anclas · Repetición periódica acotada a 60 FPS) */
+  const CYC_LINE_DEF = { color: '#06b6d4', lineWidth: 1.5, lineStyle: 'solid', extendLeft: true, showLabels: true };
+  registerSafe({
+    id: 'cyc_lines', group: 'patterns', kind: 'drawing', name: 'Líneas Cíclicas',
+    anchorsCount: 2, supportsFill: false, supportsExtend: true, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><line x1="4" y1="3" x2="4" y2="21" stroke="currentColor" stroke-width="1.8"/><line x1="10" y1="3" x2="10" y2="21" stroke="currentColor" stroke-width="1.8"/><line x1="16" y1="3" x2="16" y2="21" stroke="currentColor" stroke-width="1.8"/><line x1="22" y1="3" x2="22" y2="21" stroke="currentColor" stroke-width="1.4" opacity="0.65"/><circle cx="4" cy="12" r="1.8" fill="currentColor"/><circle cx="10" cy="12" r="1.8" fill="currentColor"/></svg>',
+    defaultStyle: CYC_LINE_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, CYC_LINE_DEF, h), b = plotBounds(h);
+      const p0 = pts[0], p1 = pts[1], x0 = Math.min(p0.x, p1.x), step = Math.abs(p1.x - p0.x);
+
+      ctx.save();
+      ctx.strokeStyle = st.color; ctx.lineWidth = st.lineWidth || 1.5;
+      applyDash(ctx, st.lineStyle, st.lineWidth);
+
+      if (step < 3) {
+        ctx.beginPath(); ctx.moveTo(p0.x, b.top); ctx.lineTo(p0.x, b.bottom); ctx.stroke();
+        ctx.restore(); return;
+      }
+
+      const rawMin = Math.floor((b.left - x0) / step);
+      const rawMax = Math.ceil((b.right - x0) / step);
+      const kMin = st.extendLeft !== false ? rawMin : Math.max(0, rawMin);
+      const kMax = Math.min(rawMax, kMin + 160);
+
+      for (let k = kMin; k <= kMax; k++) {
+        const x = x0 + k * step;
+        if (x < b.left - 2 || x > b.right + 2) continue;
+        ctx.save();
+        ctx.globalAlpha = (k === 0 || k === 1) ? 1 : 0.72;
+        ctx.beginPath(); ctx.moveTo(x, b.top); ctx.lineTo(x, b.bottom); ctx.stroke();
+        ctx.restore();
+        if (st.showLabels !== false && step >= 22) {
+          drawBadge(ctx, x, b.bottom - 14, String(k), 'rgba(11, 18, 32, 0.88)', '#cbd5e1', hexToRgba(st.color, 0.5), 9.5);
+        }
+      }
+
+      if (st.showLabels !== false) {
+        const tfSec = Math.max(1, Number(h?.tfSec) || 60);
+        const bars = Math.max(1, Math.round(Math.abs(p1.time - p0.time) / tfSec));
+        drawBadge(ctx, (p0.x + p1.x) / 2, Math.max(18, Math.min(b.bottom - 34, (p0.y + p1.y) / 2)), `Δ ${bars}v`, 'rgba(11, 18, 32, 0.92)', '#67e8f9', st.color, 10);
+      }
+      ctx.restore();
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const p0 = pts[0], p1 = pts[1], x0 = Math.min(p0.x, p1.x), step = Math.abs(p1.x - p0.x);
+      if (step < 3) return Math.abs(px - p0.x) <= 7;
+      const k = Math.round((px - x0) / step);
+      if (d?.style?.extendLeft === false && k < 0) return false;
+      return Math.abs(px - (x0 + k * step)) <= 7;
+    }
+  });
+
+  /* 13. CICLOS DE TIEMPO / ARCOS RÍTMICOS (2 anclas) */
+  const CYC_TIME_DEF = { color: '#38bdf8', lineWidth: 1.7, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.12, extendLeft: false, showLabels: true };
+  registerSafe({
+    id: 'cyc_time', group: 'patterns', kind: 'drawing', name: 'Ciclos de Tiempo',
+    anchorsCount: 2, supportsFill: true, supportsExtend: true, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><path d="M2,18 A5,8 0 0,1 12,18 A5,8 0 0,1 22,18" fill="none" stroke="currentColor" stroke-width="1.8"/><line x1="2" y1="18" x2="22" y2="18" stroke="currentColor" stroke-width="1.2" opacity="0.6"/><circle cx="2" cy="18" r="1.5" fill="currentColor"/><circle cx="12" cy="18" r="1.5" fill="currentColor"/></svg>',
+    defaultStyle: CYC_TIME_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, CYC_TIME_DEF, h), b = plotBounds(h);
+      const p0 = pts[0], p1 = pts[1], x0 = Math.min(p0.x, p1.x), step = Math.abs(p1.x - p0.x);
+      if (step < 4) return;
+      const baseY = b.bottom - 2, rx = step / 2;
+      const ry = Math.min(b.height * 0.45, Math.max(24, Math.min(step * 0.65, Math.abs(b.bottom - p0.y) + 12)));
+      const rawMin = Math.floor((b.left - x0) / step) - 1;
+      const rawMax = Math.ceil((b.right - x0) / step) + 1;
+      const kMin = st.extendLeft === true ? rawMin : Math.max(0, rawMin);
+      const kMax = Math.min(rawMax, kMin + 120);
+
+      ctx.save();
+      ctx.strokeStyle = st.color; ctx.lineWidth = st.lineWidth || 1.7;
+      applyDash(ctx, st.lineStyle, st.lineWidth);
+      const fo = st.fillOpacity ?? 0.12;
+
+      for (let k = kMin; k <= kMax; k++) {
+        const cx = x0 + k * step + rx;
+        if (cx + rx < b.left || cx - rx > b.right) continue;
+        ctx.beginPath();
+        ctx.ellipse(cx, baseY, rx, ry, 0, Math.PI, 0, false);
+        if (fo > 0) { ctx.save(); ctx.fillStyle = hexToRgba(st.fillColor || st.color, fo); ctx.fill(); ctx.restore(); }
+        ctx.stroke();
+        if (st.showLabels !== false && step >= 28) {
+          drawBadge(ctx, cx - rx, baseY - 12, String(k), 'rgba(11, 18, 32, 0.85)', '#cbd5e1', hexToRgba(st.color, 0.45), 9);
+        }
+      }
+      ctx.restore();
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const b = plotBounds(h), p0 = pts[0], p1 = pts[1], x0 = Math.min(p0.x, p1.x), step = Math.abs(p1.x - p0.x);
+      if (step < 4) return false;
+      const k = Math.floor((px - x0) / step);
+      if (d?.style?.extendLeft !== true && k < 0) return false;
+      const rx = step / 2, cx = x0 + k * step + rx, baseY = b.bottom - 2;
+      const ry = Math.min(b.height * 0.45, Math.max(24, Math.min(step * 0.65, Math.abs(b.bottom - p0.y) + 12)));
+      if (py > baseY + 6 || py < baseY - ry - 8) return false;
+      const nx = (px - cx) / rx;
+      if (Math.abs(nx) > 1.05) return false;
+      const arcY = baseY - ry * Math.sqrt(Math.max(0, 1 - Math.min(1, nx * nx)));
+      return Math.abs(py - arcY) <= 9 || (py >= arcY && py <= baseY);
+    }
+  });
+
+  /* 14. LÍNEA SENOIDAL / SINE LINE (2 anclas · Onda sinusoidal armónica) */
+  const SINE_DEF = { color: '#a78bfa', lineWidth: 2, lineStyle: 'solid', extendLeft: false, showLabels: true };
+  registerSafe({
+    id: 'cyc_sine', group: 'patterns', kind: 'drawing', name: 'Línea Senoidal',
+    anchorsCount: 2, supportsFill: false, supportsExtend: true, supportsText: false,
+    icon: '<svg viewBox="0 0 24 24"><path d="M2,12 C5,4 9,4 12,12 C15,20 19,20 22,12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><line x1="2" y1="12" x2="22" y2="12" stroke="currentColor" stroke-width="1" stroke-dasharray="2,2" opacity="0.65"/></svg>',
+    defaultStyle: SINE_DEF,
+    draw(ctx, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return;
+      const st = getStyle(d, SINE_DEF, h), b = plotBounds(h);
+      const p0 = pts[0], p1 = pts[1], halfP = Math.abs(p1.x - p0.x);
+      const midY = (p0.y + p1.y) / 2, amp = (p0.y - p1.y) / 2;
+
+      if (halfP < 3) { strokePolyline(ctx, pts, st); return; }
+
+      const startX = st.extendLeft === true ? b.left : Math.max(b.left, Math.min(p0.x, p1.x));
+      const endX = b.right;
+      if (endX <= startX) return;
+
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(st.color, 0.38); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(startX, midY); ctx.lineTo(endX, midY); ctx.stroke();
+
+      ctx.strokeStyle = st.color; ctx.lineWidth = st.lineWidth || 2;
+      applyDash(ctx, st.lineStyle, st.lineWidth);
+      ctx.beginPath();
+      const pxStep = Math.max(2, Math.min(5, halfP / 12));
+      let first = true;
+      for (let x = startX; x <= endX + pxStep; x += pxStep) {
+        const cx = Math.min(x, endX);
+        const y = midY + amp * Math.cos((Math.PI * (cx - p0.x)) / halfP);
+        if (first) { ctx.moveTo(cx, y); first = false; }
+        else ctx.lineTo(cx, y);
+        if (cx >= endX) break;
+      }
+      ctx.stroke();
+
+      if (st.showLabels !== false) {
+        const tfSec = Math.max(1, Number(h?.tfSec) || 60);
+        const fullBars = Math.max(1, Math.round((Math.abs(p1.time - p0.time) * 2) / tfSec));
+        drawBadge(ctx, (p0.x + p1.x) / 2, midY, `T = ${fullBars}v`, 'rgba(11, 18, 32, 0.9)', '#ddd6fe', st.color, 10);
+      }
+      ctx.restore();
+    },
+    hitTest(px, py, d, h) {
+      const pts = ptsFromAnchors(d, h);
+      if (!pts || pts.length < 2) return false;
+      const p0 = pts[0], p1 = pts[1], halfP = Math.abs(p1.x - p0.x);
+      if (halfP < 3) return distToSeg(px, py, p0.x, p0.y, p1.x, p1.y) <= 7;
+      if (d?.style?.extendLeft !== true && px < Math.min(p0.x, p1.x) - 6) return false;
+      const midY = (p0.y + p1.y) / 2, amp = (p0.y - p1.y) / 2;
+      const theta = (Math.PI * (px - p0.x)) / halfP;
+      const yCurve = midY + amp * Math.cos(theta);
+      const slope = -amp * (Math.PI / halfP) * Math.sin(theta);
+      return (Math.abs(py - yCurve) / Math.hypot(1, slope)) <= 8 || Math.abs(py - midY) <= 5;
+    }
+  });
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g4-ui-module">
+/* ============================================================================
+   STRATVIEW-5 · FASE L4 · PASO L4-4 · BLOQUE 3/3
+   ACTIVACIÓN GRUPO #4 ('patterns') + CONTROLES PROPSBAR (RATIOS / GRADO ELLIOTT / CICLOS)
+   100% aislado a MT5 Live (#sv5-mt5live-overlay) · Persistencia nativa IndexedDB
+   ============================================================================ */
+(function () {
+  'use strict';
+  if (window.__SV5_L44_G4_UI_LOADED__) return;
+  window.__SV5_L44_G4_UI_LOADED__ = true;
+
+  const D = window.SV5MT5LiveDrawings;
+  const UI = window.SV5MT5LiveDrawingsUI;
+  const G4 = window.__SV5_L44_G4_SHARED__;
+  if (!D || !G4) {
+    console.warn('[SV5 L4-4 B3] Dependencias Core/G4 no disponibles.');
+    return;
+  }
+
+  // 1. Activar grupo #4 ('patterns') en TOOLBAR_GROUPS
+  if (Array.isArray(D.TOOLBAR_GROUPS)) {
+    const grp = D.TOOLBAR_GROUPS.find(g => g.id === 'patterns');
+    if (grp) {
+      grp.defaultTool = 'pat_xabcd';
+      grp.plannedNote = '';
+    }
+  }
+  try { UI?.refreshToolbar?.(); } catch (_) {}
+
+  // 2. Estilos encapsulados del selector de grado Elliott (#sv5-l44-degree-pop)
+  const STYLE_ID = 'sv5-l44-g4-ui-styles';
+  if (typeof document !== 'undefined' && !document.getElementById(STYLE_ID)) {
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      .sv5-l44-bar-btn {
+        display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px;
+        border-radius: 5px; border: 1px solid rgba(148,163,184,0.28); background: rgba(15,23,42,0.85);
+        color: #cbd5e1; font: 600 11px/1 Inter, system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+      }
+      .sv5-l44-bar-btn:hover { background: rgba(30,41,59,0.95); color: #f8fafc; border-color: rgba(56,189,248,0.55); }
+      .sv5-l44-bar-btn.sv5-active { background: rgba(14,116,144,0.45); color: #38bdf8; border-color: #38bdf8; }
+      #sv5-l44-degree-pop {
+        position: fixed; z-index: 999999; min-width: 225px; padding: 8px;
+        border-radius: 8px; background: rgba(11, 18, 32, 0.98);
+        border: 1px solid rgba(56, 189, 248, 0.38); box-shadow: 0 12px 30px rgba(0,0,0,0.55);
+        color: #e2e8f0; font-family: Inter, system-ui, sans-serif;
+      }
+      #sv5-l44-degree-pop .sv5-l44-pop-hdr {
+        font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; color: #94a3b8;
+        text-transform: uppercase; padding: 2px 4px 6px; border-bottom: 1px solid rgba(148,163,184,0.18);
+        margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;
+      }
+      #sv5-l44-degree-pop .sv5-l44-deg-item {
+        display: flex; justify-content: space-between; align-items: center; width: 100%;
+        padding: 5px 8px; border-radius: 5px; border: none; background: transparent;
+        color: #cbd5e1; font-size: 11.5px; cursor: pointer; text-align: left;
+      }
+      #sv5-l44-degree-pop .sv5-l44-deg-item:hover { background: rgba(51,65,85,0.65); color: #f8fafc; }
+      #sv5-l44-degree-pop .sv5-l44-deg-item.sv5-active { background: rgba(14,116,144,0.45); color: #38bdf8; font-weight: 600; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function closeDegreePop() {
+    if (typeof document === 'undefined') return;
+    const pop = document.getElementById('sv5-l44-degree-pop');
+    if (pop) pop.remove();
+  }
+
+  function openDegreePop(anchorBtn, surf, d) {
+    closeDegreePop();
+    if (typeof document === 'undefined' || !surf || !d) return;
+    const pop = document.createElement('div');
+    pop.id = 'sv5-l44-degree-pop';
+    pop.setAttribute('data-sv5-l4-ui', '1');
+    pop.addEventListener('mousedown', e => e.stopPropagation());
+
+    const hdr = document.createElement('div');
+    hdr.className = 'sv5-l44-pop-hdr';
+    hdr.innerHTML = '<span>Grado Onda Elliott</span>';
+    const cls = document.createElement('button');
+    cls.textContent = '✕';
+    cls.style.cssText = 'background:none;border:none;color:#94a3b8;cursor:pointer;font-size:11px;padding:0 2px;';
+    cls.onclick = closeDegreePop;
+    hdr.appendChild(cls);
+    pop.appendChild(hdr);
+
+    const curDeg = d.style?.degree || 'intermediate';
+    G4.ELLIOTT_DEGREES.forEach(deg => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'sv5-l44-deg-item' + (deg.id === curDeg ? ' sv5-active' : '');
+      item.textContent = deg.label;
+      item.onclick = () => {
+        surf.updateDrawing(d.id, { style: { degree: deg.id } });
+        closeDegreePop();
+      };
+      pop.appendChild(item);
+    });
+
+    document.body.appendChild(pop);
+    const rect = anchorBtn.getBoundingClientRect();
+    const pw = pop.offsetWidth || 230, ph = pop.offsetHeight || 260;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, rect.left));
+    const top = (rect.bottom + ph + 8 <= window.innerHeight) ? (rect.bottom + 6) : Math.max(8, rect.top - ph - 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function mkBtn(text, active, title, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sv5-l44-bar-btn sv5-l44-bar-el' + (active ? ' sv5-active' : '');
+    b.textContent = text;
+    if (title) b.title = title;
+    b.addEventListener('mousedown', e => e.stopPropagation());
+    b.addEventListener('click', e => { e.stopPropagation(); onClick(b); });
+    return b;
+  }
+
+  function injectPropsBarControls() {
+    if (typeof document === 'undefined') return;
+    const bar = document.getElementById('sv5-l4-propsbar');
+    if (!bar) return;
+    bar.querySelectorAll('.sv5-l44-bar-el').forEach(el => el.remove());
+
+    const surf = UI?.getSurface?.() || D.getActiveInstance?.() || D.getPrimaryInstance?.();
+    const d = surf?.getSelected?.();
+    if (!d || typeof d.tool !== 'string') { closeDegreePop(); return; }
+
+    const isPat = d.tool.startsWith('pat_');
+    const isEW = d.tool.startsWith('ew_');
+    const isCyc = d.tool.startsWith('cyc_');
+    if (!isPat && !isEW && !isCyc) { closeDegreePop(); return; }
+
+    if (isPat) {
+      const showR = d.style?.showRatios !== false;
+      bar.appendChild(mkBtn('Ratios', showR, 'Mostrar u ocultar ratios Fibonacci', () => {
+        surf.updateDrawing(d.id, { style: { showRatios: !showR } });
+      }));
+    }
+
+    if (isEW) {
+      const degObj = G4.ELLIOTT_DEGREES.find(x => x.id === (d.style?.degree || 'intermediate')) || G4.ELLIOTT_DEGREES[4];
+      const shortDeg = degObj.imp[0] || '(1)';
+      bar.appendChild(mkBtn(`Grado ${shortDeg} ▾`, false, 'Cambiar grado de onda Elliott', btn => {
+        if (document.getElementById('sv5-l44-degree-pop')) closeDegreePop();
+        else openDegreePop(btn, surf, d);
+      }));
+      const showR = d.style?.showRatios === true;
+      bar.appendChild(mkBtn('Ratios', showR, 'Mostrar ratios entre ondas', () => {
+        surf.updateDrawing(d.id, { style: { showRatios: !showR } });
+      }));
+      if (d.tool === 'ew_impulse') {
+        const showRules = d.style?.showRules !== false;
+        bar.appendChild(mkBtn('Reglas', showRules, 'Validar reglas cardinales de Elliott', () => {
+          surf.updateDrawing(d.id, { style: { showRules: !showRules } });
+        }));
+      }
+    }
+
+    if (isCyc) {
+      const showL = d.style?.showLabels !== false;
+      bar.appendChild(mkBtn('Etiq.', showL, 'Mostrar etiquetas de ciclo/periodo', () => {
+        surf.updateDrawing(d.id, { style: { showLabels: !showL } });
+      }));
+      const extL = d.tool === 'cyc_lines' ? (d.style?.extendLeft !== false) : (d.style?.extendLeft === true);
+      bar.appendChild(mkBtn('◄ Izq', extL, 'Extender ciclos hacia la izquierda', () => {
+        surf.updateDrawing(d.id, { style: { extendLeft: !extL } });
+      }));
+    }
+  }
+
+  // 3. Hook seguro e idempotente en UI.refreshPropsBar
+  if (UI && typeof UI.refreshPropsBar === 'function' && !UI.__sv5L44PatternsBarHooked) {
+    const origRefresh = UI.refreshPropsBar.bind(UI);
+    UI.refreshPropsBar = function () {
+      const res = origRefresh.apply(this, arguments);
+      try { injectPropsBarControls(); } catch (err) { console.warn('[SV5 L4-4 UI] propsbar hook error:', err); }
+      return res;
+    };
+    UI.__sv5L44PatternsBarHooked = true;
+  }
+
+  // 4. Cierre limpio del popover al hacer click fuera o presionar Escape
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mousedown', e => {
+      const pop = document.getElementById('sv5-l44-degree-pop');
+      if (!pop) return;
+      if (!pop.contains(e.target) && !e.target?.closest?.('.sv5-l44-bar-el')) closeDegreePop();
+    }, false);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeDegreePop();
+    }, false);
+  }
+})();
+</script>
 </body>
 </html>
       
