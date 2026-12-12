@@ -31070,6 +31070,851 @@ const strategy = {
   }
 })();
 </script>
+  <script id="sv5-mt5-live-drawings-g2-lines-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L42_G2_LINES_LOADED__) return;
+  const C = window.SV5MT5LiveDrawings;
+  if (!C || typeof C.registerTool !== 'function') {
+    console.warn('[SV5 L4-2 G2 Lines] SV5MT5LiveDrawings no disponible.');
+    return;
+  }
+  window.__SV5_L42_G2_LINES_LOADED__ = true;
+
+  // ---------- Utilidades compartidas L4-2 (reutilizadas por Bloque 2/2 Canales) ----------
+  function registerSafe(core, def) {
+    const fnStr = String(core.registerTool || '');
+    const pair = core.registerTool.length >= 2 && !/^\s*(?:function\s*\w*)?\s*\(\s*(?:def|tool|spec|cfg)\b/.test(fnStr);
+    try { pair ? core.registerTool(def.id, def) : core.registerTool(def); } catch (_) {}
+    if (!core.getTool || !core.getTool(def.id)) {
+      try { pair ? core.registerTool(def) : core.registerTool(def.id, def); }
+      catch (e) { console.error('[SV5 L4-2] Error registrando:', def.id, e); }
+    }
+  }
+
+  function hexToRgba(hex, alpha) {
+    const a = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+    if (!hex || typeof hex !== 'string') return `rgba(56,189,248,${a})`;
+    const s = hex.trim();
+    if (s.startsWith('rgba(') || s.startsWith('rgb(')) {
+      const m = s.match(/[\d.]+/g);
+      if (m && m.length >= 3) return `rgba(${m[0]},${m[1]},${m[2]},${a})`;
+    }
+    let h = s.replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    if (h.length !== 6) return `rgba(56,189,248,${a})`;
+    return `rgba(${parseInt(h.slice(0, 2), 16) || 0},${parseInt(h.slice(2, 4), 16) || 0},${parseInt(h.slice(4, 6), 16) || 0},${a})`;
+  }
+
+  function contrastText(hex) {
+    if (!hex || typeof hex !== 'string') return '#f8fafc';
+    let h = hex.trim().replace('#', '');
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    if (h.length !== 6) return '#f8fafc';
+    const r = parseInt(h.slice(0, 2), 16) || 0, g = parseInt(h.slice(2, 4), 16) || 0, b = parseInt(h.slice(4, 6), 16) || 0;
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62 ? '#0b1120' : '#f8fafc';
+  }
+
+  function applyDash(ctx, lineStyle, lw) {
+    const w = Math.max(1, Number(lw) || 2);
+    if (lineStyle === 'dashed') ctx.setLineDash([Math.max(6, w * 3.5), Math.max(4, w * 2.2)]);
+    else if (lineStyle === 'dotted') ctx.setLineDash([Math.max(1.5, w), Math.max(3, w * 2)]);
+    else ctx.setLineDash([]);
+  }
+
+  function getStyle(d, h, fallback) {
+    const st = d.style || {}, baseColor = st.color || fallback || '#38bdf8', isEr = !!(h && h.isEraserHover);
+    return {
+      color: baseColor, strokeColor: isEr ? '#ef4444' : baseColor,
+      lineWidth: Math.max(1, Math.min(10, Number(st.lineWidth) || 2)),
+      lineStyle: st.lineStyle || 'solid',
+      fillColor: isEr ? '#ef4444' : (st.fillColor || baseColor),
+      fillOpacity: Number.isFinite(st.fillOpacity) ? st.fillOpacity : 0.16,
+      extendLeft: !!st.extendLeft, extendRight: !!st.extendRight, showMidline: !!st.showMidline
+    };
+  }
+
+  // Recorte Liang-Barsky exacto para segmento, rayo izq/der y línea infinita
+  function clipLineToBox(x1, y1, x2, y2, left, top, right, bottom, extLeft, extRight) {
+    const dx = x2 - x1, dy = y2 - y1;
+    if (Math.hypot(dx, dy) < 1e-6) {
+      return (x1 >= left && x1 <= right && y1 >= top && y1 <= bottom) ? { x1, y1, x2: x1 + 0.5, y2: y1 } : null;
+    }
+    let t0 = extLeft ? -1e6 : 0, t1 = extRight ? 1e6 : 1;
+    const p = [-dx, dx, -dy, dy], q = [x1 - left, right - x1, y1 - top, bottom - y1];
+    for (let i = 0; i < 4; i++) {
+      if (Math.abs(p[i]) < 1e-9) { if (q[i] < 0) return null; }
+      else {
+        const t = q[i] / p[i];
+        if (p[i] < 0) { if (t > t1) return null; if (t > t0) t0 = t; }
+        else { if (t < t0) return null; if (t < t1) t1 = t; }
+      }
+    }
+    return t0 > t1 ? null : { x1: x1 + t0 * dx, y1: y1 + t0 * dy, x2: x1 + t1 * dx, y2: y1 + t1 * dy };
+  }
+
+  function distToSeg(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1, lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-9) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function fmtPrice(p, digits) {
+    const dg = Number.isFinite(digits) ? Math.max(0, Math.min(8, digits)) : 5;
+    return Number.isFinite(p) ? Number(p).toFixed(dg) : '—';
+  }
+
+  function calcPips(diff, digits) {
+    const dg = Number.isFinite(digits) ? digits : 5;
+    const pip = (dg === 5 || dg === 3) ? Math.pow(10, -(dg - 1)) : (dg === 2 ? 0.1 : Math.pow(10, -dg));
+    return diff / pip;
+  }
+
+  const MONTHS_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  function fmtUtcShort(tsSec) {
+    if (!Number.isFinite(tsSec)) return '';
+    const dt = new Date(tsSec * 1000);
+    return `${String(dt.getUTCDate()).padStart(2, '0')} ${MONTHS_ES[dt.getUTCMonth()] || ''} ${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}`;
+  }
+
+  function fmtDur(sec) {
+    const s = Math.abs(Math.round(sec || 0));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m`;
+    const hr = Math.floor(m / 60), rm = m % 60;
+    if (hr < 24) return rm ? `${hr}h ${rm}m` : `${hr}h`;
+    const d = Math.floor(hr / 24), rh = hr % 24;
+    return rh ? `${d}d ${rh}h` : `${d}d`;
+  }
+
+  function estimateBars(a, b, h) {
+    const tMin = Math.min(a.time, b.time), tMax = Math.max(a.time, b.time);
+    const candles = h && Array.isArray(h.candles) ? h.candles : null;
+    if (candles && candles.length >= 2 && tMin >= candles[0].time && tMax <= candles[candles.length - 1].time) {
+      let lo = 0, hi = candles.length - 1;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (candles[mid].time < tMin) lo = mid + 1; else hi = mid; }
+      const i1 = lo;
+      lo = 0; hi = candles.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (candles[mid].time > tMax) hi = mid - 1; else lo = mid; }
+      return Math.max(0, Math.abs(lo - i1));
+    }
+    return Math.round(Math.abs(tMax - tMin) / ((h && h.tfSec > 0) ? h.tfSec : 900));
+  }
+
+  function drawRoundRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad); ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad); ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  function drawPricePill(ctx, plotRight, y, text, bgColor) {
+    if (!text) return;
+    ctx.save();
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const pw = ctx.measureText(text).width + 12, ph = 18, px = plotRight - pw - 2, py = y - ph / 2;
+    drawRoundRect(ctx, px, py, pw, ph, 4);
+    ctx.fillStyle = bgColor; ctx.fill();
+    ctx.fillStyle = contrastText(bgColor);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, px + pw / 2, py + ph / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawTimePill(ctx, x, plotH, plotLeft, plotRight, text, bgColor) {
+    if (!text) return;
+    ctx.save();
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const pw = ctx.measureText(text).width + 12, ph = 18;
+    const px = Math.max(plotLeft + 2, Math.min(plotRight - pw - 2, x - pw / 2)), py = Math.max(2, plotH - ph - 3);
+    drawRoundRect(ctx, px, py, pw, ph, 4);
+    ctx.fillStyle = bgColor; ctx.fill();
+    ctx.fillStyle = contrastText(bgColor);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, px + pw / 2, py + ph / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawTextOnSegment(ctx, x1, y1, x2, y2, textObj, fallbackColor) {
+    const content = textObj && typeof textObj.content === 'string' ? textObj.content.trim() : '';
+    if (!content) return;
+    const dx = x2 - x1, dy = y2 - y1;
+    let angle = Math.atan2(dy, dx), flipped = false;
+    if (angle > Math.PI / 2 || angle < -Math.PI / 2) { angle += Math.PI; flipped = true; }
+    const hAlign = textObj.hAlign || 'center', vAlign = textObj.vAlign || 'top';
+    let t = 0.5;
+    if (hAlign === 'left') t = flipped ? 0.88 : 0.12;
+    else if (hAlign === 'right') t = flipped ? 0.12 : 0.88;
+    const fs = Math.max(10, Math.min(32, Number(textObj.fontSize) || 13));
+    const offset = vAlign === 'bottom' ? fs * 0.85 : (vAlign === 'middle' ? 0 : -fs * 0.85);
+    ctx.save();
+    ctx.translate(x1 + dx * t, y1 + dy * t);
+    ctx.rotate(angle);
+    ctx.font = `${textObj.italic ? 'italic ' : ''}${textObj.bold ? '700 ' : '600 '}${fs}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const lines = content.split('\n'), lh = fs * 1.22, startY = offset - ((lines.length - 1) * lh) / 2;
+    for (let i = 0; i < lines.length; i++) {
+      const ly = startY + i * lh;
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(11,17,32,0.88)'; ctx.lineJoin = 'round';
+      ctx.strokeText(lines[i], 0, ly);
+      ctx.fillStyle = textObj.color || fallbackColor || '#e2e8f0';
+      ctx.fillText(lines[i], 0, ly);
+    }
+    ctx.restore();
+  }
+
+  function drawMidDot(ctx, x1, y1, x2, y2, color) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc((x1 + x2) / 2, (y1 + y2) / 2, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#0b1120'; ctx.fill();
+    ctx.lineWidth = 1.6; ctx.strokeStyle = color; ctx.stroke();
+    ctx.restore();
+  }
+
+  function strokeLine(ctx, x1, y1, x2, y2, st) {
+    ctx.save();
+    ctx.beginPath(); applyDash(ctx, st.lineStyle, st.lineWidth);
+    ctx.lineWidth = st.lineWidth; ctx.strokeStyle = st.strokeColor; ctx.lineCap = 'round';
+    ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function resolveTwoPoint(d, h) {
+    if (!d.anchors || d.anchors.length < 2) return null;
+    const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]);
+    if (!p1 || !p2) return null;
+    const st = getStyle(d, h);
+    const clipped = clipLineToBox(p1.x, p1.y, p2.x, p2.y, h.plotLeft, 0, h.plotLeft + h.plotW, h.plotH, st.extendLeft, st.extendRight);
+    return { p1, p2, clipped, st };
+  }
+
+  function hitTwoPoint(px, py, d, h) {
+    const r = resolveTwoPoint(d, h);
+    if (!r || !r.clipped) return false;
+    return distToSeg(px, py, r.clipped.x1, r.clipped.y1, r.clipped.x2, r.clipped.y2) <= Math.max(7, r.st.lineWidth + 4);
+  }
+
+  function makeStraightTool(cfg) {
+    return {
+      id: cfg.id, group: 'lines', kind: 'drawing', name: cfg.name, shortcut: cfg.shortcut || undefined,
+      icon: cfg.icon, points: 2, supportsFill: false, supportsExtend: true, supportsText: true,
+      defaultStyle: {
+        color: cfg.color || '#38bdf8', lineWidth: 2, lineStyle: 'solid', fillColor: cfg.color || '#38bdf8',
+        fillOpacity: 0.16, extendLeft: !!cfg.extL, extendRight: !!cfg.extR, showMidline: false
+      },
+      draw(ctx, d, h) {
+        const r = resolveTwoPoint(d, h);
+        if (!r || !r.clipped) return;
+        strokeLine(ctx, r.clipped.x1, r.clipped.y1, r.clipped.x2, r.clipped.y2, r.st);
+        if (r.st.showMidline) drawMidDot(ctx, r.p1.x, r.p1.y, r.p2.x, r.p2.y, r.st.strokeColor);
+        drawTextOnSegment(ctx, r.p1.x, r.p1.y, r.p2.x, r.p2.y, d.text, r.st.color);
+      },
+      hitTest: hitTwoPoint
+    };
+  }
+
+  window.__SV5_L42_G2_SHARED__ = {
+    registerSafe, hexToRgba, contrastText, applyDash, getStyle, clipLineToBox, distToSeg,
+    fmtPrice, calcPips, fmtUtcShort, fmtDur, estimateBars, drawRoundRect,
+    drawPricePill, drawTimePill, drawTextOnSegment, drawMidDot, strokeLine
+  };
+
+  // ---------- 9 HERRAMIENTAS DE LÍNEAS Y RAYOS (GRUPO #2: 'lines') ----------
+  const LINE_TOOLS = [
+    // #1 Línea de Tendencia (evolución oficial de base_trendline)
+    makeStraightTool({
+      id: 'base_trendline', name: 'Línea de Tendencia', shortcut: 'Alt+T', extL: false, extR: false,
+      icon: '<svg viewBox="0 0 24 24"><line x1="4" y1="19" x2="20" y2="5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4" cy="19" r="2.1" fill="currentColor"/><circle cx="20" cy="5" r="2.1" fill="currentColor"/></svg>'
+    }),
+
+    // #2 Semirrecta / Rayo
+    makeStraightTool({
+      id: 'line_ray', name: 'Semirrecta / Rayo', extL: false, extR: true,
+      icon: '<svg viewBox="0 0 24 24"><line x1="4" y1="19" x2="20" y2="5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4" cy="19" r="2.1" fill="currentColor"/><circle cx="12" cy="12" r="2.1" fill="currentColor"/><polyline points="16,5 20,5 20,9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    }),
+
+    // #3 Línea de Información
+    {
+      id: 'line_info', group: 'lines', kind: 'drawing', name: 'Línea de Información',
+      icon: '<svg viewBox="0 0 24 24"><line x1="4" y1="19" x2="20" y2="7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="19" r="2" fill="currentColor"/><circle cx="20" cy="7" r="2" fill="currentColor"/><rect x="4" y="4" width="9" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>',
+      points: 2, supportsFill: false, supportsExtend: true, supportsText: true,
+      defaultStyle: { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.16, extendLeft: false, extendRight: false, showMidline: false },
+      draw(ctx, d, h) {
+        const r = resolveTwoPoint(d, h);
+        if (!r || !r.clipped) return;
+        strokeLine(ctx, r.clipped.x1, r.clipped.y1, r.clipped.x2, r.clipped.y2, r.st);
+        if (r.st.showMidline) drawMidDot(ctx, r.p1.x, r.p1.y, r.p2.x, r.p2.y, r.st.strokeColor);
+        drawTextOnSegment(ctx, r.p1.x, r.p1.y, r.p2.x, r.p2.y, d.text, r.st.color);
+
+        const a0 = d.anchors[0], a1 = d.anchors[1], diff = a1.price - a0.price;
+        const pct = a0.price ? (diff / Math.abs(a0.price)) * 100 : 0, pips = calcPips(diff, h.digits), sg = diff >= 0 ? '+' : '';
+        const deg = Math.atan2(-(r.p2.y - r.p1.y), r.p2.x - r.p1.x) * 180 / Math.PI;
+        const row1 = `${sg}${fmtPrice(diff, h.digits)} (${sg}${pct.toFixed(2)}%) · ${sg}${pips.toFixed(1)} pips`;
+        const row2 = `${estimateBars(a0, a1, h)} barras · ${fmtDur(a1.time - a0.time)} · ${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`;
+
+        ctx.save();
+        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const bw = Math.max(ctx.measureText(row1).width, ctx.measureText(row2).width) + 16, bh = 36;
+        let bx = (r.p1.x + r.p2.x) / 2 - bw / 2, by = Math.min(r.p1.y, r.p2.y) - bh - 10;
+        if (by < 6) by = Math.max(r.p1.y, r.p2.y) + 10;
+        bx = Math.max(h.plotLeft + 6, Math.min(h.plotLeft + h.plotW - bw - 6, bx));
+        by = Math.max(6, Math.min(h.plotH - bh - 6, by));
+        drawRoundRect(ctx, bx, by, bw, bh, 6);
+        ctx.fillStyle = 'rgba(15,23,42,0.92)'; ctx.fill();
+        ctx.lineWidth = 1.1; ctx.strokeStyle = hexToRgba(r.st.strokeColor, 0.85); ctx.stroke();
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = diff >= 0 ? '#34d399' : '#f87171'; ctx.fillText(row1, bx + 8, by + 12);
+        ctx.fillStyle = '#cbd5e1'; ctx.fillText(row2, bx + 8, by + 26);
+        ctx.restore();
+      },
+      hitTest: hitTwoPoint
+    },
+
+    // #4 Línea Extendida
+    makeStraightTool({
+      id: 'line_extended', name: 'Línea Extendida', extL: true, extR: true,
+      icon: '<svg viewBox="0 0 24 24"><line x1="3" y1="21" x2="21" y2="3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="15" r="2.1" fill="currentColor"/><circle cx="15" cy="9" r="2.1" fill="currentColor"/></svg>'
+    }),
+
+    // #5 Ángulo de Tendencia
+    {
+      id: 'line_angle', group: 'lines', kind: 'drawing', name: 'Ángulo de Tendencia',
+      icon: '<svg viewBox="0 0 24 24"><line x1="4" y1="18" x2="20" y2="6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><line x1="4" y1="18" x2="19" y2="18" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.5 2.5"/><path d="M12 18 A8 8 0 0 0 10.4 13.2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="4" cy="18" r="2" fill="currentColor"/><circle cx="20" cy="6" r="2" fill="currentColor"/></svg>',
+      points: 2, supportsFill: false, supportsExtend: true, supportsText: true,
+      defaultStyle: { color: '#f59e0b', lineWidth: 2, lineStyle: 'solid', fillColor: '#f59e0b', fillOpacity: 0.16, extendLeft: false, extendRight: false, showMidline: false },
+      draw(ctx, d, h) {
+        const r = resolveTwoPoint(d, h);
+        if (!r || !r.clipped) return;
+        strokeLine(ctx, r.clipped.x1, r.clipped.y1, r.clipped.x2, r.clipped.y2, r.st);
+        const dx = r.p2.x - r.p1.x, dy = r.p2.y - r.p1.y, len = Math.hypot(dx, dy);
+        if (len >= 6) {
+          const rad = Math.atan2(dy, dx), deg = -rad * 180 / Math.PI;
+          const refLen = Math.min(90, Math.max(40, len * 0.75)), arcR = Math.min(44, Math.max(18, len * 0.42));
+          ctx.save();
+          ctx.beginPath(); ctx.setLineDash([4, 3]); ctx.lineWidth = 1.2; ctx.strokeStyle = hexToRgba(r.st.strokeColor, 0.7);
+          ctx.moveTo(r.p1.x, r.p1.y); ctx.lineTo(r.p1.x + refLen, r.p1.y); ctx.stroke();
+          ctx.beginPath(); ctx.setLineDash([]); ctx.lineWidth = 1.4; ctx.strokeStyle = hexToRgba(r.st.strokeColor, 0.9);
+          ctx.arc(r.p1.x, r.p1.y, arcR, 0, rad, rad < 0); ctx.stroke();
+          const midA = rad / 2, lbl = `${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`;
+          ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(11,17,32,0.9)';
+          ctx.strokeText(lbl, r.p1.x + Math.cos(midA) * (arcR + 18), r.p1.y + Math.sin(midA) * (arcR + 14));
+          ctx.fillStyle = r.st.strokeColor;
+          ctx.fillText(lbl, r.p1.x + Math.cos(midA) * (arcR + 18), r.p1.y + Math.sin(midA) * (arcR + 14));
+          ctx.restore();
+        }
+        drawTextOnSegment(ctx, r.p1.x, r.p1.y, r.p2.x, r.p2.y, d.text, r.st.color);
+      },
+      hitTest: hitTwoPoint
+    },
+
+    // #6 Línea Horizontal (1 ancla — inmune a pan horizontal)
+    {
+      id: 'line_horizontal', group: 'lines', kind: 'drawing', name: 'Línea Horizontal', shortcut: 'Alt+H',
+      icon: '<svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="2.3" fill="currentColor"/></svg>',
+      points: 1, supportsFill: false, supportsExtend: false, supportsText: true,
+      defaultStyle: { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.16, extendLeft: false, extendRight: false, showMidline: false },
+      draw(ctx, d, h) {
+        if (!d.anchors || !d.anchors.length) return;
+        const a0 = d.anchors[0], y = h.priceToY(a0.price);
+        if (y === null || !Number.isFinite(y) || y < -20 || y > h.plotH + 20) return;
+        const st = getStyle(d, h), xR = h.plotLeft + h.plotW;
+        strokeLine(ctx, h.plotLeft, y, xR, y, st);
+        drawPricePill(ctx, xR, y, fmtPrice(a0.price, h.digits), st.strokeColor);
+        drawTextOnSegment(ctx, h.plotLeft + 24, y, xR - 72, y, d.text, st.color);
+      },
+      hitTest(px, py, d, h) {
+        if (!d.anchors || !d.anchors.length) return false;
+        const y = h.priceToY(d.anchors[0].price);
+        if (y === null || !Number.isFinite(y)) return false;
+        return px >= h.plotLeft && px <= h.plotLeft + h.plotW && Math.abs(py - y) <= Math.max(7, (d.style?.lineWidth || 2) + 4);
+      }
+    },
+
+    // #7 Semirrecta Horizontal (1 ancla hacia la derecha)
+    {
+      id: 'line_hray', group: 'lines', kind: 'drawing', name: 'Semirrecta Horizontal', shortcut: 'Alt+J',
+      icon: '<svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="5" cy="12" r="2.3" fill="currentColor"/><polyline points="17,8 21,12 17,16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+      points: 1, supportsFill: false, supportsExtend: false, supportsText: true,
+      defaultStyle: { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.16, extendLeft: false, extendRight: true, showMidline: false },
+      draw(ctx, d, h) {
+        if (!d.anchors || !d.anchors.length) return;
+        const a0 = d.anchors[0], y = h.priceToY(a0.price), xR = h.plotLeft + h.plotW;
+        if (y === null || !Number.isFinite(y) || y < -20 || y > h.plotH + 20) return;
+        let x0 = h.timeToX(a0.time);
+        if (x0 === null || !Number.isFinite(x0)) {
+          const tL = typeof h.xToTime === 'function' ? h.xToTime(h.plotLeft) : null;
+          if (tL !== null && Number.isFinite(tL) && a0.time <= tL) x0 = h.plotLeft;
+          else return;
+        }
+        if (x0 > xR) return;
+        const startX = Math.max(h.plotLeft, x0), st = getStyle(d, h);
+        strokeLine(ctx, startX, y, xR, y, st);
+        drawPricePill(ctx, xR, y, fmtPrice(a0.price, h.digits), st.strokeColor);
+        drawTextOnSegment(ctx, startX + 12, y, xR - 72, y, d.text, st.color);
+      },
+      hitTest(px, py, d, h) {
+        if (!d.anchors || !d.anchors.length) return false;
+        const a0 = d.anchors[0], y = h.priceToY(a0.price), xR = h.plotLeft + h.plotW;
+        if (y === null || !Number.isFinite(y)) return false;
+        let x0 = h.timeToX(a0.time);
+        if (x0 === null || !Number.isFinite(x0)) {
+          const tL = typeof h.xToTime === 'function' ? h.xToTime(h.plotLeft) : null;
+          if (tL !== null && Number.isFinite(tL) && a0.time <= tL) x0 = h.plotLeft;
+          else return false;
+        }
+        const tol = Math.max(7, (d.style?.lineWidth || 2) + 4);
+        return px >= Math.max(h.plotLeft, x0) - tol && px <= xR && Math.abs(py - y) <= tol;
+      }
+    },
+
+    // #8 Línea Vertical (1 ancla — inmune a zoom vertical)
+    {
+      id: 'line_vertical', group: 'lines', kind: 'drawing', name: 'Línea Vertical', shortcut: 'Alt+V',
+      icon: '<svg viewBox="0 0 24 24"><line x1="12" y1="3" x2="12" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="2.3" fill="currentColor"/></svg>',
+      points: 1, supportsFill: false, supportsExtend: false, supportsText: true,
+      defaultStyle: { color: '#a78bfa', lineWidth: 2, lineStyle: 'solid', fillColor: '#a78bfa', fillOpacity: 0.16, extendLeft: false, extendRight: false, showMidline: false },
+      draw(ctx, d, h) {
+        if (!d.anchors || !d.anchors.length) return;
+        const a0 = d.anchors[0], x = h.timeToX(a0.time), xR = h.plotLeft + h.plotW;
+        if (x === null || !Number.isFinite(x) || x < h.plotLeft - 20 || x > xR + 20) return;
+        const st = getStyle(d, h, '#a78bfa');
+        strokeLine(ctx, x, 0, x, h.plotH, st);
+        drawTimePill(ctx, x, h.plotH, h.plotLeft, xR, fmtUtcShort(a0.time), st.strokeColor);
+        drawTextOnSegment(ctx, x, h.plotH - 36, x, 24, d.text, st.color);
+      },
+      hitTest(px, py, d, h) {
+        if (!d.anchors || !d.anchors.length) return false;
+        const x = h.timeToX(d.anchors[0].time);
+        if (x === null || !Number.isFinite(x)) return false;
+        return py >= 0 && py <= h.plotH && Math.abs(px - x) <= Math.max(7, (d.style?.lineWidth || 2) + 4);
+      }
+    },
+
+    // #9 Línea de Cruce (1 ancla: Horizontal + Vertical)
+    {
+      id: 'line_cross', group: 'lines', kind: 'drawing', name: 'Línea de Cruce', shortcut: 'Alt+C',
+      icon: '<svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><line x1="12" y1="3" x2="12" y2="21" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="12" r="2.3" fill="currentColor"/></svg>',
+      points: 1, supportsFill: false, supportsExtend: false, supportsText: true,
+      defaultStyle: { color: '#22d3ee', lineWidth: 1.5, lineStyle: 'dashed', fillColor: '#22d3ee', fillOpacity: 0.16, extendLeft: false, extendRight: false, showMidline: false },
+      draw(ctx, d, h) {
+        if (!d.anchors || !d.anchors.length) return;
+        const a0 = d.anchors[0], xR = h.plotLeft + h.plotW, st = getStyle(d, h, '#22d3ee');
+        const y = h.priceToY(a0.price), x = h.timeToX(a0.time);
+        if (y !== null && Number.isFinite(y) && y >= -20 && y <= h.plotH + 20) {
+          strokeLine(ctx, h.plotLeft, y, xR, y, st);
+          drawPricePill(ctx, xR, y, fmtPrice(a0.price, h.digits), st.strokeColor);
+          drawTextOnSegment(ctx, h.plotLeft + 24, y, xR - 72, y, d.text, st.color);
+        }
+        if (x !== null && Number.isFinite(x) && x >= h.plotLeft - 20 && x <= xR + 20) {
+          strokeLine(ctx, x, 0, x, h.plotH, st);
+          drawTimePill(ctx, x, h.plotH, h.plotLeft, xR, fmtUtcShort(a0.time), st.strokeColor);
+        }
+      },
+      hitTest(px, py, d, h) {
+        if (!d.anchors || !d.anchors.length) return false;
+        const a0 = d.anchors[0], tol = Math.max(7, (d.style?.lineWidth || 2) + 4);
+        const y = h.priceToY(a0.price), x = h.timeToX(a0.time);
+        return (y !== null && Number.isFinite(y) && px >= h.plotLeft && px <= h.plotLeft + h.plotW && Math.abs(py - y) <= tol)
+            || (x !== null && Number.isFinite(x) && py >= 0 && py <= h.plotH && Math.abs(px - x) <= tol);
+      }
+    }
+  ];
+
+  for (const def of LINE_TOOLS) registerSafe(C, def);
+
+  // ---------- Pulido UX: ocultar #sv5-l4-propsbar cuando #15 hideAll está activo ----------
+  if (typeof document !== 'undefined' && !document.getElementById('sv5-l42-g2-styles')) {
+    const styleEl = document.createElement('style');
+    styleEl.id = 'sv5-l42-g2-styles';
+    styleEl.textContent = '#sv5-l4-propsbar.sv5-l4-hideall-active{display:none!important;}';
+    (document.head || document.documentElement).appendChild(styleEl);
+  }
+  function syncHideAllPropsBar() {
+    if (typeof document === 'undefined') return;
+    const bar = document.getElementById('sv5-l4-propsbar');
+    if (bar) bar.classList.toggle('sv5-l4-hideall-active', !!(C.getSharedState && C.getSharedState().hideAll));
+  }
+  const UI = window.SV5MT5LiveDrawingsUI;
+  if (UI && !UI.__sv5L42HideAllHooked) {
+    UI.__sv5L42HideAllHooked = true;
+    for (const fnName of ['refreshPropsBar', 'refreshToolbar', 'mount']) {
+      if (typeof UI[fnName] === 'function') {
+        const orig = UI[fnName];
+        UI[fnName] = function () { const r = orig.apply(this, arguments); syncHideAllPropsBar(); return r; };
+      }
+    }
+  }
+  syncHideAllPropsBar();
+  try { UI?.refreshToolbar?.(); } catch (_) {}
+  try { C.broadcastRender?.(); } catch (_) {}
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g2-channels-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L42_G2_CHANNELS_LOADED__) return;
+  const C = window.SV5MT5LiveDrawings;
+  const S = window.__SV5_L42_G2_SHARED__;
+  if (!C || typeof C.registerTool !== 'function' || !S) {
+    console.warn('[SV5 L4-2 G2 Channels] Requiere SV5MT5LiveDrawings y Bloque 1/2.');
+    return;
+  }
+  window.__SV5_L42_G2_CHANNELS_LOADED__ = true;
+
+  // ---------- Helpers geométricos de canales (60 FPS HiDPI) ----------
+  function pointInQuad(px, py, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+      const intersect = ((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-9) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  // Extiende 2 rectas dadas por (x1,y1)->(x2,y2) y (x1,y1b)->(x2,y2b) al rango X visible según extL/extR
+  function buildChannelBand(x1, y1, x2, y2, y1b, y2b, h, extL, extR) {
+    const plotL = h.plotLeft, plotR = h.plotLeft + h.plotW;
+    const dx = x2 - x1;
+    if (Math.abs(dx) < 1e-4) {
+      return {
+        a1: { x: x1, y: y1 }, a2: { x: x2, y: y2 },
+        b1: { x: x1, y: y1b }, b2: { x: x2, y: y2b }
+      };
+    }
+    const mA = (y2 - y1) / dx;
+    const mB = (y2b - y1b) / dx;
+    const goRight = dx >= 0;
+    const xStart = goRight ? (extL ? plotL : x1) : (extR ? plotL : x2);
+    const xEnd   = goRight ? (extR ? plotR : x2) : (extL ? plotR : x1);
+    const leftX = Math.max(plotL - 40, Math.min(xStart, xEnd));
+    const rightX = Math.min(plotR + 40, Math.max(xStart, xEnd));
+    if (rightX < plotL - 30 || leftX > plotR + 30) return null;
+    const evalA = x => y1 + mA * (x - x1);
+    const evalB = x => y1b + mB * (x - x1);
+    return {
+      a1: { x: leftX, y: evalA(leftX) }, a2: { x: rightX, y: evalA(rightX) },
+      b1: { x: leftX, y: evalB(leftX) }, b2: { x: rightX, y: evalB(rightX) }
+    };
+  }
+
+  function renderChannelBand(ctx, band, st, d, h, opts) {
+    if (!band) return;
+    const o = opts || {};
+    const { a1, a2, b1, b2 } = band;
+    const m1 = { x: (a1.x + b1.x) / 2, y: (a1.y + b1.y) / 2 };
+    const m2 = { x: (a2.x + b2.x) / 2, y: (a2.y + b2.y) / 2 };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(h.plotLeft, 0, h.plotW, h.plotH);
+    ctx.clip();
+
+    // Relleno (doble banda opcional para Regresión OLS)
+    if (st.fillOpacity > 0) {
+      if (o.splitFill) {
+        ctx.beginPath();
+        ctx.moveTo(a1.x, a1.y); ctx.lineTo(a2.x, a2.y); ctx.lineTo(m2.x, m2.y); ctx.lineTo(m1.x, m1.y); ctx.closePath();
+        ctx.fillStyle = S.hexToRgba(o.upperFill || st.fillColor, st.fillOpacity);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.moveTo(m1.x, m1.y); ctx.lineTo(m2.x, m2.y); ctx.lineTo(b2.x, b2.y); ctx.lineTo(b1.x, b1.y); ctx.closePath();
+        ctx.fillStyle = S.hexToRgba(o.lowerFill || st.fillColor, st.fillOpacity);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(a1.x, a1.y); ctx.lineTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y); ctx.lineTo(b1.x, b1.y); ctx.closePath();
+        ctx.fillStyle = S.hexToRgba(st.fillColor, st.fillOpacity);
+        ctx.fill();
+      }
+    }
+
+    // Bordes superior e inferior
+    S.strokeLine(ctx, a1.x, a1.y, a2.x, a2.y, st);
+    S.strokeLine(ctx, b1.x, b1.y, b2.x, b2.y, st);
+
+    // Línea media punteada
+    if (st.showMidline) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = Math.max(1, st.lineWidth * 0.8);
+      ctx.strokeStyle = S.hexToRgba(st.strokeColor, 0.85);
+      ctx.moveTo(m1.x, m1.y); ctx.lineTo(m2.x, m2.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Texto anclado centrado a lo largo del eje medio del canal
+    if (d.text && d.text.content) {
+      S.drawTextOnSegment(ctx, m1.x, m1.y, m2.x, m2.y, d.text, st.color);
+    }
+    ctx.restore();
+  }
+
+  function hitChannelBand(px, py, band, st) {
+    if (!band) return false;
+    const { a1, a2, b1, b2 } = band;
+    const tol = Math.max(7, st.lineWidth + 4);
+    if (S.distToSeg(px, py, a1.x, a1.y, a2.x, a2.y) <= tol) return true;
+    if (S.distToSeg(px, py, b1.x, b1.y, b2.x, b2.y) <= tol) return true;
+    if (st.showMidline) {
+      const mx1 = (a1.x + b1.x) / 2, my1 = (a1.y + b1.y) / 2;
+      const mx2 = (a2.x + b2.x) / 2, my2 = (a2.y + b2.y) / 2;
+      if (S.distToSeg(px, py, mx1, my1, mx2, my2) <= tol) return true;
+    }
+    if (st.fillOpacity > 0.01) {
+      return pointInQuad(px, py, [a1, a2, b2, b1]);
+    }
+    return false;
+  }
+
+  // Fallback limpio durante fase 1 del trazo (cuando un canal de 3 puntos aún tiene solo 2 anclas)
+  function drawDraftBase(ctx, d, h, st) {
+    const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]);
+    if (!p1 || !p2) return;
+    const clipped = S.clipLineToBox(p1.x, p1.y, p2.x, p2.y, h.plotLeft, 0, h.plotLeft + h.plotW, h.plotH, st.extendLeft, st.extendRight);
+    if (clipped) S.strokeLine(ctx, clipped.x1, clipped.y1, clipped.x2, clipped.y2, st);
+  }
+
+  // ---------- Geometría de cada uno de los 4 Canales ----------
+  function resolveParallel(d, h) {
+    const st = S.getStyle(d, h, '#38bdf8');
+    if (!d.anchors || d.anchors.length < 2) return null;
+    if (d.anchors.length < 3) return { draftOnly: true, st };
+    const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]), p3 = h.toXY(d.anchors[2]);
+    if (!p1 || !p2 || !p3) return null;
+    const dx = p2.x - p1.x, dy = p2.y - p1.y;
+    if (Math.abs(dx) < 1e-3) {
+      const ox = p3.x - p1.x;
+      return {
+        st,
+        band: {
+          a1: { x: p1.x, y: p1.y }, a2: { x: p2.x, y: p2.y },
+          b1: { x: p1.x + ox, y: p1.y }, b2: { x: p2.x + ox, y: p2.y }
+        }
+      };
+    }
+    const yAtC = p1.y + dy * ((p3.x - p1.x) / dx);
+    const offY = p3.y - yAtC;
+    return { st, band: buildChannelBand(p1.x, p1.y, p2.x, p2.y, p1.y + offY, p2.y + offY, h, st.extendLeft, st.extendRight) };
+  }
+
+  function resolveFlatTop(d, h) {
+    const st = S.getStyle(d, h, '#22c55e');
+    if (!d.anchors || d.anchors.length < 2) return null;
+    if (d.anchors.length < 3) return { draftOnly: true, st };
+    const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]), p3 = h.toXY(d.anchors[2]);
+    if (!p1 || !p2 || !p3) return null;
+    return { st, band: buildChannelBand(p1.x, p1.y, p2.x, p2.y, p3.y, p3.y, h, st.extendLeft, st.extendRight) };
+  }
+
+  function resolveDisjoint(d, h) {
+    const st = S.getStyle(d, h, '#f59e0b');
+    if (!d.anchors || d.anchors.length < 2) return null;
+    if (d.anchors.length < 3) return { draftOnly: true, st };
+    const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]), p3 = h.toXY(d.anchors[2]);
+    if (!p1 || !p2 || !p3) return null;
+    const dx = p2.x - p1.x;
+    if (Math.abs(dx) < 1e-3) {
+      const ox = p3.x - p1.x;
+      return {
+        st,
+        band: {
+          a1: { x: p1.x, y: p1.y }, a2: { x: p2.x, y: p2.y },
+          b1: { x: p1.x + ox, y: p1.y }, b2: { x: p2.x + ox, y: p2.y }
+        }
+      };
+    }
+    const m = (p2.y - p1.y) / dx;
+    const y1b = p3.y - m * (p1.x - p3.x);
+    const y2b = p3.y - m * (p2.x - p3.x);
+    return { st, band: buildChannelBand(p1.x, p1.y, p2.x, p2.y, y1b, y2b, h, st.extendLeft, st.extendRight) };
+  }
+
+  // Regresión lineal OLS real sobre los cierres de velas en el rango [tMin, tMax]
+  function computeRegressionOLS(a0, a1, h) {
+    const tMin = Math.min(a0.time, a1.time), tMax = Math.max(a0.time, a1.time);
+    const candles = h && Array.isArray(h.candles) ? h.candles : null;
+    if (!candles || candles.length < 2) return null;
+    let lo = 0, hi = candles.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (candles[mid].time < tMin) lo = mid + 1; else hi = mid; }
+    const iStart = lo;
+    lo = 0; hi = candles.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (candles[mid].time > tMax) hi = mid - 1; else lo = mid; }
+    const iEnd = lo;
+    const n = iEnd - iStart + 1;
+    if (n < 2 || candles[iStart].time > tMax || candles[iEnd].time < tMin) return null;
+
+    let sumY = 0;
+    for (let k = 0; k < n; k++) sumY += Number(candles[iStart + k].close);
+    const meanX = (n - 1) / 2, meanY = sumY / n;
+    let sxx = 0, sxy = 0, syy = 0;
+    for (let k = 0; k < n; k++) {
+      const dx = k - meanX, dy = Number(candles[iStart + k].close) - meanY;
+      sxx += dx * dx; sxy += dx * dy; syy += dy * dy;
+    }
+    const slope = sxx > 0 ? sxy / sxx : 0;
+    const intercept = meanY - slope * meanX;
+    let sse = 0;
+    for (let k = 0; k < n; k++) {
+      const err = Number(candles[iStart + k].close) - (intercept + slope * k);
+      sse += err * err;
+    }
+    const sigma = Math.sqrt(sse / n);
+    const pearson = (sxx > 0 && syy > 0) ? Math.max(-1, Math.min(1, sxy / Math.sqrt(sxx * syy))) : 0;
+    return {
+      n, pearson, sigma,
+      t0: candles[iStart].time, t1: candles[iEnd].time,
+      yMid0: intercept, yMid1: intercept + slope * (n - 1),
+      yUp0: intercept + 2 * sigma, yUp1: intercept + slope * (n - 1) + 2 * sigma,
+      yDn0: intercept - 2 * sigma, yDn1: intercept + slope * (n - 1) - 2 * sigma
+    };
+  }
+
+  function resolveRegression(d, h) {
+    const st = S.getStyle(d, h, '#38bdf8');
+    if (!d.anchors || d.anchors.length < 2) return null;
+    const ols = computeRegressionOLS(d.anchors[0], d.anchors[1], h);
+    if (ols) {
+      const x0 = h.timeToX(ols.t0), x1 = h.timeToX(ols.t1);
+      const yU0 = h.priceToY(ols.yUp0), yU1 = h.priceToY(ols.yUp1);
+      const yD0 = h.priceToY(ols.yDn0), yD1 = h.priceToY(ols.yDn1);
+      if ([x0, x1, yU0, yU1, yD0, yD1].every(v => v !== null && Number.isFinite(v))) {
+        return {
+          st, ols,
+          band: buildChannelBand(x0, yU0, x1, yU1, yD0, yD1, h, st.extendLeft, st.extendRight),
+          endPt: { x: x1, y: h.priceToY(ols.yMid1) }
+        };
+      }
+    }
+    // Fallback visual si el usuario aún está arrastrando fuera de velas grabadas
+    const p1 = h.toXY(d.anchors[0]), p2 = h.toXY(d.anchors[1]);
+    if (!p1 || !p2) return null;
+    const pad = 26;
+    return {
+      st, ols: null,
+      band: buildChannelBand(p1.x, p1.y - pad, p2.x, p2.y - pad, p1.y + pad, p2.y + pad, h, st.extendLeft, st.extendRight),
+      endPt: p2
+    };
+  }
+
+  // ---------- 4 HERRAMIENTAS DE CANALES (CIERRE DE LAS 13 DEL GRUPO #2) ----------
+  const CHANNEL_TOOLS = [
+    // #10 Canal Paralelo (3 anclas)
+    {
+      id: 'chan_parallel', group: 'lines', kind: 'drawing', name: 'Canal Paralelo',
+      icon: '<svg viewBox="0 0 24 24"><line x1="3" y1="15" x2="17" y2="5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="7" y1="19" x2="21" y2="9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="5" y1="17" x2="19" y2="7" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5 2.5"/><circle cx="3" cy="15" r="1.9" fill="currentColor"/><circle cx="17" cy="5" r="1.9" fill="currentColor"/><circle cx="14" cy="14" r="1.9" fill="currentColor"/></svg>',
+      points: 3, supportsFill: true, supportsExtend: true, supportsText: true,
+      defaultStyle: { color: '#38bdf8', lineWidth: 2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.14, extendLeft: false, extendRight: false, showMidline: true },
+      draw(ctx, d, h) {
+        const r = resolveParallel(d, h);
+        if (!r) return;
+        if (r.draftOnly) { drawDraftBase(ctx, d, h, r.st); return; }
+        renderChannelBand(ctx, r.band, r.st, d, h);
+      },
+      hitTest(px, py, d, h) {
+        const r = resolveParallel(d, h);
+        if (!r || r.draftOnly) return false;
+        return hitChannelBand(px, py, r.band, r.st);
+      }
+    },
+
+    // #11 Tendencia de Regresión (2 anclas — OLS real ±2σ + Pearson r)
+    {
+      id: 'chan_regression', group: 'lines', kind: 'drawing', name: 'Tendencia de Regresión',
+      icon: '<svg viewBox="0 0 24 24"><polygon points="4,12 20,4 20,12 4,20" fill="currentColor" fill-opacity="0.18"/><line x1="4" y1="12" x2="20" y2="4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><line x1="4" y1="20" x2="20" y2="12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><line x1="4" y1="16" x2="20" y2="8" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3 2.5"/><circle cx="4" cy="16" r="1.9" fill="currentColor"/><circle cx="20" cy="8" r="1.9" fill="currentColor"/></svg>',
+      points: 2, supportsFill: true, supportsExtend: true, supportsText: true,
+      defaultStyle: { color: '#38bdf8', lineWidth: 1.8, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.14, extendLeft: false, extendRight: false, showMidline: true },
+      draw(ctx, d, h) {
+        const r = resolveRegression(d, h);
+        if (!r || !r.band) return;
+        const isDefaultBlue = !d.style || !d.style.fillColor || d.style.fillColor.toLowerCase() === '#38bdf8';
+        renderChannelBand(ctx, r.band, r.st, d, h, {
+          splitFill: true,
+          upperFill: r.st.fillColor,
+          lowerFill: (h && h.isEraserHover) ? '#ef4444' : (isDefaultBlue ? '#ef4444' : r.st.fillColor)
+        });
+        if (r.ols && r.endPt && Number.isFinite(r.endPt.x) && Number.isFinite(r.endPt.y)) {
+          const badge = `r=${r.ols.pearson >= 0 ? '+' : ''}${r.ols.pearson.toFixed(2)} (±2σ · ${r.ols.n}v)`;
+          ctx.save();
+          ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const bw = ctx.measureText(badge).width + 12, bh = 18;
+          const bx = Math.max(h.plotLeft + 6, Math.min(h.plotLeft + h.plotW - bw - 6, r.endPt.x - bw / 2));
+          const by = Math.max(6, Math.min(h.plotH - bh - 6, r.endPt.y - bh - 8));
+          S.drawRoundRect(ctx, bx, by, bw, bh, 4);
+          ctx.fillStyle = 'rgba(15,23,42,0.88)'; ctx.fill();
+          ctx.lineWidth = 1; ctx.strokeStyle = S.hexToRgba(r.st.strokeColor, 0.75); ctx.stroke();
+          ctx.fillStyle = '#e2e8f0'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(badge, bx + bw / 2, by + bh / 2 + 0.5);
+          ctx.restore();
+        }
+      },
+      hitTest(px, py, d, h) {
+        const r = resolveRegression(d, h);
+        return r ? hitChannelBand(px, py, r.band, r.st) : false;
+      }
+    },
+
+    // #12 Parte Superior / Inferior Plana (3 anclas)
+    {
+      id: 'chan_flattop', group: 'lines', kind: 'drawing', name: 'Parte Superior / Inferior Plana',
+      icon: '<svg viewBox="0 0 24 24"><polygon points="4,17 20,7 20,18 4,18" fill="currentColor" fill-opacity="0.16"/><line x1="4" y1="17" x2="20" y2="7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="4" y1="18" x2="20" y2="18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="17" r="1.9" fill="currentColor"/><circle cx="20" cy="7" r="1.9" fill="currentColor"/><circle cx="12" cy="18" r="1.9" fill="currentColor"/></svg>',
+      points: 3, supportsFill: true, supportsExtend: true, supportsText: true,
+      defaultStyle: { color: '#22c55e', lineWidth: 2, lineStyle: 'solid', fillColor: '#22c55e', fillOpacity: 0.14, extendLeft: false, extendRight: false, showMidline: true },
+      draw(ctx, d, h) {
+        const r = resolveFlatTop(d, h);
+        if (!r) return;
+        if (r.draftOnly) { drawDraftBase(ctx, d, h, r.st); return; }
+        renderChannelBand(ctx, r.band, r.st, d, h);
+      },
+      hitTest(px, py, d, h) {
+        const r = resolveFlatTop(d, h);
+        if (!r || r.draftOnly) return false;
+        return hitChannelBand(px, py, r.band, r.st);
+      }
+    },
+
+    // #13 Canal Disjunto (3 anclas — pendientes opuestas simétricas)
+    {
+      id: 'chan_disjoint', group: 'lines', kind: 'drawing', name: 'Canal Disjunto',
+      icon: '<svg viewBox="0 0 24 24"><polygon points="4,15 20,6 20,18 4,9" fill="currentColor" fill-opacity="0.14"/><line x1="4" y1="15" x2="20" y2="6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="4" y1="9" x2="20" y2="18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="15" r="1.9" fill="currentColor"/><circle cx="20" cy="6" r="1.9" fill="currentColor"/><circle cx="12" cy="13.5" r="1.9" fill="currentColor"/></svg>',
+      points: 3, supportsFill: true, supportsExtend: true, supportsText: true,
+      defaultStyle: { color: '#f59e0b', lineWidth: 2, lineStyle: 'solid', fillColor: '#f59e0b', fillOpacity: 0.14, extendLeft: false, extendRight: false, showMidline: true },
+      draw(ctx, d, h) {
+        const r = resolveDisjoint(d, h);
+        if (!r) return;
+        if (r.draftOnly) { drawDraftBase(ctx, d, h, r.st); return; }
+        renderChannelBand(ctx, r.band, r.st, d, h);
+      },
+      hitTest(px, py, d, h) {
+        const r = resolveDisjoint(d, h);
+        if (!r || r.draftOnly) return false;
+        return hitChannelBand(px, py, r.band, r.st);
+      }
+    }
+  ];
+
+  for (const def of CHANNEL_TOOLS) S.registerSafe(C, def);
+
+  // Limpiar plannedNote del Grupo #2 ahora que las 13 herramientas están activas
+  if (Array.isArray(C.TOOLBAR_GROUPS)) {
+    const g2 = C.TOOLBAR_GROUPS.find(g => g && g.id === 'lines');
+    if (g2 && g2.plannedNote) g2.plannedNote = '';
+  }
+
+  try { window.SV5MT5LiveDrawingsUI?.refreshToolbar?.(); } catch (_) {}
+  try { C.broadcastRender?.(); } catch (_) {}
+})();
+</script>
 </body>
 </html>
       
