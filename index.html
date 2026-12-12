@@ -31915,6 +31915,1193 @@ const strategy = {
   try { C.broadcastRender?.(); } catch (_) {}
 })();
 </script>
+  <script id="sv5-mt5-live-drawings-g3-fib-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L43_G3_FIB_LOADED__) return;
+  window.__SV5_L43_G3_FIB_LOADED__ = true;
+
+  const D = window.SV5MT5LiveDrawings;
+  if (!D || typeof D.registerTool !== 'function') {
+    console.warn('[SV5 L4-3 G3 Fib] Core SV5MT5LiveDrawings no disponible.');
+    return;
+  }
+  const G2 = window.__SV5_L42_G2_SHARED__ || {};
+
+  const LEVEL_COLORS = {
+    '-0.618': '#38bdf8', '-0.272': '#06b6d4', '-0.236': '#22d3ee',
+    '0': '#94a3b8', '0.236': '#f43f5e', '0.25': '#f43f5e',
+    '0.382': '#fb923c', '0.5': '#22c55e', '0.618': '#14b8a6',
+    '0.705': '#f59e0b', '0.75': '#3b82f6', '0.786': '#3b82f6',
+    '0.886': '#60a5fa', '1': '#94a3b8', '1.272': '#818cf8',
+    '1.414': '#a78bfa', '1.5': '#a78bfa', '1.618': '#c084fc',
+    '2': '#e879f9', '2.618': '#ec4899', '3.618': '#f472b6', '4.236': '#fb7185'
+  };
+
+  function levelColor(v, fallback) {
+    const k = String(Math.round(Number(v) * 1000) / 1000);
+    return LEVEL_COLORS[k] || fallback || '#38bdf8';
+  }
+  function mkLvl(v, on, c) { return { v: Number(v), on: on !== false, c: c || levelColor(v) }; }
+  function mkList(arr, offSet, altCols) {
+    const off = new Set(offSet || []);
+    return arr.map((v, i) => mkLvl(v, !off.has(v), altCols ? altCols[i % altCols.length] : null));
+  }
+
+  const FIB_PRESETS = {
+    retracement: {
+      tv: mkList([-0.618, -0.272, 0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.272, 1.618, 2.618], [-0.618, -0.272, 0.705, 1.272, 2.618]),
+      ict: mkList([-0.618, -0.272, 0, 0.5, 0.618, 0.705, 0.786, 0.886, 1], [0.886]),
+      minimal: mkList([0, 0.5, 0.618, 1]),
+      extended: mkList([-0.618, -0.272, 0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.272, 1.618, 2.618])
+    },
+    extension: {
+      tv: mkList([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2.618]),
+      ict: mkList([0, 0.5, 0.618, 1, 1.272, 1.618, 2]),
+      minimal: mkList([0, 0.618, 1, 1.618]),
+      extended: mkList([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2.618, 3.618, 4.236])
+    },
+    channel: {
+      tv: mkList([0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618]),
+      ict: mkList([-0.5, 0, 0.5, 0.618, 0.705, 1, 1.5]),
+      minimal: mkList([0, 0.5, 1]),
+      extended: mkList([-0.618, -0.236, 0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618, 2.618])
+    },
+    speed_fan: {
+      tv: mkList([0.25, 0.382, 0.5, 0.618, 0.75, 1]),
+      ict: mkList([0.382, 0.5, 0.618, 0.705, 0.786, 1]),
+      minimal: mkList([0.382, 0.5, 0.618, 1]),
+      extended: mkList([0.236, 0.25, 0.382, 0.5, 0.618, 0.75, 0.786, 1])
+    },
+    circles: {
+      tv: mkList([0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.618, 2.618]),
+      ict: mkList([0.5, 0.618, 0.705, 0.786, 1, 1.618]),
+      minimal: mkList([0.5, 0.618, 1, 1.618]),
+      extended: mkList([0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618, 2.618, 3.618])
+    },
+    pitchfork: {
+      tv: mkList([0.5, 1, 1.5, 2], [1.5, 2], ['#38bdf8', '#3b82f6', '#a855f7', '#ec4899']),
+      ict: mkList([0.25, 0.5, 0.75, 1], [], ['#94a3b8', '#22c55e', '#f59e0b', '#3b82f6']),
+      minimal: mkList([0.5, 1], [], ['#38bdf8', '#3b82f6']),
+      extended: mkList([0.25, 0.5, 0.75, 1, 1.5, 2], [], ['#94a3b8', '#38bdf8', '#14b8a6', '#3b82f6', '#a855f7', '#ec4899'])
+    },
+    gann_box: {
+      tv: mkList([0, 0.25, 0.382, 0.5, 0.618, 0.75, 1]),
+      ict: mkList([0, 0.25, 0.5, 0.75, 1]),
+      minimal: mkList([0, 0.5, 1]),
+      extended: mkList([0, 0.125, 0.25, 0.382, 0.5, 0.618, 0.75, 0.875, 1])
+    },
+    timezone: {
+      tv: mkList([0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144], [], ['#38bdf8', '#818cf8']),
+      ict: mkList([0, 1, 2, 3, 5, 8, 13, 21, 34, 55], [], ['#f59e0b', '#14b8a6']),
+      minimal: mkList([0, 1, 2, 3, 5, 8, 13, 21], [], ['#38bdf8']),
+      extended: mkList([0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233], [], ['#38bdf8', '#c084fc'])
+    }
+  };
+
+  function cloneLevels(list) {
+    return (list || []).map(x => ({ v: Number(x.v), on: x.on !== false, c: x.c || levelColor(x.v) }));
+  }
+
+  function hexToRgba(color, alpha) {
+    if (typeof G2.hexToRgba === 'function') return G2.hexToRgba(color, alpha);
+    const a = Math.max(0, Math.min(1, Number(alpha)));
+    if (!color || typeof color !== 'string') return `rgba(56,189,248,${a})`;
+    const c = color.trim();
+    if (c.startsWith('#')) {
+      let h = c.slice(1);
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      if (h.length === 6) {
+        const n = parseInt(h, 16);
+        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+      }
+    }
+    const m = c.match(/[\d.]+/g);
+    if ((c.startsWith('rgb(') || c.startsWith('rgba(')) && m && m.length >= 3) {
+      return `rgba(${m[0]},${m[1]},${m[2]},${a})`;
+    }
+    return `rgba(56,189,248,${a})`;
+  }
+
+  function applyDash(ctx, lineStyle, lw) {
+    const w = Math.max(1, Number(lw) || 1);
+    if (lineStyle === 'dashed') ctx.setLineDash([Math.max(5, w * 4), Math.max(3, w * 2.5)]);
+    else if (lineStyle === 'dotted') ctx.setLineDash([Math.max(1.5, w * 1.2), Math.max(2.5, w * 2)]);
+    else ctx.setLineDash([]);
+  }
+
+  function plotBounds(h) {
+    const left = Number(h && h.plotLeft) || 0, w = Number(h && h.plotW) || 0, bh = Number(h && h.plotH) || 0;
+    return { left, top: 0, right: left + w, bottom: bh, w, h: bh };
+  }
+
+  function getStyle(d, defaults) {
+    const s = Object.assign({}, defaults || {}, (d && d.style) || {});
+    return {
+      color: s.color || '#38bdf8',
+      lineWidth: Math.max(0.5, Number(s.lineWidth) || 1.2),
+      lineStyle: s.lineStyle || 'solid',
+      fillColor: s.fillColor || s.color || '#38bdf8',
+      fillOpacity: s.fillOpacity != null ? Math.max(0, Math.min(1, Number(s.fillOpacity))) : 0.09,
+      extendLeft: !!s.extendLeft, extendRight: !!s.extendRight,
+      showMidline: s.showMidline !== false, reverse: !!s.reverse,
+      showPrices: s.showPrices !== false, showPercents: !!s.showPercents, showLabels: s.showLabels !== false,
+      levels: Array.isArray(s.levels) && s.levels.length ? s.levels : null
+    };
+  }
+
+  function getActiveLevels(d, presetKey) {
+    const raw = (d && d.style && Array.isArray(d.style.levels) && d.style.levels.length)
+      ? d.style.levels : (FIB_PRESETS[presetKey] ? FIB_PRESETS[presetKey].tv : []);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const it = raw[i];
+      if (typeof it === 'number' && Number.isFinite(it)) out.push({ v: it, on: true, c: levelColor(it) });
+      else if (it && it.on !== false && Number.isFinite(Number(it.v))) out.push({ v: Number(it.v), on: true, c: it.c || levelColor(it.v) });
+    }
+    return out;
+  }
+
+  function fmtPrice(v, digits) {
+    if (!Number.isFinite(v)) return '—';
+    return v.toFixed(Number.isInteger(digits) && digits >= 0 && digits <= 8 ? digits : 5);
+  }
+
+  function fmtLevel(v, asPct) {
+    if (!Number.isFinite(v)) return '';
+    return asPct ? `${Math.round(v * 10000) / 100}%` : String(Math.round(v * 10000) / 10000);
+  }
+
+  function distToSeg(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1, lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  // Liang-Barsky genérico: segmento, rayo o línea infinita recortada al plot
+  function clipLineToBox(x1, y1, x2, y2, left, top, right, bottom, extL, extR) {
+    const dx = x2 - x1, dy = y2 - y1;
+    if (Math.hypot(dx, dy) < 1e-6) return null;
+    let t0 = extL ? -1e6 : 0, t1 = extR ? 1e6 : 1;
+    const p = [-dx, dx, -dy, dy], q = [x1 - left, right - x1, y1 - top, bottom - y1];
+    for (let i = 0; i < 4; i++) {
+      if (Math.abs(p[i]) < 1e-9) { if (q[i] < 0) return null; }
+      else {
+        const t = q[i] / p[i];
+        if (p[i] < 0) { if (t > t1) return null; if (t > t0) t0 = t; }
+        else { if (t < t0) return null; if (t < t1) t1 = t; }
+      }
+    }
+    return t0 <= t1 ? { x1: x1 + t0 * dx, y1: y1 + t0 * dy, x2: x1 + t1 * dx, y2: y1 + t1 * dy } : null;
+  }
+
+  function clipRay(ox, oy, dx, dy, bounds, extBack) {
+    return clipLineToBox(ox, oy, ox + dx, oy + dy, bounds.left, bounds.top, bounds.right, bounds.bottom, !!extBack, true);
+  }
+
+  function drawGuide(ctx, x1, y1, x2, y2, color) {
+    ctx.save();
+    ctx.strokeStyle = hexToRgba(color || '#94a3b8', 0.55);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBadge(ctx, text, x, y, color, align, bgAlpha) {
+    if (!text) return;
+    ctx.save();
+    ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = align || 'left';
+    const tw = ctx.measureText(text).width, padX = 4, bh = 15;
+    let rx = x;
+    if (align === 'right') rx = x - tw - padX * 2;
+    else if (align === 'center') rx = x - tw / 2 - padX;
+    ctx.fillStyle = `rgba(11,17,30,${bgAlpha != null ? bgAlpha : 0.72})`;
+    ctx.fillRect(rx, y - bh / 2, tw + padX * 2, bh);
+    ctx.fillStyle = color || '#e2e8f0';
+    ctx.fillText(text, align === 'right' ? x - padX : (align === 'center' ? x : x + padX), y + 0.5);
+    ctx.restore();
+  }
+
+  function drawHorizLevels(ctx, rows, xL, xR, b, st, h, keyLevels) {
+    if (st.fillOpacity > 0 && rows.length > 1) {
+      for (let i = 0; i < rows.length - 1; i++) {
+        const y1 = rows[i].y, y2 = rows[i + 1].y, bh = Math.abs(y2 - y1);
+        if (bh < 0.5) continue;
+        ctx.fillStyle = hexToRgba(rows[i + 1].c, st.fillOpacity);
+        ctx.fillRect(xL, Math.min(y1, y2), Math.max(1, xR - xL), bh);
+      }
+    }
+    const labelRight = (xR - xL < 95) || (xL < b.left + 8 && !st.extendRight);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (r.y < b.top - 20 || r.y > b.bottom + 20) continue;
+      ctx.save();
+      ctx.strokeStyle = h.isEraserHover ? '#fb7185' : r.c;
+      ctx.lineWidth = keyLevels.has(r.v) ? st.lineWidth + 0.35 : st.lineWidth;
+      applyDash(ctx, st.lineStyle, st.lineWidth);
+      ctx.beginPath(); ctx.moveTo(xL, r.y); ctx.lineTo(xR, r.y); ctx.stroke();
+      ctx.restore();
+      if (st.showLabels) {
+        const lbl = fmtLevel(r.v, st.showPercents) + (st.showPrices ? ` (${fmtPrice(r.price, h.digits)})` : '');
+        const tx = labelRight ? Math.min(xR - 2, b.right - 4) : Math.max(xL + 2, b.left + 4);
+        drawBadge(ctx, lbl, tx, r.y - 8, r.c, labelRight ? 'right' : 'left', 0.68);
+      }
+    }
+  }
+
+  function withPlotClip(ctx, b, fn) {
+    ctx.save(); ctx.beginPath(); ctx.rect(b.left, b.top, b.w, b.h); ctx.clip();
+    try { fn(); } finally { ctx.restore(); }
+  }
+
+  function registerSafe(def) {
+    if (typeof G2.registerSafe === 'function') return G2.registerSafe(def);
+    try { D.registerTool(def); } catch (e) { console.warn('[SV5 L4-3] registerTool:', def && def.id, e); }
+  }
+
+  window.__SV5_L43_G3_SHARED__ = {
+    LEVEL_COLORS, levelColor, mkLvl, FIB_PRESETS, cloneLevels, hexToRgba,
+    applyDash, plotBounds, getStyle, getActiveLevels, fmtPrice, fmtLevel,
+    distToSeg, clipLineToBox, clipRay, drawGuide, drawBadge, registerSafe, withPlotClip
+  };
+
+  // ---- 1. RETROCESO DE FIBONACCI (2 anclas, Alt+F) ----
+  const KEY_RETRACE = new Set([0, 0.5, 0.618, 1]);
+  function calcRetrace(d, h, st) {
+    const a0 = d.anchors[0], a1 = d.anchors[1], p0 = h.toXY(a0), p1 = h.toXY(a1);
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h);
+    const xL = st.extendLeft ? b.left : Math.min(p0.x, p1.x);
+    const xR = st.extendRight ? b.right : Math.max(p0.x, p1.x);
+    const rows = getActiveLevels(d, 'retracement').sort((x, y) => x.v - y.v).map(lv => {
+      const price = st.reverse ? (a0.price + (a1.price - a0.price) * lv.v) : (a1.price + (a0.price - a1.price) * lv.v);
+      return { v: lv.v, c: lv.c, price, y: h.priceToY(price) };
+    }).filter(r => r.y != null && Number.isFinite(r.y));
+    return { p0, p1, b, xL, xR, rows };
+  }
+
+  registerSafe({
+    id: 'fib_retracement', group: 'fib', kind: 'drawing', name: 'Retroceso de Fibonacci', shortcut: 'Alt+F',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 5h16M4 10h16M4 14.5h16M4 19h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M6 19L18 5" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5 2.5" opacity=".75"/><circle cx="6" cy="19" r="1.7" fill="currentColor"/><circle cx="18" cy="5" r="1.7" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: true, supportsText: true,
+    defaultStyle: {
+      color: '#38bdf8', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.09,
+      extendLeft: false, extendRight: false, showMidline: true, reverse: false,
+      showPrices: true, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.retracement.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const st = getStyle(d, this.defaultStyle), c = calcRetrace(d, h, st);
+      if (!c) return;
+      withPlotClip(ctx, c.b, () => {
+        drawGuide(ctx, c.p0.x, c.p0.y, c.p1.x, c.p1.y, st.color);
+        drawHorizLevels(ctx, c.rows, c.xL, c.xR, c.b, st, h, KEY_RETRACE);
+        if (d.text && d.text.content && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, d, (c.xL + c.xR) / 2, Math.min(c.p0.y, c.p1.y) - 16);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const c = calcRetrace(d, h, getStyle(d, this.defaultStyle));
+      if (!c) return false;
+      if (distToSeg(px, py, c.p0.x, c.p0.y, c.p1.x, c.p1.y) <= 7) return true;
+      return c.rows.some(r => distToSeg(px, py, c.xL, r.y, c.xR, r.y) <= 6.5);
+    }
+  });
+
+  // ---- 2. EXTENSIÓN DE FIBONACCI BASADA EN TENDENCIA (3 anclas) ----
+  const KEY_EXT = new Set([0.618, 1, 1.618]);
+  function calcExt(d, h, st) {
+    const a0 = d.anchors[0], a1 = d.anchors[1], a2 = d.anchors[2];
+    const p0 = h.toXY(a0), p1 = h.toXY(a1), p2 = a2 ? h.toXY(a2) : null;
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h);
+    if (!p2 || !a2) return { p0, p1, p2: null, b, xL: p0.x, xR: p1.x, rows: [] };
+    const delta = (a1.price - a0.price) * (st.reverse ? -1 : 1);
+    const xL = st.extendLeft ? b.left : p2.x;
+    const xR = st.extendRight ? b.right : Math.min(b.right, p2.x + Math.max(120, Math.abs(p1.x - p0.x) * 1.15));
+    const rows = getActiveLevels(d, 'extension').sort((x, y) => x.v - y.v).map(lv => {
+      const price = a2.price + delta * lv.v;
+      return { v: lv.v, c: lv.c, price, y: h.priceToY(price) };
+    }).filter(r => r.y != null && Number.isFinite(r.y));
+    return { p0, p1, p2, b, xL, xR, rows };
+  }
+
+  registerSafe({
+    id: 'fib_extension', group: 'fib', kind: 'drawing', name: 'Extensión de Fib. basada en Tendencia', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><polyline points="4,18 9,8 13,13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.2 2"/><path d="M12 6h9M12 10.5h9M12 15h9M12 19h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="4" cy="18" r="1.5" fill="currentColor"/><circle cx="9" cy="8" r="1.5" fill="currentColor"/><circle cx="13" cy="13" r="1.5" fill="currentColor"/></svg>',
+    points: 3, supportsFill: true, supportsExtend: true, supportsText: true,
+    defaultStyle: {
+      color: '#a855f7', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#a855f7', fillOpacity: 0.08,
+      extendLeft: false, extendRight: true, showMidline: true, reverse: false,
+      showPrices: true, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.extension.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const st = getStyle(d, this.defaultStyle), c = calcExt(d, h, st);
+      if (!c) return;
+      withPlotClip(ctx, c.b, () => {
+        drawGuide(ctx, c.p0.x, c.p0.y, c.p1.x, c.p1.y, st.color);
+        if (!c.p2) return;
+        drawGuide(ctx, c.p1.x, c.p1.y, c.p2.x, c.p2.y, st.color);
+        drawHorizLevels(ctx, c.rows, c.xL, c.xR, c.b, st, h, KEY_EXT);
+        if (d.text && d.text.content && typeof h.drawAnchoredText === 'function') {
+          h.drawAnchoredText(ctx, d, c.p2.x, c.p2.y - 16);
+        }
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const c = calcExt(d, h, getStyle(d, this.defaultStyle));
+      if (!c) return false;
+      if (distToSeg(px, py, c.p0.x, c.p0.y, c.p1.x, c.p1.y) <= 7) return true;
+      if (!c.p2) return false;
+      if (distToSeg(px, py, c.p1.x, c.p1.y, c.p2.x, c.p2.y) <= 7) return true;
+      return c.rows.some(r => distToSeg(px, py, c.xL, r.y, c.xR, r.y) <= 6.5);
+    }
+  });
+
+  // ---- 3. CANAL DE FIBONACCI (3 anclas) ----
+  function calcChannel(d, h, st) {
+    const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+    const p2 = d.anchors[2] ? h.toXY(d.anchors[2]) : null;
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h);
+    if (!p2) return { p0, p1, p2: null, b, lines: [] };
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const offX = Math.abs(dx) > 1e-3 ? 0 : (p2.x - p0.x);
+    const offY = Math.abs(dx) > 1e-3 ? (p2.y - (p0.y + ((p2.x - p0.x) / dx) * dy)) : 0;
+    const dir = st.reverse ? -1 : 1;
+    const lines = [];
+    getActiveLevels(d, 'channel').sort((x, y) => x.v - y.v).forEach(lv => {
+      const f = lv.v * dir, ax = p0.x + offX * f, ay = p0.y + offY * f;
+      const seg = clipLineToBox(ax, ay, p1.x + offX * f, p1.y + offY * f, b.left, b.top, b.right, b.bottom, st.extendLeft, st.extendRight);
+      if (seg) lines.push({ v: lv.v, c: lv.c, ax, ay, seg });
+    });
+    return { p0, p1, p2, b, lines };
+  }
+
+  registerSafe({
+    id: 'fib_channel', group: 'fib', kind: 'drawing', name: 'Canal de Fibonacci', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><line x1="4" y1="18" x2="18" y2="10" stroke="currentColor" stroke-width="1.7"/><line x1="4" y1="13" x2="18" y2="5" stroke="currentColor" stroke-width="1.3" opacity=".8"/><line x1="6" y1="21" x2="20" y2="13" stroke="currentColor" stroke-width="1.3" opacity=".6"/><circle cx="4" cy="18" r="1.5" fill="currentColor"/><circle cx="18" cy="10" r="1.5" fill="currentColor"/><circle cx="11" cy="9" r="1.5" fill="currentColor"/></svg>',
+    points: 3, supportsFill: true, supportsExtend: true, supportsText: true,
+    defaultStyle: {
+      color: '#38bdf8', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.08,
+      extendLeft: false, extendRight: true, showMidline: true, reverse: false,
+      showPrices: false, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.channel.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const st = getStyle(d, this.defaultStyle), c = calcChannel(d, h, st);
+      if (!c) return;
+      withPlotClip(ctx, c.b, () => {
+        if (!c.p2) { drawGuide(ctx, c.p0.x, c.p0.y, c.p1.x, c.p1.y, st.color); return; }
+        if (st.fillOpacity > 0 && c.lines.length > 1) {
+          for (let i = 0; i < c.lines.length - 1; i++) {
+            const s1 = c.lines[i].seg, s2 = c.lines[i + 1].seg;
+            ctx.fillStyle = hexToRgba(c.lines[i + 1].c, st.fillOpacity);
+            ctx.beginPath();
+            ctx.moveTo(s1.x1, s1.y1); ctx.lineTo(s1.x2, s1.y2); ctx.lineTo(s2.x2, s2.y2); ctx.lineTo(s2.x1, s2.y1);
+            ctx.closePath(); ctx.fill();
+          }
+        }
+        c.lines.forEach(ln => {
+          const s = ln.seg;
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : ln.c;
+          ctx.lineWidth = (ln.v === 0 || ln.v === 1) ? st.lineWidth + 0.4 : st.lineWidth;
+          applyDash(ctx, st.lineStyle, st.lineWidth);
+          ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+          ctx.restore();
+          if (st.showLabels) {
+            const lx = Math.max(c.b.left + 8, Math.min(c.b.right - 36, ln.ax));
+            const ly = Math.max(c.b.top + 10, Math.min(c.b.bottom - 10, ln.ay));
+            drawBadge(ctx, fmtLevel(ln.v, st.showPercents), lx, ly - 8, ln.c, 'left', 0.65);
+          }
+        });
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const c = calcChannel(d, h, getStyle(d, this.defaultStyle));
+      if (!c) return false;
+      if (!c.p2) return distToSeg(px, py, c.p0.x, c.p0.y, c.p1.x, c.p1.y) <= 7;
+      return c.lines.some(ln => distToSeg(px, py, ln.seg.x1, ln.seg.y1, ln.seg.x2, ln.seg.y2) <= 7);
+    }
+  });
+
+  // ---- 4. ZONA HORARIA DE FIBONACCI (2 anclas) ----
+  function calcTZ(d, h) {
+    const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h), dx = p1.x - p0.x, cols = [];
+    getActiveLevels(d, 'timezone').forEach(lv => {
+      const x = Math.abs(dx) < 1.5 ? (lv.v === 0 ? p0.x : null) : (p0.x + lv.v * dx);
+      if (x != null && x >= b.left - 4 && x <= b.right + 4) cols.push({ v: lv.v, c: lv.c, x });
+    });
+    return { p0, p1, b, cols };
+  }
+
+  registerSafe({
+    id: 'fib_timezone', group: 'fib', kind: 'drawing', name: 'Zona Horaria de Fibonacci', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><path d="M5 4v16M8 4v16M12 4v16M17 4v16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="5" cy="14" r="1.6" fill="currentColor"/><circle cx="8" cy="10" r="1.6" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: {
+      color: '#38bdf8', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.06,
+      extendLeft: false, extendRight: false, showMidline: true, reverse: false,
+      showPrices: false, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.timezone.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const st = getStyle(d, this.defaultStyle), c = calcTZ(d, h);
+      if (!c) return;
+      withPlotClip(ctx, c.b, () => {
+        if (st.fillOpacity > 0 && c.cols.length > 1) {
+          for (let i = 0; i < c.cols.length - 1; i += 2) {
+            ctx.fillStyle = hexToRgba(c.cols[i].c, st.fillOpacity);
+            ctx.fillRect(Math.min(c.cols[i].x, c.cols[i + 1].x), c.b.top, Math.abs(c.cols[i + 1].x - c.cols[i].x), c.b.h);
+          }
+        }
+        drawGuide(ctx, c.p0.x, c.p0.y, c.p1.x, c.p1.y, st.color);
+        c.cols.forEach(col => {
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : col.c;
+          ctx.lineWidth = (col.v === 0 || col.v === 1) ? st.lineWidth + 0.35 : st.lineWidth;
+          applyDash(ctx, st.lineStyle, st.lineWidth);
+          ctx.beginPath(); ctx.moveTo(col.x, c.b.top); ctx.lineTo(col.x, c.b.bottom); ctx.stroke();
+          ctx.restore();
+          if (st.showLabels) drawBadge(ctx, String(col.v), col.x, c.b.bottom - 14, col.c, 'center', 0.78);
+        });
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const c = calcTZ(d, h);
+      if (!c) return false;
+      return distToSeg(px, py, c.p0.x, c.p0.y, c.p1.x, c.p1.y) <= 7 || c.cols.some(col => Math.abs(px - col.x) <= 6.5);
+    }
+  });
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g3-pitch-gann-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L43_G3_PG_LOADED__) return;
+  window.__SV5_L43_G3_PG_LOADED__ = true;
+
+  const S = window.__SV5_L43_G3_SHARED__;
+  if (!S) {
+    console.warn('[SV5 L4-3 G3 Pitch/Gann] Falta Bloque 1/3 (__SV5_L43_G3_SHARED__).');
+    return;
+  }
+
+  const {
+    FIB_PRESETS, cloneLevels, hexToRgba, applyDash, plotBounds,
+    getStyle, getActiveLevels, fmtPrice, fmtLevel, distToSeg,
+    clipLineToBox, clipRay, drawGuide, drawBadge, registerSafe, withPlotClip
+  } = S;
+
+  // ---- 5. ABANICO DE VELOCIDAD / RESISTENCIA FIBONACCI (2 anclas) ----
+  function calcSpeedFan(d, h, st) {
+    const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h), dx = p1.x - p0.x, dy = p1.y - p0.y, rays = [];
+    getActiveLevels(d, 'speed_fan').forEach(lv => {
+      const pSeg = clipLineToBox(p0.x, p0.y, p1.x, p0.y + lv.v * dy, b.left, b.top, b.right, b.bottom, st.extendLeft, st.extendRight);
+      if (pSeg) rays.push({ v: lv.v, c: lv.c, seg: pSeg, tx: p1.x, ty: p0.y + lv.v * dy });
+      if (Math.abs(lv.v - 1) > 1e-4) {
+        const tSeg = clipLineToBox(p0.x, p0.y, p0.x + lv.v * dx, p1.y, b.left, b.top, b.right, b.bottom, st.extendLeft, st.extendRight);
+        if (tSeg) rays.push({ v: lv.v, c: lv.c, seg: tSeg, tx: p0.x + lv.v * dx, ty: p1.y });
+      }
+    });
+    return { p0, p1, b, rays };
+  }
+
+  registerSafe({
+    id: 'fib_speed_fan', group: 'fib', kind: 'drawing', name: 'Abanico de Velocidad Fib.', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 19L19 5M4 19L20 10M4 19L20 15M4 19L12 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="4" y="5" width="15" height="14" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 2" opacity=".55"/><circle cx="4" cy="19" r="1.7" fill="currentColor"/><circle cx="19" cy="5" r="1.7" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: true, supportsText: true,
+    defaultStyle: {
+      color: '#38bdf8', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.06,
+      extendLeft: false, extendRight: true, showMidline: true, reverse: false,
+      showPrices: false, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.speed_fan.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const st = getStyle(d, this.defaultStyle), c = calcSpeedFan(d, h, st);
+      if (!c) return;
+      withPlotClip(ctx, c.b, () => {
+        ctx.save();
+        const rx = Math.min(c.p0.x, c.p1.x), ry = Math.min(c.p0.y, c.p1.y), rw = Math.abs(c.p1.x - c.p0.x), rh = Math.abs(c.p1.y - c.p0.y);
+        if (st.fillOpacity > 0) { ctx.fillStyle = hexToRgba(st.fillColor, st.fillOpacity); ctx.fillRect(rx, ry, rw, rh); }
+        ctx.strokeStyle = hexToRgba(st.color, 0.45); ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+        c.rays.forEach(r => {
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : r.c;
+          ctx.lineWidth = r.v === 1 ? st.lineWidth + 0.35 : st.lineWidth;
+          applyDash(ctx, st.lineStyle, st.lineWidth);
+          ctx.beginPath(); ctx.moveTo(r.seg.x1, r.seg.y1); ctx.lineTo(r.seg.x2, r.seg.y2); ctx.stroke();
+          ctx.restore();
+          if (st.showLabels) {
+            const lx = Math.max(c.b.left + 12, Math.min(c.b.right - 28, r.tx));
+            const ly = Math.max(c.b.top + 10, Math.min(c.b.bottom - 10, r.ty));
+            drawBadge(ctx, fmtLevel(r.v, st.showPercents), lx, ly, r.c, 'center', 0.70);
+          }
+        });
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const c = calcSpeedFan(d, h, getStyle(d, this.defaultStyle));
+      if (!c) return false;
+      const { p0, p1 } = c;
+      if (distToSeg(px, py, p0.x, p0.y, p1.x, p0.y) <= 6.5 || distToSeg(px, py, p1.x, p0.y, p1.x, p1.y) <= 6.5 ||
+          distToSeg(px, py, p1.x, p1.y, p0.x, p1.y) <= 6.5 || distToSeg(px, py, p0.x, p1.y, p0.x, p0.y) <= 6.5) return true;
+      return c.rays.some(r => distToSeg(px, py, r.seg.x1, r.seg.y1, r.seg.x2, r.seg.y2) <= 6.5);
+    }
+  });
+
+  // ---- HELPER UNIFICADO PARA LOS 3 TRIDENTES (ANDREWS / SCHIFF / MOD SCHIFF) ----
+  function calcPitchfork(d, h, st, mode) {
+    const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+    const p2 = d.anchors[2] ? h.toXY(d.anchors[2]) : null;
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h);
+    if (!p2) return { p0, p1, p2: null, b, lines: [] };
+
+    const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+    const ox = mode === 'mod_schiff' ? (p0.x + p1.x) / 2 : p0.x;
+    const oy = mode === 'andrews' ? p0.y : (p0.y + p1.y) / 2;
+    const dirX = mx - ox, dirY = my - oy;
+    if (Math.hypot(dirX, dirY) < 1e-4) return { p0, p1, p2, o: { x: ox, y: oy }, b, lines: [] };
+
+    const halfX = (p1.x - p2.x) / 2, halfY = (p1.y - p2.y) / 2;
+    const lvls = getActiveLevels(d, 'pitchfork').sort((a, b2) => a.v - b2.v);
+    const signed = [];
+    for (let i = lvls.length - 1; i >= 0; i--) signed.push({ v: -lvls[i].v, c: lvls[i].c });
+    signed.push({ v: 0, c: st.color, isMedian: true });
+    for (let i = 0; i < lvls.length; i++) signed.push({ v: lvls[i].v, c: lvls[i].c });
+
+    const lines = [];
+    signed.forEach(it => {
+      const sx = it.isMedian ? ox : (mx + halfX * it.v);
+      const sy = it.isMedian ? oy : (my + halfY * it.v);
+      const seg = clipRay(sx, sy, dirX, dirY, b, st.extendLeft);
+      if (seg) lines.push({ v: it.v, c: it.c, isMedian: !!it.isMedian, seg });
+    });
+    return { p0, p1, p2, o: { x: ox, y: oy }, b, lines };
+  }
+
+  function makePitchfork(id, name, mode, defaultColor, icon) {
+    return {
+      id, group: 'fib', kind: 'drawing', name, shortcut: '', icon,
+      points: 3, supportsFill: true, supportsExtend: true, supportsText: true,
+      defaultStyle: {
+        color: defaultColor, lineWidth: 1.4, lineStyle: 'solid', fillColor: defaultColor, fillOpacity: 0.08,
+        extendLeft: false, extendRight: true, showMidline: true, reverse: false,
+        showPrices: false, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.pitchfork.tv)
+      },
+      draw(ctx, d, h) {
+        if (!d.anchors || d.anchors.length < 2) return;
+        const st = getStyle(d, this.defaultStyle), c = calcPitchfork(d, h, st, mode);
+        if (!c) return;
+        withPlotClip(ctx, c.b, () => {
+          if (!c.p2) { drawGuide(ctx, c.p0.x, c.p0.y, c.p1.x, c.p1.y, st.color); return; }
+          if (st.fillOpacity > 0 && c.lines.length > 1) {
+            for (let i = 0; i < c.lines.length - 1; i++) {
+              const s1 = c.lines[i].seg, s2 = c.lines[i + 1].seg;
+              const col = Math.abs(c.lines[i].v) >= Math.abs(c.lines[i + 1].v) ? c.lines[i].c : c.lines[i + 1].c;
+              ctx.fillStyle = hexToRgba(col, st.fillOpacity);
+              ctx.beginPath();
+              ctx.moveTo(s1.x1, s1.y1); ctx.lineTo(s1.x2, s1.y2); ctx.lineTo(s2.x2, s2.y2); ctx.lineTo(s2.x1, s2.y1);
+              ctx.closePath(); ctx.fill();
+            }
+          }
+          drawGuide(ctx, c.p1.x, c.p1.y, c.p2.x, c.p2.y, st.color);
+          if (mode !== 'andrews' && c.o) drawGuide(ctx, c.p0.x, c.p0.y, c.o.x, c.o.y, '#94a3b8');
+          c.lines.forEach(ln => {
+            ctx.save();
+            ctx.strokeStyle = h.isEraserHover ? '#fb7185' : ln.c;
+            ctx.lineWidth = ln.isMedian ? st.lineWidth + 0.45 : (Math.abs(ln.v) === 1 ? st.lineWidth + 0.15 : st.lineWidth);
+            applyDash(ctx, (!ln.isMedian && Math.abs(ln.v) !== 1) ? 'dashed' : st.lineStyle, st.lineWidth);
+            ctx.beginPath(); ctx.moveTo(ln.seg.x1, ln.seg.y1); ctx.lineTo(ln.seg.x2, ln.seg.y2); ctx.stroke();
+            ctx.restore();
+          });
+          if (d.text && d.text.content && c.o && typeof h.drawAnchoredText === 'function') {
+            h.drawAnchoredText(ctx, d, c.o.x, c.o.y - 14);
+          }
+        });
+      },
+      hitTest(px, py, d, h) {
+        if (!d.anchors || d.anchors.length < 2) return false;
+        const c = calcPitchfork(d, h, getStyle(d, this.defaultStyle), mode);
+        if (!c) return false;
+        if (!c.p2) return distToSeg(px, py, c.p0.x, c.p0.y, c.p1.x, c.p1.y) <= 7;
+        if (distToSeg(px, py, c.p1.x, c.p1.y, c.p2.x, c.p2.y) <= 7) return true;
+        return c.lines.some(ln => distToSeg(px, py, ln.seg.x1, ln.seg.y1, ln.seg.x2, ln.seg.y2) <= 7);
+      }
+    };
+  }
+
+  // ---- 6, 7, 8: TRIDENTES ----
+  registerSafe(makePitchfork('pitch_andrews', 'Tridente de Andrews', 'andrews', '#38bdf8',
+    '<svg viewBox="0 0 24 24"><path d="M4 19L20 5M8 10L20 1M12 18L22 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="8" y1="10" x2="12" y2="18" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2"/><circle cx="4" cy="19" r="1.5" fill="currentColor"/><circle cx="8" cy="10" r="1.5" fill="currentColor"/><circle cx="12" cy="18" r="1.5" fill="currentColor"/></svg>'));
+  registerSafe(makePitchfork('pitch_schiff', 'Tridente de Schiff', 'schiff', '#22c55e',
+    '<svg viewBox="0 0 24 24"><path d="M4 14L20 6M8 8L20 2M12 17L21 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="4" y1="19" x2="4" y2="14" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2"/><circle cx="4" cy="19" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="12" cy="17" r="1.5" fill="currentColor"/></svg>'));
+  registerSafe(makePitchfork('pitch_mod_schiff', 'Tridente de Schiff Modificado', 'mod_schiff', '#f59e0b',
+    '<svg viewBox="0 0 24 24"><path d="M6 13L20 6M9 7L20 2M13 17L21 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="4" y1="19" x2="9" y2="7" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2"/><circle cx="4" cy="19" r="1.5" fill="currentColor"/><circle cx="9" cy="7" r="1.5" fill="currentColor"/><circle cx="13" cy="17" r="1.5" fill="currentColor"/></svg>'));
+
+  // ---- 9. CÍRCULOS DE FIBONACCI (2 anclas) ----
+  registerSafe({
+    id: 'fib_circles', group: 'fib', kind: 'drawing', name: 'Círculos de Fibonacci', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="12" cy="12" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.3" opacity=".75"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: {
+      color: '#38bdf8', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.05,
+      extendLeft: false, extendRight: false, showMidline: true, reverse: false,
+      showPrices: false, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.circles.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+      if (!p0 || !p1) return;
+      const st = getStyle(d, this.defaultStyle), b = plotBounds(h), R = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      if (R < 1) return;
+      const lvls = getActiveLevels(d, 'circles').filter(l => l.v > 0).sort((a, b2) => b2.v - a.v);
+      withPlotClip(ctx, b, () => {
+        drawGuide(ctx, p0.x, p0.y, p1.x, p1.y, st.color);
+        lvls.forEach(lv => {
+          const rad = R * lv.v;
+          if (rad < 1 || rad > 6000) return;
+          ctx.save();
+          ctx.beginPath(); ctx.arc(p0.x, p0.y, rad, 0, Math.PI * 2);
+          if (st.fillOpacity > 0) { ctx.fillStyle = hexToRgba(lv.c, st.fillOpacity * 0.65); ctx.fill(); }
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : lv.c;
+          ctx.lineWidth = (lv.v === 1 || lv.v === 0.618 || lv.v === 1.618) ? st.lineWidth + 0.3 : st.lineWidth;
+          applyDash(ctx, st.lineStyle, st.lineWidth); ctx.stroke();
+          ctx.restore();
+          const ly = p0.y - rad;
+          if (st.showLabels && ly >= b.top + 8 && ly <= b.bottom - 8 && p0.x >= b.left - 30 && p0.x <= b.right + 30) {
+            drawBadge(ctx, fmtLevel(lv.v, st.showPercents), p0.x, ly, lv.c, 'center', 0.68);
+          }
+        });
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+      if (!p0 || !p1) return false;
+      if (distToSeg(px, py, p0.x, p0.y, p1.x, p1.y) <= 7) return true;
+      const R = Math.hypot(p1.x - p0.x, p1.y - p0.y), dist = Math.hypot(px - p0.x, py - p0.y);
+      return R >= 1 && getActiveLevels(d, 'circles').some(lv => lv.v > 0 && Math.abs(dist - R * lv.v) <= 7);
+    }
+  });
+
+  // ---- 10. CAJA DE GANN (GANN BOX — 2 anclas) ----
+  registerSafe({
+    id: 'gann_box', group: 'fib', kind: 'drawing', name: 'Caja de Gann', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4 12h16M12 5v14M4 5l16 14M20 5L4 19" stroke="currentColor" stroke-width="1.15" opacity=".8"/><circle cx="4" cy="5" r="1.5" fill="currentColor"/><circle cx="20" cy="19" r="1.5" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: {
+      color: '#38bdf8', lineWidth: 1.2, lineStyle: 'solid', fillColor: '#38bdf8', fillOpacity: 0.08,
+      extendLeft: false, extendRight: false, showMidline: true, reverse: false,
+      showPrices: true, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.gann_box.tv)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const a0 = d.anchors[0], a1 = d.anchors[1], p0 = h.toXY(a0), p1 = h.toXY(a1);
+      if (!p0 || !p1) return;
+      const st = getStyle(d, this.defaultStyle), b = plotBounds(h);
+      const xL = Math.min(p0.x, p1.x), xR = Math.max(p0.x, p1.x), yT = Math.min(p0.y, p1.y), yB = Math.max(p0.y, p1.y);
+      const w = xR - xL, hh = yB - yT;
+      if (w < 1 && hh < 1) return;
+      const lvls = getActiveLevels(d, 'gann_box').sort((a, b2) => a.v - b2.v);
+      const pHigh = Math.max(a0.price, a1.price), pLow = Math.min(a0.price, a1.price);
+
+      withPlotClip(ctx, b, () => {
+        if (st.fillOpacity > 0 && lvls.length > 1) {
+          for (let i = 0; i < lvls.length - 1; i++) {
+            const y1 = yT + lvls[i].v * hh, y2 = yT + lvls[i + 1].v * hh;
+            ctx.fillStyle = hexToRgba(lvls[i + 1].c, st.fillOpacity);
+            ctx.fillRect(xL, Math.min(y1, y2), w, Math.abs(y2 - y1));
+          }
+        }
+        drawGuide(ctx, xL, yT, xR, yB, st.color);
+        drawGuide(ctx, xR, yT, xL, yB, st.color);
+        lvls.forEach(lv => {
+          const y = st.reverse ? (yB - lv.v * hh) : (yT + lv.v * hh), x = xL + lv.v * w;
+          const isEdge = lv.v === 0 || lv.v === 1;
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : lv.c;
+          ctx.lineWidth = (isEdge || lv.v === 0.5) ? st.lineWidth + 0.3 : st.lineWidth;
+          applyDash(ctx, isEdge ? 'solid' : st.lineStyle, st.lineWidth);
+          ctx.beginPath(); ctx.moveTo(xL, y); ctx.lineTo(xR, y); ctx.moveTo(x, yT); ctx.lineTo(x, yB); ctx.stroke();
+          ctx.restore();
+          if (st.showLabels) {
+            const price = st.reverse ? (pLow + (pHigh - pLow) * lv.v) : (pHigh - (pHigh - pLow) * lv.v);
+            const pLbl = fmtLevel(lv.v, st.showPercents) + (st.showPrices ? ` (${fmtPrice(price, h.digits)})` : '');
+            if (hh > 24) drawBadge(ctx, pLbl, xL + 3, y - 7, lv.c, 'left', 0.65);
+            if (w > 45 && !isEdge) drawBadge(ctx, fmtLevel(lv.v, st.showPercents), x, yB + 9, lv.c, 'center', 0.65);
+          }
+        });
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+      if (!p0 || !p1) return false;
+      const xL = Math.min(p0.x, p1.x), xR = Math.max(p0.x, p1.x), yT = Math.min(p0.y, p1.y), yB = Math.max(p0.y, p1.y);
+      if (px < xL - 8 || px > xR + 8 || py < yT - 8 || py > yB + 8) return false;
+      if (distToSeg(px, py, xL, yT, xR, yB) <= 7 || distToSeg(px, py, xR, yT, xL, yB) <= 7) return true;
+      const w = xR - xL, hh = yB - yT;
+      return getActiveLevels(d, 'gann_box').some(lv => Math.abs(py - (yT + lv.v * hh)) <= 6.5 || Math.abs(px - (xL + lv.v * w)) <= 6.5);
+    }
+  });
+
+  // ---- 11. CUADRÍCULA DE GANN (GANN SQUARE — 2 anclas) ----
+  registerSafe({
+    id: 'gann_square', group: 'fib', kind: 'drawing', name: 'Cuadrícula de Gann', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 20L20 4M4 20L20 12M4 20L12 4" stroke="currentColor" stroke-width="1.2"/><path d="M4 12a8 8 0 0 1 8 8" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".8"/><circle cx="4" cy="20" r="1.5" fill="currentColor"/><circle cx="20" cy="4" r="1.5" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: {
+      color: '#a855f7', lineWidth: 1.15, lineStyle: 'solid', fillColor: '#a855f7', fillOpacity: 0.06,
+      extendLeft: false, extendRight: false, showMidline: true, reverse: false,
+      showPrices: false, showPercents: false, showLabels: true, levels: cloneLevels(FIB_PRESETS.gann_box.ict)
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+      if (!p0 || !p1) return;
+      const st = getStyle(d, this.defaultStyle), b = plotBounds(h);
+      const xL = Math.min(p0.x, p1.x), xR = Math.max(p0.x, p1.x), yT = Math.min(p0.y, p1.y), yB = Math.max(p0.y, p1.y);
+      const w = xR - xL, hh = yB - yT;
+      if (w < 2 || hh < 2) return;
+      const baseCol = h.isEraserHover ? '#fb7185' : st.color;
+
+      withPlotClip(ctx, b, () => {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(xL, yT, w, hh);
+        if (st.fillOpacity > 0) { ctx.fillStyle = hexToRgba(st.fillColor, st.fillOpacity); ctx.fill(); }
+        ctx.clip();
+        getActiveLevels(d, 'gann_box').forEach(lv => {
+          const x = xL + lv.v * w, y = yT + lv.v * hh;
+          ctx.strokeStyle = hexToRgba(lv.c, 0.72);
+          ctx.lineWidth = (lv.v === 0 || lv.v === 0.5 || lv.v === 1) ? st.lineWidth + 0.25 : st.lineWidth * 0.85;
+          ctx.beginPath(); ctx.moveTo(xL, y); ctx.lineTo(xR, y); ctx.moveTo(x, yT); ctx.lineTo(x, yB); ctx.stroke();
+        });
+        const fans = [
+          [p0.x, p0.y, p1.x, p1.y, '#22c55e'], [p0.x, p0.y, p1.x, p0.y + (p1.y - p0.y) * 0.5, '#38bdf8'],
+          [p0.x, p0.y, p0.x + (p1.x - p0.x) * 0.5, p1.y, '#38bdf8'], [p0.x, p1.y, p1.x, p0.y, '#f59e0b'],
+          [p0.x, p1.y, p1.x, p1.y + (p0.y - p1.y) * 0.5, '#fb923c'], [p0.x, p1.y, p0.x + (p1.x - p0.x) * 0.5, p0.y, '#fb923c']
+        ];
+        ctx.lineWidth = st.lineWidth;
+        fans.forEach(f => {
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : hexToRgba(f[4], 0.8);
+          ctx.beginPath(); ctx.moveTo(f[0], f[1]); ctx.lineTo(f[2], f[3]); ctx.stroke();
+        });
+        ctx.setLineDash([4, 3]); ctx.strokeStyle = hexToRgba(baseCol, 0.62);
+        [0.25, 0.5, 0.75, 1].forEach(r => {
+          if (typeof ctx.ellipse === 'function') {
+            ctx.beginPath(); ctx.ellipse(p0.x, p0.y, Math.max(0.5, w * r), Math.max(0.5, hh * r), 0, 0, Math.PI * 2); ctx.stroke();
+          }
+        });
+        ctx.restore();
+
+        ctx.save(); ctx.strokeStyle = baseCol; ctx.lineWidth = st.lineWidth + 0.35; ctx.strokeRect(xL, yT, w, hh); ctx.restore();
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+      if (!p0 || !p1) return false;
+      const xL = Math.min(p0.x, p1.x), xR = Math.max(p0.x, p1.x), yT = Math.min(p0.y, p1.y), yB = Math.max(p0.y, p1.y);
+      if (px < xL - 7 || px > xR + 7 || py < yT - 7 || py > yB + 7) return false;
+      return Math.abs(px - xL) <= 7 || Math.abs(px - xR) <= 7 || Math.abs(py - yT) <= 7 || Math.abs(py - yB) <= 7 ||
+        distToSeg(px, py, xL, yT, xR, yB) <= 7 || distToSeg(px, py, xL, yB, xR, yT) <= 7 ||
+        Math.abs(py - (yT + yB) / 2) <= 6.5 || Math.abs(px - (xL + xR) / 2) <= 6.5;
+    }
+  });
+
+  // ---- 12. ABANICO DE GANN (GANN FAN — 9 ángulos sagrados, 2 anclas) ----
+  const GANN_ANGLES = [
+    { label: '1/8', a: 1, b: 8, c: '#64748b' }, { label: '1/4', a: 1, b: 4, c: '#3b82f6' },
+    { label: '1/3', a: 1, b: 3, c: '#06b6d4' }, { label: '1/2', a: 1, b: 2, c: '#14b8a6' },
+    { label: '1/1', a: 1, b: 1, c: '#22c55e', main: true }, { label: '2/1', a: 2, b: 1, c: '#f59e0b' },
+    { label: '3/1', a: 3, b: 1, c: '#fb923c' }, { label: '4/1', a: 4, b: 1, c: '#f43f5e' },
+    { label: '8/1', a: 8, b: 1, c: '#a855f7' }
+  ];
+
+  function calcGannFan(d, h) {
+    const p0 = h.toXY(d.anchors[0]), p1 = h.toXY(d.anchors[1]);
+    if (!p0 || !p1) return null;
+    const b = plotBounds(h), dx = p1.x - p0.x, dy = p1.y - p0.y;
+    if (Math.hypot(dx, dy) < 2) return { p0, p1, b, rays: [] };
+    const rays = [];
+    GANN_ANGLES.forEach(g => {
+      const seg = clipRay(p0.x, p0.y, dx * g.b, dy * g.a, b, false);
+      if (seg) rays.push({ label: g.label, c: g.c, main: !!g.main, seg });
+    });
+    return { p0, p1, b, rays };
+  }
+
+  registerSafe({
+    id: 'gann_fan', group: 'fib', kind: 'drawing', name: 'Abanico de Gann', shortcut: '',
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 20L20 4M4 20L20 10M4 20L20 15M4 20L14 4M4 20L9 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="4" cy="20" r="1.7" fill="currentColor"/><circle cx="14" cy="10" r="1.6" fill="currentColor"/></svg>',
+    points: 2, supportsFill: true, supportsExtend: false, supportsText: true,
+    defaultStyle: {
+      color: '#22c55e', lineWidth: 1.25, lineStyle: 'solid', fillColor: '#22c55e', fillOpacity: 0.06,
+      extendLeft: false, extendRight: true, showMidline: true, reverse: false,
+      showPrices: false, showPercents: false, showLabels: true
+    },
+    draw(ctx, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return;
+      const st = getStyle(d, this.defaultStyle), c = calcGannFan(d, h);
+      if (!c) return;
+      withPlotClip(ctx, c.b, () => {
+        if (st.fillOpacity > 0 && c.rays.length > 1) {
+          for (let i = 0; i < c.rays.length - 1; i++) {
+            const s1 = c.rays[i].seg, s2 = c.rays[i + 1].seg;
+            ctx.fillStyle = hexToRgba(c.rays[i].c, st.fillOpacity);
+            ctx.beginPath(); ctx.moveTo(c.p0.x, c.p0.y); ctx.lineTo(s1.x2, s1.y2); ctx.lineTo(s2.x2, s2.y2); ctx.closePath(); ctx.fill();
+          }
+        }
+        c.rays.forEach(r => {
+          const s = r.seg;
+          ctx.save();
+          ctx.strokeStyle = h.isEraserHover ? '#fb7185' : r.c;
+          ctx.lineWidth = r.main ? st.lineWidth + 0.6 : st.lineWidth;
+          applyDash(ctx, r.main ? 'solid' : st.lineStyle, st.lineWidth);
+          ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.stroke();
+          ctx.restore();
+          if (st.showLabels) {
+            const lx = s.x1 + (s.x2 - s.x1) * 0.78, ly = s.y1 + (s.y2 - s.y1) * 0.78;
+            if (lx > c.b.left + 16 && lx < c.b.right - 16 && ly > c.b.top + 12 && ly < c.b.bottom - 12) {
+              drawBadge(ctx, r.label, lx, ly, r.c, 'center', 0.72);
+            }
+          }
+        });
+      });
+    },
+    hitTest(px, py, d, h) {
+      if (!d.anchors || d.anchors.length < 2) return false;
+      const c = calcGannFan(d, h);
+      return !!c && c.rays.some(r => distToSeg(px, py, r.seg.x1, r.seg.y1, r.seg.x2, r.seg.y2) <= 7);
+    }
+  });
+})();
+</script>
+  <script id="sv5-mt5-live-drawings-g3-ui-levels-module">
+(function () {
+  'use strict';
+  if (window.__SV5_L43_G3_UI_LOADED__) return;
+  window.__SV5_L43_G3_UI_LOADED__ = true;
+
+  const D = window.SV5MT5LiveDrawings;
+  const UI = window.SV5MT5LiveDrawingsUI;
+  const S = window.__SV5_L43_G3_SHARED__;
+  if (!D || !S) return;
+
+  // 1. Activar Grupo #3 ('fib') en TOOLBAR_GROUPS y limpiar plannedNote
+  const fibGroup = Array.isArray(D.TOOLBAR_GROUPS)
+    ? D.TOOLBAR_GROUPS.find(g => g && g.id === 'fib')
+    : null;
+  if (fibGroup) {
+    fibGroup.defaultTool = 'fib_retracement';
+    fibGroup.plannedNote = '';
+  }
+  const shared = typeof D.getSharedState === 'function' ? D.getSharedState() : null;
+  if (shared && shared.groupActiveTool && !shared.groupActiveTool.fib) {
+    shared.groupActiveTool.fib = 'fib_retracement';
+  }
+
+  const TOOL_PRESET_MAP = {
+    fib_retracement: 'retracement', fib_extension: 'extension', fib_channel: 'channel',
+    fib_timezone: 'timezone', fib_speed_fan: 'speed_fan', fib_circles: 'circles',
+    pitch_andrews: 'pitchfork', pitch_schiff: 'pitchfork', pitch_mod_schiff: 'pitchfork',
+    gann_box: 'gann_box', gann_square: 'gann_box'
+  };
+  const REVERSE_CAPABLE = new Set(['fib_retracement', 'fib_extension', 'fib_channel', 'gann_box']);
+
+  // 2. Estilos encapsulados para controles rápidos + editor de niveles
+  if (!document.getElementById('sv5-l43-g3-styles')) {
+    const st = document.createElement('style');
+    st.id = 'sv5-l43-g3-styles';
+    st.textContent = `
+      #sv5-l43-fib-bar-extra{display:inline-flex;align-items:center;gap:4px;margin-left:4px;padding-left:6px;border-left:1px solid rgba(148,163,184,.25);}
+      .sv5-l43-btn{background:rgba(56,189,248,.14);color:#e2e8f0;border:1px solid rgba(56,189,248,.38);border-radius:5px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;line-height:1.2;transition:background .15s;}
+      .sv5-l43-btn:hover{background:rgba(56,189,248,.28);}
+      .sv5-l43-btn.active{background:rgba(245,158,11,.28);border-color:rgba(245,158,11,.65);color:#fde68a;}
+      #sv5-l43-levels-pop{position:fixed;z-index:10050;width:296px;max-height:420px;display:none;flex-direction:column;background:rgba(13,19,33,.97);border:1px solid rgba(148,163,184,.28);border-radius:10px;box-shadow:0 16px 40px rgba(0,0,0,.6);color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;font-size:11.5px;overflow:hidden;backdrop-filter:blur(10px);}
+      #sv5-l43-levels-pop.open{display:flex;}
+      .sv5-l43-hdr{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid rgba(148,163,184,.18);font-weight:700;font-size:12px;color:#38bdf8;}
+      .sv5-l43-x{background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;line-height:1;padding:0 3px;}
+      .sv5-l43-x:hover{color:#fff;}
+      .sv5-l43-row{display:flex;flex-wrap:wrap;gap:4px;padding:7px 10px;border-bottom:1px solid rgba(148,163,184,.14);}
+      .sv5-l43-chip{background:rgba(30,41,59,.9);color:#cbd5e1;border:1px solid rgba(148,163,184,.25);border-radius:5px;padding:3px 7px;font-size:10.5px;font-weight:600;cursor:pointer;}
+      .sv5-l43-chip:hover{background:rgba(56,189,248,.22);color:#fff;border-color:rgba(56,189,248,.5);}
+      .sv5-l43-toggles{display:flex;flex-wrap:wrap;gap:8px;padding:6px 10px;border-bottom:1px solid rgba(148,163,184,.14);font-size:11px;}
+      .sv5-l43-toggles label{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#cbd5e1;}
+      .sv5-l43-list{overflow-y:auto;padding:6px 10px;display:flex;flex-direction:column;gap:4px;max-height:220px;}
+      .sv5-l43-item{display:flex;align-items:center;gap:6px;background:rgba(30,41,59,.55);padding:3px 6px;border-radius:5px;}
+      .sv5-l43-item input[type="number"]{width:74px;background:#0b1120;color:#f8fafc;border:1px solid rgba(148,163,184,.28);border-radius:4px;padding:2px 5px;font-size:11px;font-family:ui-monospace,monospace;}
+      .sv5-l43-item input[type="color"]{width:22px;height:20px;border:none;background:none;cursor:pointer;padding:0;}
+      .sv5-l43-del{margin-left:auto;background:none;border:none;color:#94a3b8;cursor:pointer;font-size:13px;}
+      .sv5-l43-del:hover{color:#fb7185;}
+      .sv5-l43-ftr{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-top:1px solid rgba(148,163,184,.18);background:rgba(15,23,42,.8);}
+    `;
+    document.head.appendChild(st);
+  }
+
+  let popEl = null;
+  let activeCtx = null;
+
+  function ensurePopover() {
+    if (popEl && document.body.contains(popEl)) return popEl;
+    popEl = document.createElement('div');
+    popEl.id = 'sv5-l43-levels-pop';
+    document.body.appendChild(popEl);
+    return popEl;
+  }
+
+  function closeLevelsPopover() {
+    if (popEl) popEl.classList.remove('open');
+    activeCtx = null;
+  }
+
+  function getActiveSurface() {
+    if (UI && typeof UI.getSurface === 'function') { const s = UI.getSurface(); if (s) return s; }
+    if (typeof D.getActiveInstance === 'function') return D.getActiveInstance() || D.getPrimaryInstance();
+    return typeof D.getPrimaryInstance === 'function' ? D.getPrimaryInstance() : null;
+  }
+
+  function applyStylePatch(surf, drawingId, patch, recordHistory) {
+    if (!surf) return null;
+    const cur = surf.getDrawing(drawingId);
+    if (!cur) return null;
+    const nextStyle = Object.assign({}, cur.style || {}, patch);
+    if (typeof surf.updateDrawing === 'function') {
+      surf.updateDrawing(drawingId, { style: nextStyle });
+    } else {
+      cur.style = nextStyle;
+      cur.updatedAt = Date.now();
+      if (typeof surf.saveCurrent === 'function') surf.saveCurrent();
+    }
+    if (recordHistory && typeof surf.pushHistory === 'function') surf.pushHistory();
+    if (typeof surf.requestRender === 'function') surf.requestRender();
+    return surf.getDrawing(drawingId);
+  }
+
+  function getEditableLevels(d) {
+    const pKey = TOOL_PRESET_MAP[d.tool];
+    if (d.style && Array.isArray(d.style.levels) && d.style.levels.length) return S.cloneLevels(d.style.levels);
+    return (pKey && S.FIB_PRESETS[pKey]) ? S.cloneLevels(S.FIB_PRESETS[pKey].tv) : [];
+  }
+
+  function renderLevelsPopover(surf, d) {
+    const el = ensurePopover();
+    const tool = D.getTool(d.tool);
+    const pKey = TOOL_PRESET_MAP[d.tool];
+    const hasLevels = !!(pKey && S.FIB_PRESETS[pKey]);
+    const lvls = hasLevels ? getEditableLevels(d) : [];
+    const st = d.style || {};
+    el.innerHTML = '';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'sv5-l43-hdr';
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = tool ? tool.name : 'Niveles Fib / Gann';
+    const btnX = document.createElement('button');
+    btnX.type = 'button'; btnX.className = 'sv5-l43-x'; btnX.textContent = '×'; btnX.onclick = closeLevelsPopover;
+    hdr.append(titleSpan, btnX);
+    el.appendChild(hdr);
+
+    if (hasLevels) {
+      const pRow = document.createElement('div');
+      pRow.className = 'sv5-l43-row';
+      [['tv', 'TV Std'], ['ict', 'ICT / OTE'], ['minimal', 'Minimal'], ['extended', 'Extendido']].forEach(([k, lbl]) => {
+        if (!S.FIB_PRESETS[pKey][k]) return;
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'sv5-l43-chip'; b.textContent = lbl;
+        b.onclick = () => {
+          const updated = applyStylePatch(surf, d.id, { levels: S.cloneLevels(S.FIB_PRESETS[pKey][k]) }, true);
+          if (updated) renderLevelsPopover(surf, updated);
+        };
+        pRow.appendChild(b);
+      });
+      el.appendChild(pRow);
+    }
+
+    const tRow = document.createElement('div');
+    tRow.className = 'sv5-l43-toggles';
+    const toggles = [
+      ['showLabels', 'Etiquetas', st.showLabels !== false],
+      ['showPrices', 'Precios', st.showPrices !== false],
+      ['showPercents', '%', !!st.showPercents]
+    ];
+    if (REVERSE_CAPABLE.has(d.tool)) toggles.unshift(['reverse', 'Invertir', !!st.reverse]);
+    toggles.forEach(([key, lbl, val]) => {
+      const lb = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = val;
+      cb.onchange = () => {
+        const updated = applyStylePatch(surf, d.id, { [key]: cb.checked }, true);
+        if (updated && UI && typeof UI.refreshPropsBar === 'function') UI.refreshPropsBar();
+      };
+      lb.append(cb, document.createTextNode(lbl));
+      tRow.appendChild(lb);
+    });
+    el.appendChild(tRow);
+
+    if (hasLevels) {
+      const list = document.createElement('div');
+      list.className = 'sv5-l43-list';
+      lvls.forEach((lv, idx) => {
+        const row = document.createElement('div');
+        row.className = 'sv5-l43-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = lv.on !== false;
+        cb.onchange = () => { lvls[idx].on = cb.checked; applyStylePatch(surf, d.id, { levels: S.cloneLevels(lvls) }, true); };
+
+        const num = document.createElement('input');
+        num.type = 'number'; num.step = d.tool === 'fib_timezone' ? '1' : '0.001'; num.value = String(lv.v);
+        num.onchange = () => {
+          const parsed = Number(num.value);
+          if (!Number.isFinite(parsed)) return;
+          lvls[idx].v = parsed;
+          applyStylePatch(surf, d.id, { levels: S.cloneLevels(lvls) }, true);
+        };
+
+        const col = document.createElement('input');
+        col.type = 'color'; col.value = /^#[0-9a-f]{6}$/i.test(lv.c) ? lv.c : '#38bdf8';
+        col.oninput = () => { lvls[idx].c = col.value; applyStylePatch(surf, d.id, { levels: S.cloneLevels(lvls) }, false); };
+        col.onchange = () => { if (typeof surf.pushHistory === 'function') surf.pushHistory(); };
+
+        const del = document.createElement('button');
+        del.type = 'button'; del.className = 'sv5-l43-del'; del.title = 'Eliminar nivel'; del.textContent = '×';
+        del.onclick = () => {
+          lvls.splice(idx, 1);
+          const updated = applyStylePatch(surf, d.id, { levels: S.cloneLevels(lvls) }, true);
+          if (updated) renderLevelsPopover(surf, updated);
+        };
+        row.append(cb, num, col, del);
+        list.appendChild(row);
+      });
+      el.appendChild(list);
+
+      const ftr = document.createElement('div');
+      ftr.className = 'sv5-l43-ftr';
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button'; addBtn.className = 'sv5-l43-btn'; addBtn.textContent = '+ Añadir nivel';
+      addBtn.onclick = () => {
+        lvls.push(S.mkLvl(d.tool === 'fib_timezone' ? 233 : 0.886, true));
+        const updated = applyStylePatch(surf, d.id, { levels: S.cloneLevels(lvls) }, true);
+        if (updated) renderLevelsPopover(surf, updated);
+      };
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button'; doneBtn.className = 'sv5-l43-chip'; doneBtn.textContent = 'Listo'; doneBtn.onclick = closeLevelsPopover;
+      ftr.append(addBtn, doneBtn);
+      el.appendChild(ftr);
+    }
+  }
+
+  function openLevelsPopover(anchorEl, surf, d) {
+    const el = ensurePopover();
+    activeCtx = { surf, id: d.id };
+    renderLevelsPopover(surf, d);
+    el.classList.add('open');
+    const r = anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : { left: 100, bottom: 80 };
+    el.style.left = `${Math.max(8, Math.min((window.innerWidth || 1280) - 304, r.left))}px`;
+    el.style.top = `${Math.max(8, Math.min((window.innerHeight || 720) - 360, r.bottom + 6))}px`;
+  }
+
+  // 3. Enganchar controles rápidos en #sv5-l4-propsbar para dibujos del Grupo #3
+  function injectFibControls() {
+    const bar = document.getElementById('sv5-l4-propsbar');
+    if (!bar) return;
+    const prev = document.getElementById('sv5-l43-fib-bar-extra');
+    if (prev) prev.remove();
+
+    const surf = getActiveSurface();
+    const sel = surf && typeof surf.getSelected === 'function' ? surf.getSelected() : null;
+    const tool = sel ? D.getTool(sel.tool) : null;
+    if (!sel || !tool || tool.group !== 'fib' || (shared && shared.hideAll)) {
+      closeLevelsPopover();
+      return;
+    }
+
+    const wrap = document.createElement('span');
+    wrap.id = 'sv5-l43-fib-bar-extra';
+
+    const btnLvl = document.createElement('button');
+    btnLvl.type = 'button'; btnLvl.className = 'sv5-l43-btn';
+    btnLvl.title = 'Configurar niveles, presets (TV / ICT OTE) y etiquetas';
+    btnLvl.textContent = 'Niveles';
+    btnLvl.onclick = (ev) => {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      if (popEl && popEl.classList.contains('open') && activeCtx && activeCtx.id === sel.id) closeLevelsPopover();
+      else openLevelsPopover(btnLvl, surf, sel);
+    };
+    wrap.appendChild(btnLvl);
+
+    if (REVERSE_CAPABLE.has(sel.tool)) {
+      const btnRev = document.createElement('button');
+      btnRev.type = 'button';
+      btnRev.className = 'sv5-l43-btn' + (sel.style && sel.style.reverse ? ' active' : '');
+      btnRev.title = 'Invertir niveles (0 ↔ 1)';
+      btnRev.textContent = '⇅';
+      btnRev.onclick = (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        const cur = surf.getDrawing(sel.id);
+        if (!cur) return;
+        applyStylePatch(surf, sel.id, { reverse: !(cur.style && cur.style.reverse) }, true);
+        if (UI && typeof UI.refreshPropsBar === 'function') UI.refreshPropsBar();
+      };
+      wrap.appendChild(btnRev);
+    }
+    bar.appendChild(wrap);
+  }
+
+  if (UI && typeof UI.refreshPropsBar === 'function' && !UI.__sv5L43FibBarHooked) {
+    UI.__sv5L43FibBarHooked = true;
+    const origRefresh = UI.refreshPropsBar;
+    UI.refreshPropsBar = function () {
+      const res = origRefresh.apply(this, arguments);
+      try { injectFibControls(); } catch (e) { console.warn('[SV5 L4-3 UI] propsbar hook:', e); }
+      return res;
+    };
+  }
+
+  // 4. Cierre automático del popover + atajo Alt+F exclusivo de MT5 Live
+  document.addEventListener('mousedown', (ev) => {
+    if (!popEl || !popEl.classList.contains('open')) return;
+    if (popEl.contains(ev.target)) return;
+    const extra = document.getElementById('sv5-l43-fib-bar-extra');
+    if (extra && extra.contains(ev.target)) return;
+    closeLevelsPopover();
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    const overlay = document.getElementById('sv5-mt5live-overlay');
+    if (!overlay || !overlay.classList.contains('sv5-open')) return;
+    if (ev.key === 'Escape' && popEl && popEl.classList.contains('open')) { closeLevelsPopover(); return; }
+    const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && String(ev.key).toLowerCase() === 'f') {
+      ev.preventDefault();
+      if (typeof D.setActiveTool === 'function') D.setActiveTool('fib_retracement');
+    }
+  });
+
+  if (UI && typeof UI.refreshToolbar === 'function') UI.refreshToolbar();
+  if (typeof D.broadcastRender === 'function') D.broadcastRender();
+})();
+</script>
 </body>
 </html>
       
