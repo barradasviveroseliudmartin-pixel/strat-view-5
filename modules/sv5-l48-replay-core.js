@@ -4,7 +4,8 @@
  * Motor soberano de Bar Replay 100% aislado a la ventana MT5 Live.
  * - Escudo no destructivo: grabación Live (IndexedDB + Bots Paper Live) sigue
  *   intacta en segundo plano mientras el gráfico muestra el corte Replay.
- * - Sincronización 0-lookahead con Indicadores L3-A y Dibujos L4-1..L4-7.
+ * - Sincronización 0-lookahead con Indicadores L3-A (recompileAll + caché
+ *   anti-tick Live + throttle adaptativo 60 FPS) y Dibujos L4-1..L4-7.
  * - Corte interactivo, re-corte sin pérdida, avance/retroceso, salto, aleatorio
  *   y modo intrabar OHLC (4 micro-ticks realistas por vela).
  * ============================================================================ */
@@ -15,6 +16,32 @@
   const PREFS_KEY = 'sv5_l48_replay_prefs_v1';
   const VALID_SPEEDS = [0.25, 0.5, 1, 2, 3, 5, 10, 20];
   const MIN_CANDLES = 5;
+
+  function nowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now()
+      : Date.now();
+  }
+
+  function fastStrHash(str) {
+    const s = String(str || '');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return s.length + ':' + (h >>> 0).toString(36);
+  }
+
+  let compileNonce = 0;
+  function safeOptsKey(args) {
+    if (!args || !args.length) return '';
+    try {
+      return JSON.stringify(args, (_k, v) => (typeof v === 'function' ? '[fn]' : v));
+    } catch (_) {
+      return '__nocache_' + (++compileNonce);
+    }
+  }
 
   function loadPrefs() {
     try {
@@ -84,14 +111,21 @@
     series: null, hadOwnSetData: false, origSetData: null, hadOwnUpdate: false, origUpdate: null,
     internalWrite: false,
     liveObj: null, origGetCandles: null, sliceCandlesFlag: false,
-    indObj: null, origIndRedraw: null, internalIndRedraw: false,
+    indObj: null, origIndToggleVis: null,
+    indEngine: null, origIndCompile: null,
+    compileCache: new Map(), compileCacheSig: '',
     drawSurf: null, hadOwnDrawRender: false, origDrawRender: null,
     onLiveStatus: null, onLiveBarClosed: null, onLiveBarUpdate: null,
+    stageClickEl: null, onStageClick: null,
     savedLegendHtml: null
   };
 
   let playTimer = null;
   let indTimer = null;
+  let lastIndSyncTs = 0;
+  let lastIndSyncDurationMs = 0;
+  let lastIndSyncedSig = '';
+  let indPendingFlush = false;
 
   function emit(ev, payload) {
     const set = listeners.get(ev);
@@ -120,6 +154,49 @@
   function getCurrentCandle() {
     if (!state.active || state.cutIndex < 0 || state.cutIndex >= state.fullCandles.length) return null;
     return (state.formingBar && state.subTickStage < 3) ? state.formingBar : state.fullCandles[state.cutIndex];
+  }
+
+  function getCurrentSliceSignature() {
+    if (!state.active || state.cutIndex < 0) return '';
+    const cur = getCurrentCandle();
+    if (!cur) return '';
+    return `${state.symbol}|${state.tf}|${state.cutIndex + 1}|${state.subTickStage}|${cur.time}|${cur.open}|${cur.high}|${cur.low}|${cur.close}|${cur.volume || 0}`;
+  }
+
+  function isMatchingReplayBars(bars) {
+    if (!state.active || state.cutIndex < 0 || !Array.isArray(bars) || bars.length !== state.cutIndex + 1) return false;
+    const cur = getCurrentCandle();
+    const last = bars[bars.length - 1];
+    if (!cur || !last) return false;
+    return Number(last.time) === cur.time &&
+      Number(last.close) === cur.close &&
+      Number(last.high) === cur.high &&
+      Number(last.low) === cur.low &&
+      Number(last.open) === cur.open &&
+      Number(last.volume || 0) === (cur.volume || 0);
+  }
+
+  function getMountedIndicatorsList() {
+    const ind = sh.indObj || window.SV5MT5LiveIndicators;
+    if (!ind || typeof ind.getMounted !== 'function') return [];
+    try {
+      const list = ind.getMounted();
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function hasVisibleIndicators() {
+    const list = getMountedIndicatorsList();
+    return list.some((m) => m && m.visible);
+  }
+
+  function hasOutOfSyncVisibleIndicator() {
+    if (!state.active || state.cutIndex < 0) return false;
+    const expectedLen = state.cutIndex + 1;
+    const list = getMountedIndicatorsList();
+    return list.some((m) => m && m.visible && Number(m.barCount) !== expectedLen);
   }
 
   function getPublicState() {
@@ -159,21 +236,63 @@
       };
     }
 
-    // Bots Paper Live siguen leyendo velas reales; solo Indicadores/Dibujos reciben el slice
+    // Bots Paper Live siguen leyendo velas reales en segundo plano (getLiveCandles);
+    // Indicadores L3-A (runCompileForEntry) y Dibujos L4-1..L4-7 reciben el corte Replay (0-lookahead).
     if (typeof live.getCandles === 'function') {
       sh.liveObj = live;
       sh.origGetCandles = live.getCandles;
       live.getCandles = function sv5ReplayGetCandlesGuard() {
-        return (state.active && sh.sliceCandlesFlag) ? getVisibleCandles() : sh.origGetCandles.apply(this, arguments);
+        if (!state.active) return sh.origGetCandles.apply(this, arguments);
+        if (sh.sliceCandlesFlag) return getVisibleCandles();
+        try {
+          const st = String((new Error()).stack || '');
+          if (st.includes('runCompileForEntry')) return getVisibleCandles();
+          if (st.includes('getLiveCandles') || st.includes('onLiveBarClosed') || st.includes('onLiveTick')) {
+            return sh.origGetCandles.apply(this, arguments);
+          }
+        } catch (_) {}
+        return getVisibleCandles();
       };
     }
 
     const ind = window.SV5MT5LiveIndicators;
-    if (ind && typeof ind.redraw === 'function') {
+    if (ind) {
       sh.indObj = ind;
-      sh.origIndRedraw = ind.redraw;
-      ind.redraw = function sv5ReplayIndRedrawGuard() {
-        if (!state.active || sh.internalIndRedraw) return sh.origIndRedraw.apply(this, arguments);
+      if (typeof ind.toggleVisibility === 'function') {
+        sh.origIndToggleVis = ind.toggleVisibility;
+        ind.toggleVisibility = function sv5ReplayToggleVisGuard() {
+          const res = sh.origIndToggleVis.apply(this, arguments);
+          if (state.active && (indPendingFlush || hasOutOfSyncVisibleIndicator())) {
+            syncIndicatorsNow({ skipIfAllHidden: false });
+          }
+          return res;
+        };
+      }
+    }
+
+    // Caché de compilación por frame Replay: evita recompilar en vano por ticks Live en segundo plano
+    const indEng = window.SV5IndicatorEngine;
+    if (indEng && typeof indEng.compile === 'function') {
+      sh.indEngine = indEng;
+      sh.origIndCompile = indEng.compile;
+      sh.compileCache.clear();
+      sh.compileCacheSig = '';
+      indEng.compile = function sv5ReplayIndCompileGuard(code, bars) {
+        if (!state.active || !isMatchingReplayBars(bars)) {
+          return sh.origIndCompile.apply(this, arguments);
+        }
+        const sig = getCurrentSliceSignature();
+        if (sig !== sh.compileCacheSig) {
+          sh.compileCache.clear();
+          sh.compileCacheSig = sig;
+        }
+        const extraArgs = arguments.length > 2 ? Array.prototype.slice.call(arguments, 2) : [];
+        const key = fastStrHash(code) + '|' + safeOptsKey(extraArgs);
+        if (sh.compileCache.has(key)) return sh.compileCache.get(key);
+        const compiled = sh.origIndCompile.apply(this, arguments);
+        if (sh.compileCache.size > 32) sh.compileCache.clear();
+        sh.compileCache.set(key, compiled);
+        return compiled;
       };
     }
 
@@ -213,8 +332,25 @@
       live.on('bar_update', sh.onLiveBarUpdate);
     }
 
-    const leg = typeof document !== 'undefined' ? document.getElementById('sv5-live-ohlc-legend') : null;
-    if (leg && sh.savedLegendHtml === null) sh.savedLegendHtml = leg.innerHTML;
+    // Detecta clics en botones internos de leyenda/modal L3-A (ej. ojo de visibilidad) para sincronizar al instante
+    if (typeof document !== 'undefined') {
+      const stage = document.getElementById('sv5-mt5live-overlay') || document.getElementById('sv5-live-chart-stage');
+      if (stage && typeof stage.addEventListener === 'function') {
+        sh.stageClickEl = stage;
+        sh.onStageClick = () => {
+          if (!state.active) return;
+          setTimeout(() => {
+            if (state.active && (indPendingFlush || hasOutOfSyncVisibleIndicator())) {
+              syncIndicatorsNow({ skipIfAllHidden: false });
+            }
+          }, 0);
+        };
+        stage.addEventListener('click', sh.onStageClick, false);
+      }
+      const leg = document.getElementById('sv5-live-ohlc-legend');
+      if (leg && sh.savedLegendHtml === null) sh.savedLegendHtml = leg.innerHTML;
+    }
+
     sh.installed = true;
   }
 
@@ -225,9 +361,15 @@
       if (sh.hadOwnUpdate) sh.series.update = sh.origUpdate; else delete sh.series.update;
     }
     if (sh.liveObj && sh.origGetCandles) sh.liveObj.getCandles = sh.origGetCandles;
-    if (sh.indObj && sh.origIndRedraw) sh.indObj.redraw = sh.origIndRedraw;
+    if (sh.indObj && sh.origIndToggleVis) sh.indObj.toggleVisibility = sh.origIndToggleVis;
+    if (sh.indEngine && sh.origIndCompile) sh.indEngine.compile = sh.origIndCompile;
+    sh.compileCache.clear();
+    sh.compileCacheSig = '';
     if (sh.drawSurf && sh.origDrawRender) {
       if (sh.hadOwnDrawRender) sh.drawSurf.render = sh.origDrawRender; else delete sh.drawSurf.render;
+    }
+    if (sh.stageClickEl && sh.onStageClick && typeof sh.stageClickEl.removeEventListener === 'function') {
+      sh.stageClickEl.removeEventListener('click', sh.onStageClick, false);
     }
     const live = sh.liveObj || getLive();
     if (live && typeof live.off === 'function') {
@@ -238,9 +380,11 @@
     Object.assign(sh, {
       installed: false, series: null, origSetData: null, origUpdate: null,
       liveObj: null, origGetCandles: null, sliceCandlesFlag: false,
-      indObj: null, origIndRedraw: null, internalIndRedraw: false,
+      indObj: null, origIndToggleVis: null,
+      indEngine: null, origIndCompile: null,
       drawSurf: null, origDrawRender: null,
-      onLiveStatus: null, onLiveBarClosed: null, onLiveBarUpdate: null
+      onLiveStatus: null, onLiveBarClosed: null, onLiveBarUpdate: null,
+      stageClickEl: null, onStageClick: null
     });
   }
 
@@ -255,23 +399,68 @@
     } finally { sh.internalWrite = false; }
   }
 
-  function syncIndicatorsNow() {
+  function syncIndicatorsNow(opts) {
+    const o = opts || {};
     const ind = sh.indObj || window.SV5MT5LiveIndicators;
-    const fn = ind && (sh.origIndRedraw || ind.redraw);
-    if (typeof fn !== 'function') return;
+    if (!ind) return;
+    const mounted = getMountedIndicatorsList();
+    if (o.skipIfAllHidden && mounted.length > 0 && !mounted.some((m) => m && m.visible)) {
+      indPendingFlush = true;
+      return;
+    }
+    const fn = typeof ind.recompileAll === 'function'
+      ? () => ind.recompileAll(false)
+      : (typeof ind.redraw === 'function' ? () => ind.redraw() : null);
+    if (!fn) return;
+
     const prev = sh.sliceCandlesFlag;
-    sh.sliceCandlesFlag = true; sh.internalIndRedraw = true;
-    const done = () => { sh.internalIndRedraw = false; sh.sliceCandlesFlag = prev; };
+    sh.sliceCandlesFlag = true;
+    const t0 = nowMs();
+    const done = () => {
+      sh.sliceCandlesFlag = prev;
+      lastIndSyncDurationMs = Math.max(0, nowMs() - t0);
+      lastIndSyncTs = nowMs();
+      lastIndSyncedSig = getCurrentSliceSignature();
+      indPendingFlush = false;
+    };
     try {
-      const res = fn.call(ind);
+      const res = fn();
       if (res && typeof res.then === 'function') res.then(done, done); else done();
     } catch (e) { done(); console.warn('[SV5 L4-8 Core] ind sync:', e); }
   }
 
+  function getAdaptiveIndThrottleMs() {
+    const spd = state.speed;
+    if (spd <= 2) return 0;
+    if (spd <= 3) return lastIndSyncDurationMs > 90 ? Math.min(260, Math.round(lastIndSyncDurationMs * 2)) : 0;
+    if (spd <= 5) return Math.max(120, Math.min(340, Math.round(lastIndSyncDurationMs * 3)));
+    if (spd <= 10) return Math.max(180, Math.min(440, Math.round(lastIndSyncDurationMs * 4)));
+    return Math.max(240, Math.min(540, Math.round(lastIndSyncDurationMs * 5)));
+  }
+
   function scheduleIndSync(immediate) {
-    if (indTimer) { clearTimeout(indTimer); indTimer = null; }
-    if (immediate || state.speed <= 3) syncIndicatorsNow();
-    else indTimer = setTimeout(() => { indTimer = null; if (state.active) syncIndicatorsNow(); }, 90);
+    if (immediate) {
+      if (indTimer) { clearTimeout(indTimer); indTimer = null; }
+      syncIndicatorsNow({ skipIfAllHidden: false });
+      return;
+    }
+    const mounted = getMountedIndicatorsList();
+    if (mounted.length > 0 && !mounted.some((m) => m && m.visible)) {
+      indPendingFlush = true;
+      return;
+    }
+    const minGap = getAdaptiveIndThrottleMs();
+    const elapsed = nowMs() - lastIndSyncTs;
+    if (minGap <= 0 || elapsed >= minGap) {
+      if (indTimer) { clearTimeout(indTimer); indTimer = null; }
+      syncIndicatorsNow({ skipIfAllHidden: true });
+    } else if (!indTimer) {
+      indPendingFlush = true;
+      indTimer = setTimeout(() => {
+        indTimer = null;
+        if (state.active) syncIndicatorsNow({ skipIfAllHidden: true });
+      }, Math.max(24, Math.round(minGap - elapsed)));
+    }
   }
 
   function syncDrawingsNow() {
@@ -394,6 +583,7 @@
     const clamped = Math.max(1, Math.min(state.fullCandles.length - 1, Math.floor(Number(idx))));
     state.cutIndex = clamped; state.startCutIndex = clamped; state.prevPickCutIndex = -1;
     state.subTickStage = 3; state.formingBar = null; state.mode = 'paused';
+    lastIndSyncedSig = ''; indPendingFlush = false;
     applyFullSlice(true);
     const pub = getPublicState();
     emit('pick', { picking: false });
@@ -461,7 +651,7 @@
     if (steps === 1) {
       const bar = cloneCandle(state.fullCandles[nextIdx]);
       writeSeries('update', bar);
-      scrollToCut(); scheduleIndSync(false); syncDrawingsNow(); updateLegend();
+      scrollToCut(); scheduleIndSync(nextIdx >= maxIdx); syncDrawingsNow(); updateLegend();
       const pub = getPublicState();
       emit('step', { direction: 'forward', index: nextIdx, candle: bar, isBarClose: true, state: pub });
       emit('state', pub);
@@ -494,7 +684,12 @@
 
     writeSeries('update', frame);
     if (state.subTickStage === 0) scrollToCut();
-    if (isClose) { scheduleIndSync(false); syncDrawingsNow(); }
+    if (isClose) {
+      scheduleIndSync(state.cutIndex >= maxIdx);
+      syncDrawingsNow();
+    } else if (state.speed <= 1 && lastIndSyncDurationMs < 45 && hasVisibleIndicators()) {
+      scheduleIndSync(false);
+    }
     updateLegend();
 
     const pub = getPublicState();
@@ -563,7 +758,11 @@
   function pause() {
     stopTimer();
     if (!state.active) return { ok: true, mode: state.mode };
-    state.mode = 'paused'; emit('state', getPublicState());
+    state.mode = 'paused';
+    if (indTimer || indPendingFlush || lastIndSyncedSig !== getCurrentSliceSignature()) {
+      scheduleIndSync(true);
+    }
+    emit('state', getPublicState());
     return { ok: true, mode: 'paused' };
   }
 
@@ -594,6 +793,7 @@
     const o = opts || {};
     stopTimer();
     if (indTimer) { clearTimeout(indTimer); indTimer = null; }
+    lastIndSyncedSig = ''; indPendingFlush = false; lastIndSyncDurationMs = 0; lastIndSyncTs = 0;
     const wasActive = state.active;
     const savedLegend = sh.savedLegendHtml;
     const prevSeries = sh.series;
@@ -609,7 +809,11 @@
         try { series.setData(fresh); } catch (e) { console.warn('[SV5 L4-8 Core] restore:', e); }
       }
       try { const ch = live && live.getChart && live.getChart(); if (ch && ch.timeScale) ch.timeScale().scrollToRealTime(); } catch (_) {}
-      try { if (window.SV5MT5LiveIndicators && window.SV5MT5LiveIndicators.redraw) window.SV5MT5LiveIndicators.redraw(); } catch (_) {}
+      try {
+        const ind = window.SV5MT5LiveIndicators;
+        if (ind && typeof ind.recompileAll === 'function') ind.recompileAll(false);
+        else if (ind && typeof ind.redraw === 'function') ind.redraw();
+      } catch (e) { console.warn('[SV5 L4-8 Core] ind restore:', e); }
       syncDrawingsNow();
       if (typeof document !== 'undefined' && savedLegend !== null) {
         const leg = document.getElementById('sv5-live-ohlc-legend');
@@ -626,7 +830,7 @@
   }
 
   window.SV5MT5LiveReplay = {
-    __loaded: true, version: 'L4-8.1', VALID_SPEEDS,
+    __loaded: true, version: 'L4-8.2', VALID_SPEEDS,
     startPickMode, cancelPickMode, cutAtIndex, cutAtTime, cutRandom,
     play, pause, togglePlay: () => (state.mode === 'playing' ? pause() : play()),
     stepForward, stepBack, jumpToIndex, jumpToPercent,
@@ -638,5 +842,5 @@
     saveBarPosition: (pos) => { prefs.barPos = pos; savePrefs(prefs); },
     on, off
   };
-  console.log('[SV5 L4-8 Core] Motor Bar Replay cargado (vL4-8.1).');
+  console.log('[SV5 L4-8 Core] Motor Bar Replay cargado (vL4-8.2 · TV Indicators 0-Lookahead Sync).');
 })();
