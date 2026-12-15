@@ -206,7 +206,10 @@
     panes.forEach((pane) => {
       if (!pane.chart || !pane.bodyEl) return;
       const br = pane.bodyEl.getBoundingClientRect();
-      if (br.width > 20 && br.height > 20) { try { pane.chart.resize(Math.floor(br.width), Math.floor(br.height)); } catch (_) {} }
+      if (br.width > 20 && br.height > 20) {
+        try { pane.chart.resize(Math.floor(br.width), Math.floor(br.height)); } catch (_) {}
+        emit('pane_resized', { paneId: pane.id, width: Math.floor(br.width), height: Math.floor(br.height) });
+      }
     });
   }
 
@@ -440,7 +443,7 @@
     cell.append(header, bodyEl);
 
     const pane = {
-      id: pid, index: indexNum, cellEl: cell, bodyEl, overlayEl, hudEl, symInput, tfSelect,
+      id: pid, index: indexNum, cellEl: cell, headerEl: header, bodyEl, overlayEl, hudEl, symInput, tfSelect,
       volBtn, askBtn, maxBtn, chart: null, candleSeries: null, volSeries: null, askLine: null,
       bars: [], digits: 5, statusText: ''
     };
@@ -501,6 +504,7 @@
   function destroyPane(pid) {
     const pane = panes.get(pid);
     if (!pane) return;
+    emit('pane_destroyed', { paneId: pid });
     if (pane.chart && pane.chart.remove) { try { pane.chart.remove(); } catch (_) {} }
     if (pane.cellEl && pane.cellEl.parentNode) pane.cellEl.parentNode.removeChild(pane.cellEl);
     panes.delete(pid);
@@ -541,6 +545,7 @@
     if (ev.tick && Number.isFinite(ev.tick.ask)) updateAskLine(pane, ev.tick.ask);
     setPaneStatus(pane, '', false);
     updatePaneHud(pane, pane.bars.length ? pane.bars[pane.bars.length - 1] : null, ev.tick ? { spreadPts: ev.tick.spread_pts } : null);
+    emit('pane_data', { paneId: pane.id, symbol: (prefs.panes[pane.id] && prefs.panes[pane.id].symbol) || ev.symbol || '', tf: (prefs.panes[pane.id] && prefs.panes[pane.id].tf) || '', bars: pane.bars, digits: pane.digits });
     scheduleGeometrySync();
   }
 
@@ -555,6 +560,7 @@
     if (pane.volSeries) { try { pane.volSeries.update({ time: b.time, value: b.volume || 0, color: b.close >= b.open ? 'rgba(34,197,94,0.32)' : 'rgba(239,68,68,0.32)' }); } catch (_) {} }
     if (Number.isFinite(ev.ask)) updateAskLine(pane, ev.ask);
     updatePaneHud(pane, b, { spreadPts: ev.spreadPts });
+    emit('pane_tick', { paneId: pane.id, bar: b, bars: pane.bars, symbol: (prefs.panes[pane.id] && prefs.panes[pane.id].symbol) || '', tf: (prefs.panes[pane.id] && prefs.panes[pane.id].tf) || '', ask: ev.ask, bid: ev.bid, spreadPts: ev.spreadPts });
   }
 
   function wireBridgeEvents() {
@@ -641,7 +647,12 @@
 
     const channels = [];
     neededIds.forEach((pid, idx) => {
-      if (!panes.has(pid)) { const p = createSecondaryPane(pid, idx + 2); panes.set(pid, p); gridEl.appendChild(p.cellEl); }
+      if (!panes.has(pid)) {
+        const p = createSecondaryPane(pid, idx + 2);
+        panes.set(pid, p);
+        gridEl.appendChild(p.cellEl);
+        emit('pane_created', { paneId: pid, index: idx + 2 });
+      }
       const cfg = prefs.panes[pid];
       channels.push({ paneId: pid, symbol: cfg.symbol, tf: cfg.tf, count: cfg.barsCount || 300 });
     });
@@ -740,11 +751,23 @@
   }
   function emitState() { emit('state', getState()); }
 
+  function getPaneRuntime(pid) {
+    const p = panes.get(pid);
+    if (!p) return null;
+    const cfg = prefs.panes[pid] || {};
+    return {
+      id: p.id, index: p.index, cellEl: p.cellEl, headerEl: p.headerEl, bodyEl: p.bodyEl,
+      volBtn: p.volBtn, chart: p.chart, candleSeries: p.candleSeries, volSeries: p.volSeries,
+      bars: p.bars, digits: p.digits, symbol: cfg.symbol || '', tf: cfg.tf || ''
+    };
+  }
+
   window.SV5MT5MultiCore = {
-    __loaded: true, version: 'L4-9.1', LAYOUTS, VALID_TFS,
-    getState, getLayout: () => currentLayout, setLayout, getSync, setSync,
+    __loaded: true, version: 'L4-9.2', LAYOUTS, VALID_TFS,
+    getState, getLayout: () => currentLayout, getActivePaneIds: () => getActivePaneIds(currentLayout),
+    getPaneRuntime, setLayout, getSync, setSync,
     setPaneConfig, setActivePane, toggleMaximize, clearMaximize, syncFromPrimary,
     refreshLayoutGeometry: scheduleGeometrySync, applyPreset, destroyAllSecondary, on, off
   };
-  console.log('[SV5 L4-9 Core] Motor Multi-Combo 1/2/3/4/6/8 cargado (vL4-9.1).');
+  console.log('[SV5 L4-9 Core] Motor Multi-Combo 1/2/3/4/6/8 cargado (vL4-9.2).');
 })();

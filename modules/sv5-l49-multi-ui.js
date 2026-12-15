@@ -488,11 +488,28 @@
     }
 
     renderUI();
-    console.log('[SV5 L4-9 UI] Interfaz Multi-Combo Soberano montada (vL4-9.2).');
+    console.log('[SV5 L4-9 UI] Interfaz Multi-Combo Soberano montada (vL4-9.3).');
     return true;
   }
 
+  function loadL5Extensions() {
+    const exts = [
+      { id: 'sv5-l51-script', src: './modules/sv5-l51-multi-indicators.js?v=1', globalKey: 'SV5MT5MultiIndicators' }
+    ];
+    exts.forEach((ext) => {
+      if (window[ext.globalKey] || document.getElementById(ext.id)) return;
+      try {
+        const s = document.createElement('script');
+        s.id = ext.id;
+        s.src = ext.src;
+        s.async = false;
+        (document.body || document.head || document.documentElement).appendChild(s);
+      } catch (_) {}
+    });
+  }
+
   function init() {
+    loadL5Extensions();
     if (tryMount()) return;
 
     if (typeof MutationObserver !== 'undefined' && !waitObserver) {
@@ -514,7 +531,7 @@
 
   window.SV5MT5MultiUI = {
     __loaded: true,
-    version: 'L4-9.2',
+    version: 'L4-9.3',
     mount: tryMount,
     openPopover,
     closePopover,
