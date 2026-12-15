@@ -493,8 +493,10 @@
   }
 
   function loadL5Extensions() {
-    const exts = [
-      { id: 'sv5-l51-script', src: './modules/sv5-l51-multi-indicators.js?v=1', globalKey: 'SV5MT5MultiIndicators' }
+ const exts = [
+      { id: 'sv5-l51-script', src: './modules/sv5-l51-multi-indicators.js?v=1', globalKey: 'SV5MT5MultiIndicators' },
+      { id: 'sv5-l52-core-script', src: './modules/sv5-l52-multi-bots-core.js?v=1', globalKey: 'SV5MT5MultiBotsCore' },
+      { id: 'sv5-l52-ui-script', src: './modules/sv5-l52-multi-bots-ui.js?v=1', globalKey: 'SV5MT5MultiBots' }
     ];
     exts.forEach((ext) => {
       if (window[ext.globalKey] || document.getElementById(ext.id)) return;
