@@ -65,7 +65,7 @@
   let stageObserver = null, geoPending = false;
   let syncingCrosshair = false, syncingTime = false, syncingPrimaryMeta = false;
   let primaryChartHooked = null, primaryCrosshairCb = null, primaryRangeCb = null;
-  let primaryLiveEventsWired = false, bridgeWired = false, lastPrimarySym = '', lastPrimaryTf = '';
+  let primaryLiveEventsWired = false, primaryClickWired = false, bridgeWired = false, lastPrimarySym = '', lastPrimaryTf = '';
 
   const panes = new Map();
   const listeners = new Map();
@@ -131,6 +131,9 @@
     if (cont && !savedContStyle) {
       savedContStyle = {
         left: cont.style.left, top: cont.style.top, right: cont.style.right, bottom: cont.style.bottom,
+        marginLeft: cont.style.marginLeft,
+        marginLeftPriority: cont.style.getPropertyPriority ? cont.style.getPropertyPriority('margin-left') : '',
+        overflow: cont.style.overflow,
         width: cont.style.width, height: cont.style.height, zIndex: cont.style.zIndex, visibility: cont.style.visibility
       };
     }
@@ -143,7 +146,16 @@
   function restorePrimaryStyles() {
     const cont = getPrimaryContainer();
     if (cont && savedContStyle) {
-      Object.keys(savedContStyle).forEach((k) => { cont.style[k] = savedContStyle[k]; });
+      ['left', 'top', 'right', 'bottom', 'overflow', 'width', 'height', 'zIndex', 'visibility'].forEach((k) => {
+        cont.style[k] = savedContStyle[k];
+      });
+      if (savedContStyle.marginLeft) {
+        if (cont.style.setProperty) cont.style.setProperty('margin-left', savedContStyle.marginLeft, savedContStyle.marginLeftPriority || '');
+        else cont.style.marginLeft = savedContStyle.marginLeft;
+      } else {
+        if (cont.style.removeProperty) cont.style.removeProperty('margin-left');
+        else cont.style.marginLeft = '';
+      }
       savedContStyle = null;
     }
     const leg = getPrimaryLegend();
@@ -174,7 +186,9 @@
       if (leg) leg.style.visibility = 'hidden';
     } else if (maximizedPaneId === 'p1') {
       const w = Math.max(100, stageRect.width - sbW), h = Math.max(100, stageRect.height);
-      Object.assign(cont.style, { visibility: 'visible', left: sbW + 'px', top: '0px', right: 'auto', bottom: 'auto', width: w + 'px', height: h + 'px', zIndex: '2' });
+      if (cont.style.setProperty) cont.style.setProperty('margin-left', '0px', 'important');
+      else cont.style.marginLeft = '0px';
+      Object.assign(cont.style, { visibility: 'visible', left: sbW + 'px', top: '0px', right: 'auto', bottom: 'auto', overflow: 'hidden', width: w + 'px', height: h + 'px', zIndex: '2' });
       if (leg) Object.assign(leg.style, { visibility: 'visible', left: (sbW + 10) + 'px', top: '6px', maxWidth: Math.max(160, w - 95) + 'px' });
       resizePrimaryChart(w, h);
     } else if (slotP1El) {
@@ -182,7 +196,9 @@
       const left = Math.max(sbW, Math.round(sr.left - stageRect.left));
       const top = Math.max(0, Math.round(sr.top - stageRect.top));
       const w = Math.max(80, Math.round(sr.width)), h = Math.max(80, Math.round(sr.height));
-      Object.assign(cont.style, { visibility: 'visible', left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto', width: w + 'px', height: h + 'px', zIndex: '2' });
+      if (cont.style.setProperty) cont.style.setProperty('margin-left', '0px', 'important');
+      else cont.style.marginLeft = '0px';
+      Object.assign(cont.style, { visibility: 'visible', left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto', overflow: 'hidden', width: w + 'px', height: h + 'px', zIndex: '2' });
       if (leg) Object.assign(leg.style, { visibility: 'visible', left: (left + 8) + 'px', top: (top + 6) + 'px', maxWidth: Math.max(120, w - 90) + 'px' });
       resizePrimaryChart(w, h);
     }
@@ -330,7 +346,18 @@
     } finally { setTimeout(() => { syncingPrimaryMeta = false; }, 120); }
   }
 
+  function wirePrimaryClick() {
+    if (primaryClickWired) return;
+    const cont = getPrimaryContainer();
+    if (!cont || !cont.addEventListener) return;
+    primaryClickWired = true;
+    cont.addEventListener('mousedown', () => {
+      if (currentLayout !== '1' && activePaneId !== 'p1') setActivePane('p1');
+    });
+  }
+
   function wirePrimaryLiveEvents() {
+    wirePrimaryClick();
     if (primaryLiveEventsWired) return;
     const live = getPrimary();
     if (!live || !live.on) return;
@@ -500,6 +527,16 @@
     }
     if (pane.volSeries) {
       try { pane.volSeries.setData(pane.bars.map((b) => ({ time: b.time, value: b.volume || 0, color: b.close >= b.open ? 'rgba(34,197,94,0.32)' : 'rgba(239,68,68,0.32)' }))); } catch (_) {}
+    }
+    if (pane.chart) {
+      try {
+        const ps = pane.chart.priceScale ? pane.chart.priceScale('right') : null;
+        if (ps && ps.applyOptions) ps.applyOptions({ autoScale: true });
+      } catch (_) {}
+      try {
+        const ts = pane.chart.timeScale ? pane.chart.timeScale() : null;
+        if (ts && ts.scrollToRealTime) ts.scrollToRealTime();
+      } catch (_) {}
     }
     if (ev.tick && Number.isFinite(ev.tick.ask)) updateAskLine(pane, ev.tick.ask);
     setPaneStatus(pane, '', false);
@@ -704,10 +741,10 @@
   function emitState() { emit('state', getState()); }
 
   window.SV5MT5MultiCore = {
-    __loaded: true, version: 'L4-9.0', LAYOUTS, VALID_TFS,
+    __loaded: true, version: 'L4-9.1', LAYOUTS, VALID_TFS,
     getState, getLayout: () => currentLayout, setLayout, getSync, setSync,
     setPaneConfig, setActivePane, toggleMaximize, clearMaximize, syncFromPrimary,
     refreshLayoutGeometry: scheduleGeometrySync, applyPreset, destroyAllSecondary, on, off
   };
-  console.log('[SV5 L4-9 Core] Motor Multi-Combo 1/2/3/4/6/8 cargado (vL4-9.0).');
+  console.log('[SV5 L4-9 Core] Motor Multi-Combo 1/2/3/4/6/8 cargado (vL4-9.1).');
 })();

@@ -114,7 +114,7 @@
     /* Grilla Multi-Combo dentro de #sv5-live-chart-stage */
     .sv5-l49-grid {
       position: absolute; top: 0; right: 0; bottom: 0; left: 44px;
-      display: grid; gap: 3px; background: #060a13;
+      display: grid; gap: 3px; background: transparent;
       pointer-events: none; z-index: 4; box-sizing: border-box;
     }
     .sv5-l49-slot-p1 {
@@ -481,12 +481,12 @@
     }
 
     renderUI();
-    console.log('[SV5 L4-9 UI] Interfaz Multi-Combo Soberano montada (vL4-9.0).');
+    console.log('[SV5 L4-9 UI] Interfaz Multi-Combo Soberano montada (vL4-9.1).');
   }
 
   window.SV5MT5MultiUI = {
     __loaded: true,
-    version: 'L4-9.0',
+    version: 'L4-9.1',
     openPopover,
     closePopover,
     togglePopover,
