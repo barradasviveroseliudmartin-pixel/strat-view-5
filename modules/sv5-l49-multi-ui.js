@@ -191,7 +191,8 @@
   let datalistEl = null;
   let popOpen = false;
   let mounted = false;
-  let mountRetries = 0;
+  let waitObserver = null;
+  let waitTimer = null;
 
   const getCore = () => window.SV5MT5MultiCore || null;
   const getBridge = () => window.SV5MT5MultiBridge || null;
@@ -452,20 +453,26 @@
     }
   }
 
-  function init() {
-    if (mounted) return;
+  function stopWaiters() {
+    if (waitObserver) {
+      try { waitObserver.disconnect(); } catch (_) {}
+      waitObserver = null;
+    }
+    if (waitTimer) {
+      try { clearInterval(waitTimer); } catch (_) {}
+      waitTimer = null;
+    }
+  }
+
+  function tryMount() {
+    if (mounted) return true;
     injectStyle();
     ensureDatalist();
 
-    if (!mountButton()) {
-      if (mountRetries < 30) {
-        mountRetries++;
-        setTimeout(init, 250);
-      }
-      return;
-    }
+    if (!mountButton()) return false;
 
     mounted = true;
+    stopWaiters();
     buildPopover();
     wireGlobalEvents();
 
@@ -481,12 +488,34 @@
     }
 
     renderUI();
-    console.log('[SV5 L4-9 UI] Interfaz Multi-Combo Soberano montada (vL4-9.1).');
+    console.log('[SV5 L4-9 UI] Interfaz Multi-Combo Soberano montada (vL4-9.2).');
+    return true;
+  }
+
+  function init() {
+    if (tryMount()) return;
+
+    if (typeof MutationObserver !== 'undefined' && !waitObserver) {
+      const root = document.body || document.documentElement;
+      if (root) {
+        waitObserver = new MutationObserver(() => { tryMount(); });
+        try { waitObserver.observe(root, { childList: true, subtree: true }); } catch (_) {}
+      }
+    }
+    if (!waitTimer) {
+      waitTimer = setInterval(() => { tryMount(); }, 500);
+    }
+    try {
+      if (window.SV5MT5Live && window.SV5MT5Live.on) {
+        window.SV5MT5Live.on('status', () => { if (!mounted) tryMount(); });
+      }
+    } catch (_) {}
   }
 
   window.SV5MT5MultiUI = {
     __loaded: true,
-    version: 'L4-9.1',
+    version: 'L4-9.2',
+    mount: tryMount,
     openPopover,
     closePopover,
     togglePopover,
