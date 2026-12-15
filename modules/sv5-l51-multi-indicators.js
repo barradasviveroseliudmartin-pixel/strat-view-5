@@ -24,7 +24,7 @@
     .sv5-l51-tbl-title { font-size: 9.5px; font-weight: 700; color: #7dd3fc; margin-bottom: 2px; border-bottom: 1px solid rgba(148,163,184,0.2); padding-bottom: 1px; }
     .sv5-l51-tbl-box table { border-collapse: collapse; width: 100%; }
     .sv5-l51-tbl-box td { padding: 1px 4px; border: 1px solid rgba(51,65,85,0.45); white-space: nowrap; font-size: 9.5px; line-height: 1.25; }
-    #${MODAL_ID} { position: fixed; inset: 0; z-index: 1200; background: rgba(2,6,23,0.72); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    #${MODAL_ID} { position: fixed; inset: 0; z-index: 9650; background: rgba(2,6,23,0.72); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
     .sv5-l51-modal { width: min(560px, 94vw); max-height: 82vh; display: flex; flex-direction: column; background: #0f172a; border: 1px solid #334155; border-radius: 12px; box-shadow: 0 24px 64px rgba(0,0,0,0.78); color: #e2e8f0; overflow: hidden; }
     .sv5-l51-m-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 14px; background: #111827; border-bottom: 1px solid #1e293b; }
     .sv5-l51-m-title { font-size: 13.5px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
@@ -584,9 +584,11 @@
     return total;
   }
 
-  function unmountAllEverywhere() {
+function unmountAllEverywhere() {
     try { if (window.SV5MT5LiveIndicators && window.SV5MT5LiveIndicators.unmountAll) window.SV5MT5LiveIndicators.unmountAll(); } catch (_) {}
-    paneStates.forEach((_, pid) => unmountAllFromPane(pid));
+    paneStates.forEach((_, pid) => unmountAllFromPane(pid, { skipPersist: true }));
+    prefs.panes = {};
+    savePrefs();
   }
 
   function cleanupPaneRuntime(pid) {
@@ -611,10 +613,11 @@
     });
   }
 
-  async function openPickerForPane(pid) {
+  function openPickerForPane(pid) {
     const prev = document.getElementById(MODAL_ID); if (prev) prev.remove();
     const core = getCore(), rt = core && core.getPaneRuntime ? core.getPaneRuntime(pid) : null;
-    const ps = getPaneState(pid), items = await getCatalogAsync();
+    const ps = getPaneState(pid);
+    let items = getCatalogSync(), refreshing = items.length === 0;
     const symLabel = rt ? `#${rt.index} ${rt.symbol} ${rt.tf}` : pid;
 
     const backdrop = document.createElement('div');
@@ -641,7 +644,7 @@
       if (clearOneBtn) clearOneBtn.textContent = `🧹 Quitar aquí (${ps.mounted.size})`;
       const filtered = items.filter((it) => !q || String(it.name || '').toLowerCase().includes(q));
       if (!listEl) return;
-      if (!filtered.length) { listEl.innerHTML = `<div style="text-align:center;padding:24px;color:#94a3b8;font-size:12px;">${items.length ? 'Sin coincidencias.' : 'Tu Carpeta TV de Indicadores está vacía.'}</div>`; return; }
+      if (!filtered.length) { listEl.innerHTML = `<div style="text-align:center;padding:24px;color:#94a3b8;font-size:12px;">${items.length ? 'Sin coincidencias.' : (refreshing ? '⏳ Cargando tu Carpeta TV de Indicadores...' : 'Tu Carpeta TV de Indicadores está vacía.')}</div>`; return; }
       listEl.innerHTML = '';
       filtered.forEach((it) => {
         const entry = ps.mounted.get(it.id), isActive = Boolean(entry);
@@ -668,6 +671,17 @@
     if (clearAllBtn) clearAllBtn.addEventListener('click', () => { unmountAllEverywhere(); drawList(); });
     if (searchEl) { searchEl.addEventListener('input', drawList); searchEl.focus(); }
     drawList();
+    getCatalogAsync().then((fresh) => {
+      refreshing = false;
+      if (!backdrop.isConnected) return;
+      const prevSig = items.map((x) => x.id + ':' + x.name).join('|');
+      const nextSig = fresh.map((x) => x.id + ':' + x.name).join('|');
+      items = fresh;
+      if (prevSig !== nextSig || !prevSig) drawList();
+    }).catch(() => {
+      refreshing = false;
+      if (backdrop.isConnected && !items.length) drawList();
+    });
   }
 
   function wireCore() {
@@ -695,11 +709,11 @@
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         const m = document.getElementById(MODAL_ID);
-        if (m && m.parentNode) { m.parentNode.removeChild(m); ev.stopPropagation(); }
+        if (m && m.parentNode) { m.parentNode.removeChild(m); ev.stopPropagation(); ev.preventDefault(); }
       }
-    });
+    }, true);
     if (!wireCore()) waitTimer = setInterval(() => { wireCore(); }, 250);
-    console.log('[SV5 L5-1 Multi-Indicators] Indicadores TV opcionales para ventanas #2..#8 cargado (vL5-1.0).');
+    console.log('[SV5 L5-1 Multi-Indicators] Indicadores TV opcionales para ventanas #2..#8 cargado (vL5-1.1).');
   }
 
   function getMountedForPane(pid) {
@@ -708,7 +722,7 @@
   }
 
   window.SV5MT5MultiIndicators = {
-    __loaded: true, version: 'L5-1.0', openPicker: openPickerForPane,
+    __loaded: true, version: 'L5-1.1', openPicker: openPickerForPane,
     mountOnPane, unmountFromPane, unmountAllFromPane, mountOnAllPanes,
     unmountAllEverywhere, recompilePane, getMountedForPane, findCatalogItem
   };
