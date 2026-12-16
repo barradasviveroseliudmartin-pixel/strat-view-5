@@ -511,9 +511,32 @@
       } catch (_) {}
     });
   }
-
+function loadL6Extensions() {
+    if (typeof document === 'undefined' || !document.head) return;
+    const files = [
+      { key: 'SV5M3IndConfigParams', src: './modules/sv5-l61-ind-config-params.js?v=1' },
+      { key: 'SV5M3IndConfigSandbox', src: './modules/sv5-l61-ind-config-sandbox.js?v=1' },
+      { key: 'SV5M3IndConfigCore', src: './modules/sv5-l61-ind-config-core.js?v=1' },
+      { key: 'SV5M3IndConfigUI', src: './modules/sv5-l61-ind-config-ui.js?v=1' }
+    ];
+    function next(i) {
+      if (i >= files.length) return;
+      const item = files[i];
+      if (window[item.key] || document.querySelector(`script[src="${item.src}"]`)) { next(i + 1); return; }
+      try {
+        const s = document.createElement('script');
+        s.src = item.src;
+        s.async = false;
+        s.onload = () => next(i + 1);
+        s.onerror = () => next(i + 1);
+        document.head.appendChild(s);
+      } catch (_) { next(i + 1); }
+    }
+    next(0);
+  }
   function init() {
     loadL5Extensions();
+    loadL6Extensions();
     if (tryMount()) return;
 
     if (typeof MutationObserver !== 'undefined' && !waitObserver) {
