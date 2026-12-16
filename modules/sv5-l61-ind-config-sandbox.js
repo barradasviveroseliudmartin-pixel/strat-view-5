@@ -1,42 +1,62 @@
 /* ============================================================================
- * STRATVIEW-5 — FASE L6 · BLOQUE L6-1B: LIBRERÍA TÉCNICA + SANDBOX DUAL TV/SS
- * Archivo: modules/sv5-l61-ind-config-sandbox.js  |  Versión: vL6-1.0
- * ============================================================================ */
+   STRATVIEW-5 — MÓDULO L6-1B: LIBRERÍA TÉCNICA 0-LOOKAHEAD + SANDBOX DUAL
+   Archivo: modules/sv5-l61-ind-config-sandbox.js
+   Versión: vL6-1.1 (Fix SV5IndicatorEngine.compile({bars}) + canvasOps + Float64Array)
+   ============================================================================ */
 (function (global) {
   'use strict';
-  if (global.SV5M3IndConfigSandbox && global.SV5M3IndConfigSandbox.__loaded) return;
-
-  const VERSION = 'vL6-1.0';
 
   function makeTechLib(bars) {
-    const n = bars.length, open = new Float64Array(n), high = new Float64Array(n), low = new Float64Array(n);
-    const close = new Float64Array(n), volume = new Float64Array(n), time = new Float64Array(n);
-    for (let i = 0; i < n; i++) { open[i] = bars[i].open; high[i] = bars[i].high; low[i] = bars[i].low; close[i] = bars[i].close; volume[i] = bars[i].volume || 0; time[i] = bars[i].time; }
-    const asSer = (s) => (Array.isArray(s) || ArrayBuffer.isView(s) ? s : close);
-    const resSL = (a, b) => (typeof a === 'number' ? { src: close, len: Math.max(1, Math.round(a)) } : { src: asSer(a), len: Math.max(1, Math.round(+b || 14)) });
+    const n = bars.length;
+    const open = new Float64Array(n), high = new Float64Array(n), low = new Float64Array(n);
+    const close = new Float64Array(n), volume = new Float64Array(n), time = new Array(n);
+    const hl2 = new Float64Array(n), hlc3 = new Float64Array(n), ohlc4 = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const b = bars[i];
+      open[i] = b.open; high[i] = b.high; low[i] = b.low; close[i] = b.close;
+      volume[i] = b.volume || 0; time[i] = b.time;
+      hl2[i] = (b.high + b.low) * 0.5;
+      hlc3[i] = (b.high + b.low + b.close) / 3;
+      ohlc4[i] = (b.open + b.high + b.low + b.close) * 0.25;
+    }
+    const toSrc = (s) => (s && typeof s.length === 'number') ? s : close;
+    const normA = (a, b, d) => (typeof a === 'number') ? [close, Math.max(1, Math.round(a))] : [toSrc(a), Math.max(1, Math.round(b || d || 14))];
+    const nz = (v, f) => (Number.isFinite(v) ? v : (f || 0));
 
     function sma(a, b) {
-      const { src, len } = resSL(a, b), out = new Array(n).fill(NaN); let s = 0, v = 0;
-      for (let i = 0; i < n; i++) { const x = +src[i]; if (Number.isFinite(x)) { s += x; v++; } if (i >= len) { const o = +src[i - len]; if (Number.isFinite(o)) { s -= o; v--; } } if (i >= len - 1 && v === len) out[i] = s / len; }
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN);
+      let sum = 0;
+      for (let i = 0; i < n; i++) { sum += src[i]; if (i >= len) sum -= src[i - len]; if (i >= len - 1) out[i] = sum / len; }
       return out;
     }
     function ema(a, b) {
-      const { src, len } = resSL(a, b), out = new Array(n).fill(NaN), k = 2 / (len + 1); let p = NaN;
-      for (let i = 0; i < n; i++) { const x = +src[i]; if (!Number.isFinite(x)) continue; p = Number.isFinite(p) ? (x - p) * k + p : x; out[i] = p; }
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN), k = 2 / (len + 1);
+      let prev = NaN;
+      for (let i = 0; i < n; i++) {
+        const v = src[i]; if (!Number.isFinite(v)) continue;
+        prev = Number.isFinite(prev) ? (v * k + prev * (1 - k)) : v;
+        if (i >= len - 1) out[i] = prev;
+      }
       return out;
     }
     function wma(a, b) {
-      const { src, len } = resSL(a, b), out = new Array(n).fill(NaN), den = (len * (len + 1)) / 2;
-      for (let i = len - 1; i < n; i++) { let s = 0, ok = true; for (let j = 0; j < len; j++) { const x = +src[i - j]; if (!Number.isFinite(x)) { ok = false; break; } s += x * (len - j); } if (ok) out[i] = s / den; }
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN), den = (len * (len + 1)) / 2;
+      for (let i = len - 1; i < n; i++) { let s = 0; for (let j = 0; j < len; j++) s += src[i - j] * (len - j); out[i] = s / den; }
       return out;
     }
     function rma(a, b) {
-      const { src, len } = resSL(a, b), out = new Array(n).fill(NaN), al = 1 / len; let p = NaN;
-      for (let i = 0; i < n; i++) { const x = +src[i]; if (!Number.isFinite(x)) continue; p = Number.isFinite(p) ? al * x + (1 - al) * p : x; out[i] = p; }
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN);
+      let prev = NaN;
+      for (let i = 0; i < n; i++) {
+        const v = src[i]; if (!Number.isFinite(v)) continue;
+        prev = Number.isFinite(prev) ? ((prev * (len - 1) + v) / len) : v;
+        if (i >= len - 1) out[i] = prev;
+      }
       return out;
     }
     function rsi(a, b) {
-      const { src, len } = resSL(a, b), out = new Array(n).fill(NaN); let ag = 0, al = 0;
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN);
+      let ag = 0, al = 0;
       for (let i = 1; i < n; i++) {
         const d = src[i] - src[i - 1], g = d > 0 ? d : 0, l = d < 0 ? -d : 0;
         if (i <= len) { ag += g; al += l; if (i === len) { ag /= len; al /= len; out[i] = al === 0 ? 100 : 100 - 100 / (1 + ag / al); } }
@@ -44,92 +64,182 @@
       }
       return out;
     }
-    function atr(lenArg) {
-      const len = Math.max(1, Math.round(+lenArg || 14)), tr = new Float64Array(n); tr[0] = high[0] - low[0];
-      for (let i = 1; i < n; i++) tr[i] = Math.max(high[i] - low[i], Math.abs(high[i] - close[i - 1]), Math.abs(low[i] - close[i - 1]));
-      return rma(tr, len);
+    function atr(lenIn) {
+      const len = Math.max(1, Math.round(lenIn || 14)), out = new Float64Array(n).fill(NaN);
+      let prev = NaN;
+      for (let i = 0; i < n; i++) {
+        const tr = i === 0 ? (high[i] - low[i]) : Math.max(high[i] - low[i], Math.abs(high[i] - close[i - 1]), Math.abs(low[i] - close[i - 1]));
+        prev = Number.isFinite(prev) ? ((prev * (len - 1) + tr) / len) : tr;
+        if (i >= len - 1) out[i] = prev;
+      }
+      return out;
     }
     function stdev(a, b) {
-      const { src, len } = resSL(a, b), avg = sma(src, len), out = new Array(n).fill(NaN);
-      for (let i = len - 1; i < n; i++) { if (!Number.isFinite(avg[i])) continue; let s = 0; for (let j = 0; j < len; j++) { const d = src[i - j] - avg[i]; s += d * d; } out[i] = Math.sqrt(s / len); }
+      const [src, len] = normA(a, b, 20), m = sma(src, len), out = new Float64Array(n).fill(NaN);
+      for (let i = len - 1; i < n; i++) { let s = 0; for (let j = 0; j < len; j++) { const d = src[i - j] - m[i]; s += d * d; } out[i] = Math.sqrt(s / len); }
       return out;
     }
     function bb(a, b, c) {
-      const src = typeof a === 'number' ? close : asSer(a), len = Math.max(2, Math.round(typeof a === 'number' ? a : (+b || 20))), mult = typeof a === 'number' ? (+b || 2) : (+c || 2);
-      const mid = sma(src, len), sd = stdev(src, len), upper = new Array(n).fill(NaN), lower = new Array(n).fill(NaN);
-      for (let i = 0; i < n; i++) if (Number.isFinite(mid[i]) && Number.isFinite(sd[i])) { upper[i] = mid[i] + mult * sd[i]; lower[i] = mid[i] - mult * sd[i]; }
+      let src = close, len = 20, mult = 2;
+      if (typeof a === 'number') { len = Math.max(2, Math.round(a)); mult = Number.isFinite(b) ? b : 2; }
+      else { src = toSrc(a); len = Math.max(2, Math.round(b || 20)); mult = Number.isFinite(c) ? c : 2; }
+      const mid = sma(src, len), sd = stdev(src, len), upper = new Float64Array(n).fill(NaN), lower = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) if (Number.isFinite(mid[i]) && Number.isFinite(sd[i])) { upper[i] = mid[i] + sd[i] * mult; lower[i] = mid[i] - sd[i] * mult; }
       return { upper, middle: mid, mid, basis: mid, lower };
     }
-    function macd(fast = 12, slow = 26, sig = 9) {
-      const f = ema(close, fast), s = ema(close, slow), line = f.map((v, i) => v - s[i]), signal = ema(line, sig), hist = line.map((v, i) => v - signal[i]);
+    function macd(a, b, c, d) {
+      let src = close, f = 12, s = 26, sg = 9;
+      if (typeof a === 'number') { f = a; s = b || 26; sg = c || 9; } else { src = toSrc(a); f = b || 12; s = c || 26; sg = d || 9; }
+      const ef = ema(src, f), es = ema(src, s), line = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) if (Number.isFinite(ef[i]) && Number.isFinite(es[i])) line[i] = ef[i] - es[i];
+      const signal = ema(line, sg), hist = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) if (Number.isFinite(line[i]) && Number.isFinite(signal[i])) hist[i] = line[i] - signal[i];
       return { macd: line, line, signal, hist, histogram: hist };
     }
     function highest(a, b) {
-      const { src, len } = typeof a === 'number' ? { src: high, len: Math.max(1, Math.round(a)) } : resSL(a, b), out = new Array(n).fill(NaN);
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN);
       for (let i = len - 1; i < n; i++) { let mx = -Infinity; for (let j = 0; j < len; j++) if (src[i - j] > mx) mx = src[i - j]; out[i] = mx; }
       return out;
     }
     function lowest(a, b) {
-      const { src, len } = typeof a === 'number' ? { src: low, len: Math.max(1, Math.round(a)) } : resSL(a, b), out = new Array(n).fill(NaN);
+      const [src, len] = normA(a, b, 14), out = new Float64Array(n).fill(NaN);
       for (let i = len - 1; i < n; i++) { let mn = Infinity; for (let j = 0; j < len; j++) if (src[i - j] < mn) mn = src[i - j]; out[i] = mn; }
       return out;
     }
-    function stoch(kLen = 14, smK = 3, dLen = 3) {
-      const hh = highest(high, kLen), ll = lowest(low, kLen), rk = new Array(n).fill(NaN);
-      for (let i = 0; i < n; i++) { const d = hh[i] - ll[i]; if (Number.isFinite(d) && d > 0) rk[i] = ((close[i] - ll[i]) / d) * 100; }
-      const k = sma(rk, Math.max(1, smK)); return { k, d: sma(k, Math.max(1, dLen)) };
+    function stoch(kLen, dLen) {
+      const kl = Math.max(2, Math.round(kLen || 14)), dl = Math.max(1, Math.round(dLen || 3));
+      const hh = highest(high, kl), ll = lowest(low, kl), k = new Float64Array(n).fill(NaN);
+      for (let i = kl - 1; i < n; i++) { const rng = hh[i] - ll[i]; k[i] = rng > 0 ? ((close[i] - ll[i]) / rng) * 100 : 50; }
+      return { k, d: sma(k, dl) };
     }
-    const at = (x, i) => (Array.isArray(x) || ArrayBuffer.isView(x) ? x[i] : x);
-    const crossover = (a, b, i) => i >= 1 && Number.isFinite(at(a, i)) && Number.isFinite(at(b, i)) && at(a, i - 1) <= at(b, i - 1) && at(a, i) > at(b, i);
-    const crossunder = (a, b, i) => i >= 1 && Number.isFinite(at(a, i)) && Number.isFinite(at(b, i)) && at(a, i - 1) >= at(b, i - 1) && at(a, i) < at(b, i);
-    const nz = (v, r = 0) => (v === null || v === undefined || Number.isNaN(v) ? r : v);
-    return { open, high, low, close, volume, time, sma, ema, wma, rma, rsi, atr, stdev, bb, macd, stoch, highest, lowest, crossover, crossunder, nz };
+    const crossover = (a, b, i) => {
+      if (i < 1) return false;
+      const a0 = typeof a === 'number' ? a : a[i], a1 = typeof a === 'number' ? a : a[i - 1];
+      const b0 = typeof b === 'number' ? b : b[i], b1 = typeof b === 'number' ? b : b[i - 1];
+      return Number.isFinite(a0) && Number.isFinite(a1) && Number.isFinite(b0) && Number.isFinite(b1) && a1 <= b1 && a0 > b0;
+    };
+    const crossunder = (a, b, i) => {
+      if (i < 1) return false;
+      const a0 = typeof a === 'number' ? a : a[i], a1 = typeof a === 'number' ? a : a[i - 1];
+      const b0 = typeof b === 'number' ? b : b[i], b1 = typeof b === 'number' ? b : b[i - 1];
+      return Number.isFinite(a0) && Number.isFinite(a1) && Number.isFinite(b0) && Number.isFinite(b1) && a1 >= b1 && a0 < b0;
+    };
+    return { open, high, low, close, volume, time, hl2, hlc3, ohlc4, nz, sma, ema, wma, rma, rsi, atr, stdev, bb, macd, stoch, highest, lowest, crossover, crossunder };
+  }
+
+  function classifyColor(col) {
+    if (!col || typeof col !== 'string') return 0;
+    const s = col.trim().toLowerCase();
+    if (!s || s === 'transparent' || s === 'none') return 0;
+    let r = -1, g = -1, b = -1, a = 1;
+    const hx = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(s);
+    if (hx) {
+      const h = hx[1];
+      if (h.length === 3) { r = parseInt(h[0] + h[0], 16); g = parseInt(h[1] + h[1], 16); b = parseInt(h[2] + h[2], 16); }
+      else { r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); if (h.length === 8) a = parseInt(h.slice(6, 8), 16) / 255; }
+    } else {
+      const rg = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/.exec(s);
+      if (rg) { r = +rg[1]; g = +rg[2]; b = +rg[3]; a = rg[4] !== undefined ? +rg[4] : 1; }
+    }
+    if (r >= 0) {
+      if (a <= 0.02) return 0;
+      if (g > r * 1.25 && g >= b * 0.88 && g >= 90) return 1;
+      if (r > g * 1.35 && r >= 130) return -1;
+      return 0;
+    }
+    if (/green|lime|teal|emerald|mint|spring/i.test(s)) return 1;
+    if (/red|rose|crimson|maroon|coral|magenta|fuchsia/i.test(s)) return -1;
+    return 0;
   }
 
   function extractSignalsFromTVCompiled(comp, bars) {
-    if (!comp || typeof comp !== 'object') return [];
+    if (!comp || typeof comp !== 'object' || !Array.isArray(bars) || !bars.length) return [];
     const n = bars.length, sigs = [], used = new Set();
-    const pushS = (idx, dir, reason) => { if (idx >= 5 && idx < n - 2 && !used.has(idx)) { used.add(idx); sigs.push({ index: idx, dir, reason }); } };
-    const bullRe = /\b(buy|long|bull|up|demand|bos\s*\+|choch\s*\+|alcista|compra)\b|▲|⬆|↑|🟢/i;
-    const bearRe = /\b(sell|short|bear|down|supply|bos\s*-|choch\s*-|bajista|venta)\b|▼|⬇|↓|🔴/i;
+    const pushS = (idx, dir, reason) => {
+      if (Number.isInteger(idx) && idx >= 5 && idx < n - 2 && !used.has(idx) && (dir === 1 || dir === -1)) {
+        used.add(idx); sigs.push({ index: idx, dir, reason });
+      }
+    };
+    const bullRe = /\b(buy|long|bull|up|demand|alcista|compra)\b|▲|⬆|↑|🟢/i;
+    const bearRe = /\b(sell|short|bear|down|supply|bajista|venta)\b|▼|⬇|↓|🔴/i;
+    const structRe = /\b(choch|bos|msb|mss|sweep|liq|ob|fvg)\b/i;
 
-    for (const s of (comp.shapes || comp.markers || [])) {
-      if (!s) continue;
-      const idx = Number.isInteger(s.index) ? s.index : (Number.isInteger(s.barIndex) ? s.barIndex : -1);
-      const txt = String(s.text || s.title || s.label || ''), shp = String(s.shape || s.style || s.position || ''), col = String(s.color || '');
-      if (bullRe.test(txt) || /arrowUp|triangleUp|belowBar/i.test(shp) || /#00|#089|#22c|#26a|#10b|green|lime|emerald/i.test(col)) pushS(idx, 1, 'tv_shape');
-      else if (bearRe.test(txt) || /arrowDown|triangleDown|aboveBar/i.test(shp) || /#f23|#ef4|#dc2|#e11|#ff|red|rose/i.test(col)) pushS(idx, -1, 'tv_shape');
-    }
-    for (const lb of (comp.labels || [])) {
-      if (!lb) continue;
-      const idx = Number.isInteger(lb.index) ? lb.index : (Number.isInteger(lb.x) ? lb.x : -1), txt = String(lb.text || '');
-      if (bullRe.test(txt)) pushS(idx, 1, 'tv_label'); else if (bearRe.test(txt)) pushS(idx, -1, 'tv_label');
+    const ops = Array.isArray(comp.canvasOps) ? comp.canvasOps : [];
+    const shapes = ops.filter((o) => o && o.type === 'shape').concat(comp.shapes || comp.markers || []);
+    const labels = ops.filter((o) => o && o.type === 'label').concat(comp.labels || []);
+    const boxes = ops.filter((o) => o && o.type === 'box').concat(comp.boxes || []);
+    const fills = ops.filter((o) => o && o.type === 'fill');
+
+    // 1) Señales explícitas plotShape (incluye op.indices[] nativo de SV5IndicatorEngine)
+    for (let k = 0; k < shapes.length; k++) {
+      const s = shapes[k]; if (!s) continue;
+      const txt = String(s.text || s.title || s.label || ''), shp = String(s.shape || s.style || s.location || s.position || '');
+      let dir = bullRe.test(txt) ? 1 : (bearRe.test(txt) ? -1 : 0);
+      if (!dir && /arrowUp|triangleUp|labelUp|belowBar/i.test(shp)) dir = 1;
+      else if (!dir && /arrowDown|triangleDown|labelDown|aboveBar/i.test(shp)) dir = -1;
+      if (!dir) dir = classifyColor(s.color) || classifyColor(s.textColor);
+      if (!dir) continue;
+      if (Array.isArray(s.indices)) { for (let j = 0; j < s.indices.length; j++) pushS(s.indices[j], dir, 'tv_shape'); }
+      else { pushS(Number.isInteger(s.idx) ? s.idx : (Number.isInteger(s.index) ? s.index : (Number.isInteger(s.barIndex) ? s.barIndex : -1)), dir, 'tv_shape'); }
     }
     if (sigs.length >= 8) return sigs.sort((a, b) => a.index - b.index);
 
-    for (const bx of (comp.boxes || [])) {
-      if (!bx) continue;
-      const x1 = Number.isInteger(bx.x1) ? bx.x1 : (Number.isInteger(bx.left) ? bx.left : -1), x2 = Number.isInteger(bx.x2) ? bx.x2 : Math.min(n - 1, x1 + 60);
-      const y1 = +(bx.top ?? bx.y1), y2 = +(bx.bottom ?? bx.y2);
+    // 2) Labels (Buy/Sell/CHoCH/BoS/MSB por texto o color)
+    for (let k = 0; k < labels.length; k++) {
+      const lb = labels[k]; if (!lb) continue;
+      const idx = Number.isInteger(lb.idx) ? lb.idx : (Number.isInteger(lb.index) ? lb.index : (Number.isInteger(lb.x) ? lb.x : -1));
+      const txt = String(lb.text || '');
+      let dir = bullRe.test(txt) ? 1 : (bearRe.test(txt) ? -1 : 0);
+      if (!dir && structRe.test(txt)) dir = classifyColor(lb.textColor) || classifyColor(lb.color);
+      if (dir) pushS(idx, dir, 'tv_label');
+    }
+    if (sigs.length >= 8) return sigs.sort((a, b) => a.index - b.index);
+
+    // 3) Cajas (Order Blocks / FVG / Zonas de Liquidez)
+    for (let k = 0; k < boxes.length; k++) {
+      const bx = boxes[k]; if (!bx) continue;
+      const x1 = Number.isInteger(bx.startIdx) ? bx.startIdx : (Number.isInteger(bx.x1) ? bx.x1 : (Number.isInteger(bx.left) ? bx.left : -1));
+      const x2 = Number.isInteger(bx.endIdx) ? bx.endIdx : (Number.isInteger(bx.x2) ? bx.x2 : Math.min(n - 1, x1 + 60));
+      const y1 = +(bx.top !== undefined ? bx.top : bx.y1), y2 = +(bx.bottom !== undefined ? bx.bottom : bx.y2);
       if (x1 < 0 || !Number.isFinite(y1) || !Number.isFinite(y2)) continue;
-      const hi = Math.max(y1, y2), lo = Math.min(y1, y2), col = String(bx.bgColor || bx.bgcolor || bx.borderColor || bx.color || ''), txt = String(bx.text || '');
-      const isB = bullRe.test(txt) || /#00|#089|#22c|#26a|#10b|green|teal|emerald|38,\s*166/i.test(col);
-      const isS = bearRe.test(txt) || /#f23|#ef4|#dc2|#e11|red|rose|239,|242,/i.test(col);
-      if (!isB && !isS) continue;
+      const hi = Math.max(y1, y2), lo = Math.min(y1, y2), txt = String(bx.text || '');
+      const dir = bullRe.test(txt) ? 1 : (bearRe.test(txt) ? -1 : (classifyColor(bx.bgColor || bx.bgcolor) || classifyColor(bx.borderColor || bx.color)));
+      if (!dir) continue;
       for (let i = x1 + 1; i <= Math.min(x2, n - 2); i++) {
         const b = bars[i];
-        if (isB && b.low <= hi && b.close >= lo && b.close > b.open) { pushS(i, 1, 'tv_box'); break; }
-        if (isS && b.high >= lo && b.close <= hi && b.close < b.open) { pushS(i, -1, 'tv_box'); break; }
+        if (dir === 1 && b.low <= hi && b.close >= lo && b.close > b.open) { pushS(i, 1, 'tv_box'); break; }
+        if (dir === -1 && b.high >= lo && b.close <= hi && b.close < b.open) { pushS(i, -1, 'tv_box'); break; }
       }
     }
     if (sigs.length >= 8) return sigs.sort((a, b) => a.index - b.index);
 
-    const series = [];
-    for (const pl of (comp.plots || []).concat(comp.hists || [])) {
-      const arr = pl && (pl.values || pl.data || pl.series);
-      if (!Array.isArray(arr) || arr.length < 20) continue;
+    // 4) Cambios de color por barra en plots de tendencia o fills (Market Bias / Supertrend)
+    const colorArrays = [];
+    for (let k = 0; k < (comp.plots || []).length; k++) {
+      const pl = comp.plots[k];
+      if (pl && pl.opts && Array.isArray(pl.opts.color) && pl.opts.color.length >= 20) colorArrays.push(pl.opts.color);
+    }
+    for (let k = 0; k < fills.length; k++) if (fills[k] && Array.isArray(fills[k].color) && fills[k].color.length >= 20) colorArrays.push(fills[k].color);
+    for (let k = 0; k < colorArrays.length && sigs.length < 8; k++) {
+      const ca = colorArrays[k]; let prev = 0;
+      for (let i = 10; i < Math.min(ca.length, n - 2); i++) {
+        const d = classifyColor(ca[i]);
+        if (d && prev && d !== prev) pushS(i, d, 'tv_color_flip');
+        if (d) prev = d;
+      }
+    }
+    if (sigs.length >= 8) return sigs.sort((a, b) => a.index - b.index);
+
+    // 5) Fallback por series numéricas (soporta Array y Float64Array/TypedArray)
+    const series = [], allPlots = (comp.plots || []).concat(comp.hists || []);
+    for (let k = 0; k < allPlots.length; k++) {
+      const pl = allPlots[k], arr = pl && (pl.series || pl.values || pl.data);
+      if (!arr || (!Array.isArray(arr) && !ArrayBuffer.isView(arr)) || arr.length < 20) continue;
       const vals = new Float64Array(n).fill(NaN); let mn = Infinity, mx = -Infinity, cnt = 0;
-      for (let i = 0; i < arr.length && i < n; i++) { const v = (arr[i] && typeof arr[i] === 'object') ? +arr[i].value : +arr[i]; if (Number.isFinite(v)) { vals[i] = v; if (v < mn) mn = v; if (v > mx) mx = v; cnt++; } }
+      for (let i = 0; i < arr.length && i < n; i++) {
+        const raw = arr[i], v = (raw && typeof raw === 'object') ? +raw.value : +raw;
+        if (Number.isFinite(v)) { vals[i] = v; if (v < mn) mn = v; if (v > mx) mx = v; cnt++; }
+      }
       if (cnt >= 20 && mx > mn) { const midPx = bars[n >> 1].close; series.push({ vals, mn, mx, isPx: mn > midPx * 0.45 && mx < midPx * 1.85 }); }
     }
     const pxPlots = series.filter((s) => s.isPx);
@@ -153,13 +263,26 @@
   }
 
   function runSandboxCode(code, bars, tech, mode) {
+    if (typeof tech === 'string') { mode = tech; tech = null; }
+    if (!Array.isArray(bars) || !bars.length) return { ok: false, error: 'Sin velas para evaluar.', signals: [] };
+    if (!tech || !tech.close) tech = makeTechLib(bars);
+
     if ((mode === 'tv_indicator' || mode === 'hybrid') && global.SV5IndicatorEngine && typeof global.SV5IndicatorEngine.compile === 'function') {
       try {
-        const comp = global.SV5IndicatorEngine.compile(code, bars, {});
-        const tvSigs = extractSignalsFromTVCompiled(comp, bars);
-        if (tvSigs.length) return { ok: true, signals: tvSigs, source: 'SV5IndicatorEngine' };
-      } catch (_) {}
+        const comp = global.SV5IndicatorEngine.compile(code, { bars });
+        if (comp && comp.ok) {
+          const tvSigs = extractSignalsFromTVCompiled(comp, bars);
+          if (tvSigs.length || mode === 'tv_indicator') {
+            return { ok: true, signals: tvSigs, source: 'SV5IndicatorEngine', compileMs: comp.compileMs || 0 };
+          }
+        } else if (mode === 'tv_indicator' && comp && comp.error) {
+          return { ok: false, error: String(comp.error), signals: [] };
+        }
+      } catch (err) {
+        if (mode === 'tv_indicator') return { ok: false, error: err && err.message ? err.message : String(err), signals: [] };
+      }
     }
+
     const signals = [], used = new Set(), plots = [], shapes = [], labels = [], boxes = [];
     const strategy = {
       entry(idx, dir, lbl) {
@@ -172,12 +295,21 @@
       short(i, l) { strategy.entry(i, -1, l || 'SHORT'); },
       close() {}, exit() {}
     };
-    const input = Object.assign((d) => d, { int: (d) => d, float: (d) => d, bool: (d) => d, string: (d) => d, color: (d) => d });
-    const ta = { sma: tech.sma, ema: tech.ema, wma: tech.wma, rma: tech.rma, rsi: tech.rsi, atr: tech.atr, stdev: tech.stdev, bb: tech.bb, macd: tech.macd, stoch: tech.stoch, highest: tech.highest, lowest: tech.lowest, crossover: tech.crossover, crossunder: tech.crossunder };
+    const input = Object.assign((d) => d, {
+      int: (d) => d, float: (d) => d, bool: (d) => d, string: (d) => d, color: (d) => d,
+      session: (d) => d, timeframe: (d) => d, source: (d) => d, symbol: (d) => d, text_area: (d) => d, price: (d) => d, time: (d) => d
+    });
+    const ta = {
+      sma: tech.sma, ema: tech.ema, wma: tech.wma, rma: tech.rma, rsi: tech.rsi, atr: tech.atr, stdev: tech.stdev,
+      bb: tech.bb, macd: tech.macd, stoch: tech.stoch, highest: tech.highest, lowest: tech.lowest,
+      crossover: tech.crossover, crossunder: tech.crossunder
+    };
     const noop = () => {};
     try {
       let prep = code;
-      if (mode === 'stratscript' && typeof global.preprocessStrategyCode === 'function') { try { prep = global.preprocessStrategyCode(code); } catch (_) { prep = code; } }
+      if (mode === 'stratscript' && typeof global.preprocessStrategyCode === 'function') {
+        try { prep = global.preprocessStrategyCode(code); } catch (_) { prep = code; }
+      }
       const fn = new Function(
         'bars', 'candles', 'open', 'high', 'low', 'close', 'volume', 'time', 'LONG', 'SHORT', 'BUY', 'SELL', 'strategy', 'OrderSend',
         'sma', 'ema', 'wma', 'rma', 'rsi', 'atr', 'stdev', 'bb', 'macd', 'stoch', 'highest', 'lowest', 'crossover', 'crossunder', 'nz', 'ta',
@@ -196,16 +328,21 @@
         (x1, top, x2, bottom, o) => boxes.push({ x1, top, x2, bottom, ...(o || {}) }),
         noop, noop, noop, noop, noop
       );
-    } catch (err) { return { ok: false, error: err && err.message ? err.message : String(err), signals: [] }; }
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err), signals: [] };
+    }
     if (signals.length) return { ok: true, signals: signals.sort((a, b) => a.index - b.index), source: 'sandbox_strategy' };
     return { ok: true, signals: extractSignalsFromTVCompiled({ plots, shapes, labels, boxes }, bars), source: 'sandbox_tv' };
   }
 
   global.SV5M3IndConfigSandbox = {
-    __loaded: true, version: VERSION,
-    makeTechLib, extractSignalsFromTVCompiled, runSandboxCode
+    __loaded: true,
+    version: 'vL6-1.1',
+    makeTechLib,
+    classifyColor,
+    extractSignalsFromTVCompiled,
+    runSandboxCode
   };
-
-  console.log(`[SV5 L6-1B Sandbox] Librería Técnica 0-Lookahead + Ejecutor Dual cargado (${VERSION}).`);
-})(typeof window !== 'undefined' ? window : globalThis);
+  console.log('[SV5 L6-1B Sandbox] Librería Técnica 0-Lookahead + Ejecutor Dual cargado (vL6-1.1 · TV canvasOps+Float64Array).');
+})(window);
 // FIN sv5-l61-ind-config-sandbox.js
