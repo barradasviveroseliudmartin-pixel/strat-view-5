@@ -71,15 +71,24 @@
     };
   }
 
-  function normalizeSignals(signals, barCount) {
+ function normalizeSignals(signals, barCount) {
     if (!Array.isArray(signals) || !signals.length) return [];
-    const out = [], sorted = signals.slice().sort((a, b) => (a.idx | 0) - (b.idx | 0));
+    const out = [], mapped = [];
+    for (let i = 0; i < signals.length; i++) {
+      const s = signals[i];
+      if (!s) continue;
+      const rawIdx = s.idx != null ? s.idx : (s.index != null ? s.index : s.barIndex);
+      if (rawIdx == null || !isFinite(Number(rawIdx))) continue;
+      const idx = Number(rawIdx) | 0;
+      const dir = s.dir > 0 ? 1 : (s.dir < 0 ? -1 : 0);
+      if (!dir || idx < 0 || idx >= barCount - 2) continue;
+      mapped.push({ idx, dir });
+    }
+    mapped.sort((a, b) => a.idx - b.idx);
     let lastIdx = -1;
-    for (let i = 0; i < sorted.length; i++) {
-      const s = sorted[i], idx = s && (s.idx | 0);
-      const dir = s && (s.dir > 0 ? 1 : (s.dir < 0 ? -1 : 0));
-      if (!dir || idx < 0 || idx >= barCount - 2 || idx === lastIdx) continue;
-      out.push({ idx, dir }); lastIdx = idx;
+    for (let i = 0; i < mapped.length; i++) {
+      if (mapped[i].idx === lastIdx) continue;
+      out.push(mapped[i]); lastIdx = mapped[i].idx;
     }
     return out;
   }

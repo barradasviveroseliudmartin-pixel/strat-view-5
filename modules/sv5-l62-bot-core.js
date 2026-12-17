@@ -60,7 +60,13 @@
       : (paramsMod && paramsMod.getBacktestCandles ? paramsMod.getBacktestCandles() : []);
     if (!bars || bars.length < 40) return { ok: false, error: 'Carga al menos 40 velas históricas en Módulo 3 antes de crear un Bot.' };
 
-    const market = o.market || (paramsMod && paramsMod.getActiveMarketInfo ? paramsMod.getActiveMarketInfo() : { symbol: 'EURUSD', tf: 'M15' });
+  const market = Object.assign({}, o.market || (paramsMod && paramsMod.getActiveMarketInfo ? paramsMod.getActiveMarketInfo() : { symbol: 'EURUSD', tf: 'M15' }));
+    if (/^mt5_id_/i.test(String(market.symbol || '')) && typeof document !== 'undefined') {
+      const sel = document.getElementById('symbolSelect');
+      const txt = sel && sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+      const m = String(txt).match(/([A-Z]{3,6}[A-Z0-9]{0,4})/i);
+      if (m) market.symbol = m[1].toUpperCase();
+    }
     const l61Winner = (coreL61 && coreL61.getLastWinner) ? coreL61.getLastWinner() : null;
     const editorEl = typeof document !== 'undefined' ? document.getElementById('stratscript-editor') : null;
     const editorCode = o.code != null ? String(o.code) : (editorEl ? String(editorEl.value || '') : '');
@@ -69,7 +75,8 @@
     if ((pref === 'l61_winner' || pref === 'auto') && l61Winner && l61Winner.optimizedCode && !o.code) {
       code = String(l61Winner.optimizedCode);
       sourceType = 'l61_winner';
-      originLabel = `🏆 Ganador L6-1 (${l61Winner.symbol || market.symbol} ${l61Winner.tf || market.tf})`;
+      const winSym = /^mt5_id_/i.test(String(l61Winner.symbol || '')) ? market.symbol : (l61Winner.symbol || market.symbol);
+      originLabel = `🏆 Ganador L6-1 (${winSym} ${l61Winner.tf || market.tf})`;
       paramsSummary = l61Winner.paramsSummary || '';
       indScore = l61Winner.score != null ? l61Winner.score : null;
     }

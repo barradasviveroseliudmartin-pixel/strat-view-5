@@ -167,11 +167,12 @@
         `  } catch (_sv5Err) {}`,
         `  _sv5Cache[_sv5DataKey] = _sv5Sigs;`,
         `}`,
-        `for (let _sv5K = 0; _sv5K < _sv5Sigs.length; _sv5K++) {`,
+      `for (let _sv5K = 0; _sv5K < _sv5Sigs.length; _sv5K++) {`,
         `  const _sv5S = _sv5Sigs[_sv5K];`,
-        `  if (!_sv5S || _sv5S.idx < 1 || _sv5S.idx >= bars.length) continue;`,
-        `  if (_sv5S.dir > 0) strategy.entry(_sv5S.idx, LONG, _sv5EntryTag + ' BUY');`,
-        `  else if (_sv5S.dir < 0) strategy.entry(_sv5S.idx, SHORT, _sv5EntryTag + ' SELL');`,
+        `  const _sv5Idx = _sv5S ? (_sv5S.index != null ? _sv5S.index : _sv5S.idx) : -1;`,
+        `  if (!_sv5S || _sv5Idx < 1 || _sv5Idx >= bars.length) continue;`,
+        `  if (_sv5S.dir > 0) strategy.entry(_sv5Idx, LONG, _sv5EntryTag + ' BUY');`,
+        `  else if (_sv5S.dir < 0) strategy.entry(_sv5Idx, SHORT, _sv5EntryTag + ' SELL');`,
         `}`,
         ''
       ];

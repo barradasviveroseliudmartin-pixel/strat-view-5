@@ -518,10 +518,10 @@ function loadL6Extensions() {
       { key: 'SV5M3IndConfigSandbox', src: './modules/sv5-l61-ind-config-sandbox.js?v=2' },
       { key: 'SV5M3IndConfigCore', src: './modules/sv5-l61-ind-config-core.js?v=2' },
       { key: 'SV5M3IndConfigUI', src: './modules/sv5-l61-ind-config-ui.js?v=2' },
-      { key: 'SV5M3BotSim', src: './modules/sv5-l62-bot-sim.js?v=3' },
-      { key: 'SV5M3BotCreatorCore', src: './modules/sv5-l62-bot-core.js?v=3' },
-      { key: 'SV5M3BotCodegen', src: './modules/sv5-l62-bot-codegen.js?v=3' },
-      { key: 'SV5M3BotCreatorUI', src: './modules/sv5-l62-bot-ui.js?v=3' }
+      { key: 'SV5M3BotSim', src: './modules/sv5-l62-bot-sim.js?v=4' },
+      { key: 'SV5M3BotCreatorCore', src: './modules/sv5-l62-bot-core.js?v=4' },
+      { key: 'SV5M3BotCodegen', src: './modules/sv5-l62-bot-codegen.js?v=4' },
+      { key: 'SV5M3BotCreatorUI', src: './modules/sv5-l62-bot-ui.js?v=4' }
     ];
     function next(i) {
       if (i >= files.length) return;
