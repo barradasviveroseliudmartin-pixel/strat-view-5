@@ -1,13 +1,17 @@
 /* ============================================================================
  * STRATVIEW-5 — FASE L6 · BLOQUE L6-1C: ENJAMBRE MATRIX & AGENTE LÍDER
- * Archivo: modules/sv5-l61-ind-config-core.js  |  Versión: vL6-1.0
+ * Archivo: modules/sv5-l61-ind-config-core.js  |  Versión: vL6-1.2
  * Requiere: sv5-l61-ind-config-params.js + sv5-l61-ind-config-sandbox.js
+ * Novedades vL6-1.2:
+ *  - Protección del Slot Ganador (Elitismo visual: ventana líder nunca se borra)
+ *  - Auto-Parada Inteligente por Convergencia (20g / 40g / 80g / Infinito 0)
+ *  - Evento swarm_converged para entrega y aplicación automática del ganador
  * ============================================================================ */
 (function (global) {
   'use strict';
   if (global.SV5M3IndConfigCore && global.SV5M3IndConfigCore.__loaded) return;
 
-  const VERSION = 'vL6-1.0';
+  const VERSION = 'vL6-1.2';
   const STORAGE_WINNER_KEY = 'sv5_l61_ind_winner_v1';
 
   // 1. Event Bus
@@ -109,7 +113,7 @@
   }
   const valSig = (ps, vm) => ps.map((p) => String(vm[p.id])).join('|');
 
-  // 4. Sesión del Enjambre Matrix Infinito (20 -> 30/40/50/200+ agentes)
+  // 4. Sesión del Enjambre Matrix (Auto-Parada por Convergencia o Infinito)
   let _activeSession = null, _lastWinner = null;
   function loadSavedWinner() {
     try { if (typeof localStorage !== 'undefined') { const r = localStorage.getItem(STORAGE_WINNER_KEY); if (r) _lastWinner = JSON.parse(r); } } catch (_) {}
@@ -120,9 +124,10 @@
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_WINNER_KEY, JSON.stringify({
-          savedAt: Date.now(), symbol: w.symbol, tf: w.tf, mode: w.mode,
+          savedAt: Date.now(), agentId: w.agentId, generation: w.generation, role: w.role,
+          symbol: w.symbol, tf: w.tf, mode: w.mode,
           score: w.metrics.score, repeatabilityPct: w.metrics.repeatabilityPct, winRate: w.metrics.winRate,
-          profitFactor: w.metrics.profitFactor, netR: w.metrics.netR, trades: w.metrics.trades,
+          profitFactor: w.metrics.profitFactor, netR: w.metrics.netR, maxDDR: w.metrics.maxDDR, trades: w.metrics.trades,
           values: w.values, paramsSummary: w.paramsSummary, optimizedCode: w.optimizedCode
         }));
       }
@@ -137,19 +142,45 @@
     const rawCode = String((opts && opts.code) || '');
     const candles = (opts && Array.isArray(opts.candles) && opts.candles.length) ? P.normalizeBars(opts.candles) : P.getBacktestCandles();
     const initCount = Math.max(4, Math.min(200, Math.round(+(opts && opts.agentCount) || 20)));
+    const rawAuto = (opts && opts.autoStopStaleGens !== undefined) ? +opts.autoStopStaleGens : 40;
+    const initAutoStop = Number.isFinite(rawAuto) ? Math.max(0, Math.min(500, Math.round(rawAuto))) : 40;
+    const stepDelay = (opts && Number.isFinite(+opts.stepDelayMs)) ? Math.max(0, +opts.stepDelayMs) : 8;
     const mode = P.detectCodeMode(rawCode), params = P.extractUniversalParams(rawCode), market = P.getActiveMarketInfo(candles);
     const tech = candles.length ? SB.makeTechLib(candles) : null, atrArr = tech ? tech.atr(14) : [];
 
     const s = {
       id: 'sw_' + Date.now(), rawCode, mode, params, candles, market, agentCount: initCount,
+      autoStopStaleGens: initAutoStop, staleGens: 0, lastImproveGen: 0, completedByConvergence: false,
       generation: 0, totalEvaluated: 0, running: false, paused: false, stopped: false,
       seenSigs: new Set(), agents: [], elite: [], baseline: null, leaderBest: null, _timer: null, _cursor: 0,
+
+      setAutoStop(n) {
+        s.autoStopStaleGens = Number.isFinite(+n) ? Math.max(0, Math.min(500, Math.round(+n))) : 40;
+        return s.autoStopStaleGens;
+      },
+
+      _pinLeaderSlot() {
+        const ldr = s.leaderBest;
+        const winIdx = (ldr && ldr.metrics && ldr.metrics.score > -900) ? (ldr.agentId - 1) : -1;
+        for (let i = 0; i < s.agents.length; i++) {
+          if (s.agents[i]) s.agents[i].isPinnedLeader = (i === winIdx);
+        }
+        if (winIdx >= 0 && winIdx < s.agents.length) {
+          s.agents[winIdx] = Object.assign(s.agents[winIdx] || { agentId: winIdx + 1 }, {
+            agentId: winIdx + 1, status: 'done', role: ldr.role || 'LÍDER',
+            generation: ldr.generation, values: Object.assign({}, ldr.values),
+            metrics: ldr.metrics, error: null, isPinnedLeader: true
+          });
+        }
+        return winIdx;
+      },
 
       setAgentCount(n) {
         const c = Math.max(4, Math.min(200, Math.round(+n || 20)));
         s.agentCount = c;
-        while (s.agents.length < c) { const i = s.agents.length; s.agents.push({ agentId: i + 1, status: 'idle', role: i === 0 ? 'BASE' : 'EXPLORE', generation: s.generation, values: null, metrics: null, error: null }); }
-        if (s.agents.length > c) s.agents.length = c;
+        while (s.agents.length < c) { const i = s.agents.length; s.agents.push({ agentId: i + 1, status: 'idle', role: i === 0 ? 'BASE' : 'EXPLORE', generation: s.generation, values: null, metrics: null, error: null, isPinnedLeader: false }); }
+        if (s.agents.length > c) { s.agents.length = c; if (s.leaderBest && s.leaderBest.agentId > c) s.leaderBest.agentId = c; }
+        s._pinLeaderSlot();
         emit('swarm_resized', { agentCount: c, agents: s.agents });
         return c;
       },
@@ -157,7 +188,9 @@
       _assignGeneration() {
         s.generation++; s._cursor = 0;
         const c = s.agentCount, el = s.elite;
+        const winIdx = s._pinLeaderSlot();
         for (let i = 0; i < c; i++) {
+          if (i === winIdx) continue; // Proteger ventana ganadora con su curva y marco amarillo
           let vals = null, role = 'EXPLORE';
           if (s.generation === 1 && i === 0) { vals = baseValues(params); role = 'BASE'; }
           else {
@@ -180,17 +213,40 @@
             }
           }
           if (!s.agents[i]) s.agents[i] = { agentId: i + 1 };
-          Object.assign(s.agents[i], { status: 'queued', role, generation: s.generation, values: vals, error: null });
+          Object.assign(s.agents[i], { status: 'queued', role, generation: s.generation, values: vals, error: null, isPinnedLeader: false });
         }
-        emit('generation_started', { generation: s.generation, agentCount: c, agents: s.agents });
+        emit('generation_started', { generation: s.generation, agentCount: c, agents: s.agents, staleGens: s.staleGens, autoStopStaleGens: s.autoStopStaleGens });
       },
 
       _stepOne() {
         if (!s.running || s.paused || s.stopped) return;
+        while (s._cursor < s.agentCount && s.agents[s._cursor] && s.agents[s._cursor].isPinnedLeader) s._cursor++;
+
         if (s._cursor >= s.agentCount) {
-          emit('generation_complete', { generation: s.generation, totalEvaluated: s.totalEvaluated, leaderBest: s.leaderBest, baseline: s.baseline });
+          const hasValidLeader = Boolean(s.leaderBest && s.leaderBest.metrics && s.leaderBest.metrics.score > -900);
+          if (hasValidLeader && s.generation > s.lastImproveGen) s.staleGens++;
+          emit('generation_complete', {
+            generation: s.generation, totalEvaluated: s.totalEvaluated,
+            staleGens: s.staleGens, autoStopStaleGens: s.autoStopStaleGens,
+            leaderBest: s.leaderBest, baseline: s.baseline
+          });
+          if (s.autoStopStaleGens > 0 && hasValidLeader && s.staleGens >= s.autoStopStaleGens) {
+            s.running = false; s.paused = false; s.stopped = true; s.completedByConvergence = true;
+            if (s._timer) { clearTimeout(s._timer); s._timer = null; }
+            s._pinLeaderSlot();
+            saveWinner(s.leaderBest);
+            emit('swarm_converged', {
+              generation: s.generation, totalEvaluated: s.totalEvaluated,
+              staleGens: s.staleGens, autoStopStaleGens: s.autoStopStaleGens,
+              leaderBest: s.leaderBest, baseline: s.baseline
+            });
+            return;
+          }
           s._assignGeneration();
+          while (s._cursor < s.agentCount && s.agents[s._cursor] && s.agents[s._cursor].isPinnedLeader) s._cursor++;
+          if (s._cursor >= s.agentCount) return;
         }
+
         const idx = s._cursor++, ag = s.agents[idx];
         if (!ag) return;
         ag.status = 'running';
@@ -212,23 +268,37 @@
         if (s.generation === 1 && idx === 0) s.baseline = snap;
         if (metrics.score > -900) { s.elite.push(snap); s.elite.sort((a, b) => b.metrics.score - a.metrics.score); if (s.elite.length > 16) s.elite.length = 16; }
         let isNewLeader = false;
-        if (!s.leaderBest || metrics.score > s.leaderBest.metrics.score) { s.leaderBest = snap; isNewLeader = true; saveWinner(snap); }
-        emit('agent_done', { agentId: ag.agentId, index: idx, agent: ag, isNewLeader, leaderBest: s.leaderBest, baseline: s.baseline, totalEvaluated: s.totalEvaluated, generation: s.generation });
-        if (s.running && !s.paused && !s.stopped) s._timer = setTimeout(() => s._stepOne(), 8);
+        if (!s.leaderBest || metrics.score > s.leaderBest.metrics.score) {
+          s.leaderBest = snap; isNewLeader = true;
+          if (metrics.score > -900) { s.staleGens = 0; s.lastImproveGen = s.generation; s._pinLeaderSlot(); }
+          saveWinner(snap);
+        }
+        emit('agent_done', {
+          agentId: ag.agentId, index: idx, agent: ag, isNewLeader,
+          leaderBest: s.leaderBest, baseline: s.baseline,
+          totalEvaluated: s.totalEvaluated, generation: s.generation,
+          staleGens: s.staleGens, autoStopStaleGens: s.autoStopStaleGens
+        });
+        if (s.running && !s.paused && !s.stopped) s._timer = setTimeout(() => s._stepOne(), stepDelay);
       },
 
       start() {
         if (candles.length < 40) { const e = 'Carga al menos 40 velas en el gráfico de Backtest primero.'; emit('swarm_error', { message: e }); return { ok: false, error: e }; }
         if (!params.length) { const e = 'No se detectaron parámetros configurables en el código actual.'; emit('swarm_error', { message: e }); return { ok: false, error: e }; }
-        s.running = true; s.paused = false; s.stopped = false;
+        s.running = true; s.paused = false; s.stopped = false; s.staleGens = 0; s.lastImproveGen = 0; s.completedByConvergence = false;
         s.setAgentCount(s.agentCount); s._assignGeneration();
-        emit('swarm_started', { mode, market, paramsCount: params.length, agentCount: s.agentCount });
-        s._timer = setTimeout(() => s._stepOne(), 10);
-        return { ok: true, paramsCount: params.length, barsCount: candles.length };
+        emit('swarm_started', { mode, market, paramsCount: params.length, agentCount: s.agentCount, autoStopStaleGens: s.autoStopStaleGens });
+        s._timer = setTimeout(() => s._stepOne(), stepDelay);
+        return { ok: true, paramsCount: params.length, barsCount: candles.length, autoStopStaleGens: s.autoStopStaleGens };
       },
-      pause() { s.paused = true; if (s._timer) { clearTimeout(s._timer); s._timer = null; } emit('swarm_paused', { generation: s.generation, totalEvaluated: s.totalEvaluated }); },
-      resume() { if (!s.running || s.stopped || !s.paused) return; s.paused = false; emit('swarm_resumed', { generation: s.generation }); s._timer = setTimeout(() => s._stepOne(), 10); },
-      stop() { s.running = false; s.paused = false; s.stopped = true; if (s._timer) { clearTimeout(s._timer); s._timer = null; } emit('swarm_stopped', { generation: s.generation, totalEvaluated: s.totalEvaluated, leaderBest: s.leaderBest }); }
+      pause() { s.paused = true; if (s._timer) { clearTimeout(s._timer); s._timer = null; } emit('swarm_paused', { generation: s.generation, totalEvaluated: s.totalEvaluated, staleGens: s.staleGens }); },
+      resume() { if (!s.running || s.stopped || !s.paused) return; s.paused = false; emit('swarm_resumed', { generation: s.generation }); s._timer = setTimeout(() => s._stepOne(), stepDelay); },
+      stop() {
+        s.running = false; s.paused = false; s.stopped = true;
+        if (s._timer) { clearTimeout(s._timer); s._timer = null; }
+        s._pinLeaderSlot();
+        emit('swarm_stopped', { generation: s.generation, totalEvaluated: s.totalEvaluated, staleGens: s.staleGens, leaderBest: s.leaderBest });
+      }
     };
     s.setAgentCount(initCount);
     _activeSession = s;
@@ -249,6 +319,6 @@
     getLastWinner: () => _lastWinner || loadSavedWinner()
   };
 
-  console.log(`[SV5 L6-1C Core] Enjambre Matrix + Agente Líder cargado (${VERSION}).`);
+  console.log(`[SV5 L6-1C Core] Enjambre Matrix + Agente Líder cargado (${VERSION} · Auto-Convergencia + Marco Ganador).`);
 })(typeof window !== 'undefined' ? window : globalThis);
 // FIN sv5-l61-ind-config-core.js
