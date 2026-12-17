@@ -1,28 +1,27 @@
 // ============================================================================
-// StratView-5 — L6-2 Módulo 2/4: Orquestador 6 Agentes + Agente Supremo (vL6-2.0)
+// StratView-5 — L6-2 Módulo 2/4: Orquestador 6 Agentes + Supremo M4 1:1 (vL6-2.2)
 // Archivo: modules/sv5-l62-bot-core.js
 // Expone: window.SV5M3BotCreatorCore
-// Coordina 6 agentes especialistas en paralelo (60 FPS time-sliced) sobre las
-// señales del indicador ganador (L6-1 o Editor), ejecuta el Agente Supremo
-// comparativo y persiste el ganador en localStorage (sv5_l62_bot_winner_v1).
+// Usa las mismas velas completas de Módulo 3/4 (originalFullCandles /
+// rawMT5Candles), precomputa TypedArrays+EMA200 una sola vez y coordina 6
+// agentes especialistas en paralelo + Agente Supremo con paridad 1:1 M4.
 // ============================================================================
 (function (root) {
   'use strict';
 
-  const VERSION = 'vL6-2.0';
+  const VERSION = 'vL6-2.2';
   const STORAGE_KEY = 'sv5_l62_bot_winner_v1';
 
   const AGENT_DEFS = [
-    { id: 'A1', strategy: 'UNIFIED',   icon: '🎯', title: 'Agente 1 · Unificado',     short: 'SL/TP RR Libre + Lote',   desc: 'Armoniza SL, TP con RR libre sin tope (1:1 a 1:20+) y lotaje óptimo.' },
-    { id: 'A2', strategy: 'STATIC',    icon: '🧱', title: 'Agente 2 · SL Estático',   short: 'Todo o Nada Puro',        desc: 'SL y TP fijos puros desde entrada hasta cierre sin mover SL.' },
-    { id: 'A3', strategy: 'STEPPED',   icon: '🪜', title: 'Agente 3 · SL Escalonado', short: 'Mitad SL → BE+Comis.',    desc: 'Recorta riesgo a la mitad al avanzar +X% y luego pasa a BE+1–2.5p.' },
-    { id: 'A4', strategy: 'BREAKEVEN', icon: '🛡️', title: 'Agente 4 · Solo BE',       short: 'BE+Comisión → TP',        desc: 'Protege entrada +1–2.5 pips para comisiones y deja correr a TP.' },
-    { id: 'A5', strategy: 'TRAILING',  icon: '📈', title: 'Agente 5 · Trailing',      short: 'Pasos 0.5R–2.0R',         desc: 'Trailing dinámico por pasos detrás del precio eligiendo cadencia.' },
-    { id: 'A6', strategy: 'PARTIALS',  icon: '✂️', title: 'Agente 6 · Parciales',     short: 'Cierres Parciales+Resto', desc: 'Reglas exactas de 1–2 parciales y gestión del resto hasta TP.' }
+    { id: 'A1', strategy: 'UNIFIED',   icon: '🎯', title: 'Agente 1 · Unificado',     short: 'SL/TP RR Libre + Lote [M4 1:1]', desc: 'Armoniza SL, TP RR libre, Trail M3 y lotaje en paridad 1:1 M4.' },
+    { id: 'A2', strategy: 'STATIC',    icon: '🧱', title: 'Agente 2 · SL Estático',   short: 'Todo o Nada Puro [M4 1:1]',      desc: 'SL y TP fijos puros sin Trail en paridad exacta 1:1 con M4.' },
+    { id: 'A3', strategy: 'STEPPED',   icon: '🪜', title: 'Agente 3 · SL Escalonado', short: 'Mitad SL → BE+Comis. [Sim+]',    desc: 'Recorta SL a la mitad al avanzar +X% y luego pasa a BE+2p.' },
+    { id: 'A4', strategy: 'BREAKEVEN', icon: '🛡️', title: 'Agente 4 · Solo BE',       short: 'BE+Comisión → TP [Sim+]',        desc: 'Protege entrada +2 pips para comisiones y deja correr a TP.' },
+    { id: 'A5', strategy: 'TRAILING',  icon: '📈', title: 'Agente 5 · Trailing M4',   short: 'Trail BE+2p Nativo [M4 1:1]',    desc: 'Trailing Stop nativo BE+2p en paridad exacta 1:1 con Módulo 4.' },
+    { id: 'A6', strategy: 'PARTIALS',  icon: '✂️', title: 'Agente 6 · Parciales',     short: 'Cierres Parciales+Resto [Sim+]', desc: 'Reglas exactas de 1–2 parciales y gestión del resto hasta TP.' }
   ];
 
   const RR_LADDERS = [1.1, 1.25, 1.5, 1.8, 2.2, 2.8, 3.6, 4.8, 6.5, 9.0, 12.0, 16.0];
-  const TRAIL_STEPS = [0.5, 0.7, 1.0, 1.25, 1.5, 2.0];
   const RISK_IDS = ['pct_0.25', 'pct_0.5', 'pct_0.75', 'pct_1.0', 'pct_1.2', 'pct', 'pct_2.0'];
 
   const _listeners = {};
@@ -49,6 +48,17 @@
     try { if (typeof localStorage !== 'undefined') localStorage.removeItem(STORAGE_KEY); } catch (e) {}
   }
 
+  function getExactM4Bars() {
+    try {
+      const all = (typeof allCandles !== 'undefined' && Array.isArray(allCandles)) ? allCandles : [];
+      if (typeof originalFullCandles !== 'undefined' && Array.isArray(originalFullCandles) && originalFullCandles.length > all.length) return originalFullCandles;
+      if (typeof rawMT5Candles !== 'undefined' && Array.isArray(rawMT5Candles) && rawMT5Candles.length > all.length) return rawMT5Candles;
+      if (all.length) return all;
+    } catch (e) {}
+    const paramsMod = root.SV5M3IndConfigParams;
+    return (paramsMod && paramsMod.getBacktestCandles) ? paramsMod.getBacktestCandles() : [];
+  }
+
   function resolveSource(opts) {
     const o = opts || {};
     const pref = o.sourceMode || 'auto';
@@ -56,11 +66,10 @@
     const sandbox = root.SV5M3IndConfigSandbox, sim = root.SV5M3BotSim;
     if (!sim) return { ok: false, error: 'SV5M3BotSim no está cargado.' };
 
-    const bars = (Array.isArray(o.bars) && o.bars.length) ? o.bars
-      : (paramsMod && paramsMod.getBacktestCandles ? paramsMod.getBacktestCandles() : []);
+    const bars = (Array.isArray(o.bars) && o.bars.length) ? o.bars : getExactM4Bars();
     if (!bars || bars.length < 40) return { ok: false, error: 'Carga al menos 40 velas históricas en Módulo 3 antes de crear un Bot.' };
 
-  const market = Object.assign({}, o.market || (paramsMod && paramsMod.getActiveMarketInfo ? paramsMod.getActiveMarketInfo() : { symbol: 'EURUSD', tf: 'M15' }));
+    const market = Object.assign({}, o.market || (paramsMod && paramsMod.getActiveMarketInfo ? paramsMod.getActiveMarketInfo() : { symbol: 'EURUSD', tf: 'M15' }));
     if (/^mt5_id_/i.test(String(market.symbol || '')) && typeof document !== 'undefined') {
       const sel = document.getElementById('symbolSelect');
       const txt = sel && sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
@@ -96,37 +105,41 @@
     if (normSigs.length < 6) return { ok: false, error: `Solo se detectaron ${normSigs.length} señales en ${bars.length} velas (mínimo 6).` };
 
     const spec = sim.detectInstrumentSpec(market.symbol, bars);
+    const fastData = sim.prepareFastData(bars, normSigs);
     return {
       ok: true, sourceType, originLabel, mode, code, paramsSummary, indScore, compileMs,
       market: { symbol: market.symbol || spec.symbol, tf: market.tf || 'M15', barCount: bars.length },
-      spec, bars, signals: normSigs, sigMap: sim.buildSignalIndexMap(normSigs, bars.length)
+      spec, bars, signals: normSigs, sigMap: fastData.sigMap, fastData
     };
   }
 
   function randomConfigFor(strategy, spec, seedIdx) {
     const atr = Math.max(5, spec.medianAtrPips || 15);
-    const minSl = Math.max(4, spec.totalCostPips * 2.5), maxSl = Math.max(80, atr * 12);
+    const minSl = Math.max(6, spec.spreadPips * 3.2), maxSl = Math.max(150, atr * 22);
     let slPips, rr;
     if (seedIdx != null && seedIdx < RR_LADDERS.length) {
-      const atrMults = [0.8, 1.2, 1.6, 2.2, 3.0, 4.2];
+      const atrMults = [1.5, 2.5, 4.0, 6.0, 9.0, 14.0];
       slPips = round(clamp(atr * atrMults[seedIdx % atrMults.length], minSl, maxSl), 1);
       rr = RR_LADDERS[seedIdx];
     } else {
-      slPips = round(clamp(atr * Math.exp(randRange(Math.log(0.6), Math.log(8.0))), minSl, maxSl), 1);
+      slPips = round(clamp(atr * Math.exp(randRange(Math.log(1.0), Math.log(18.0))), minSl, maxSl), 1);
       rr = round(Math.exp(randRange(Math.log(1.05), Math.log(16.0))), 2);
     }
+    const subMode = strategy === 'UNIFIED' ? pick(['static', 'static', 'trailing']) : 'static';
+    const trailStartR = round(randRange(0.5, Math.min(3.0, rr * 0.85)), 2);
+    const trailPips = (strategy === 'TRAILING' || (strategy === 'UNIFIED' && subMode === 'trailing'))
+      ? round(clamp(slPips * trailStartR, Math.max(6, slPips * 0.4), Math.max(15, slPips * rr * 0.92)), 1)
+      : 0;
     const cfg = {
-      strategy, slPips, rr,
+      strategy, slPips, rr, subMode, trailPips, trailStartR,
       riskMode: strategy === 'UNIFIED' ? pick(RISK_IDS) : 'pct_1.0',
       fixedLots: round(randRange(0.05, 1.5), 2),
-      beOffsetPips: round(randRange(1.0, 2.5), 1),
-      subMode: strategy === 'UNIFIED' ? pick(['static', 'static', 'be', 'trailing']) : 'static',
+      beOffsetPips: round(randRange(1.5, 2.5), 1),
       step1TriggerR: round(randRange(0.35, Math.min(1.0, rr * 0.45)), 2),
       step1SlRatio: round(randRange(0.3, 0.65), 2),
       beTriggerR: round(randRange(0.6, Math.min(2.2, rr * 0.65)), 2),
-      trailStartR: round(randRange(0.6, Math.min(2.5, rr * 0.6)), 2),
-      trailStepR: pick(TRAIL_STEPS),
-      trailDistR: round(randRange(0.45, 1.6), 2),
+      trailStepR: round(trailPips / slPips, 2),
+      trailDistR: round(randRange(0.5, 1.8), 2),
       partial1R: round(randRange(0.8, Math.min(3.0, rr * 0.55)), 2),
       partial1Pct: round(randRange(0.25, 0.65), 2),
       partial2Pct: Math.random() < 0.45 ? round(randRange(0.15, 0.3), 2) : 0,
@@ -139,29 +152,28 @@
 
   function mutateConfig(cfg, spec, strength) {
     const s = strength || 0.22, atr = Math.max(5, spec.medianAtrPips || 15);
-    const minSl = Math.max(4, spec.totalCostPips * 2.5), maxSl = Math.max(80, atr * 14);
+    const minSl = Math.max(6, spec.spreadPips * 3.2), maxSl = Math.max(200, atr * 26);
     const out = Object.assign({}, cfg);
 
     if (Math.random() < 0.75) out.slPips = jitter(out.slPips, s, minSl, maxSl, 1);
     if (Math.random() < 0.80) out.rr = jitter(out.rr, s * 1.15, 1.0, 22.0, 2);
-    if (Math.random() < 0.45) out.beOffsetPips = jitter(out.beOffsetPips, 0.3, 1.0, 3.0, 1);
+    if (Math.random() < 0.45) out.beOffsetPips = jitter(out.beOffsetPips, 0.25, 1.0, 3.0, 1);
 
     if (out.strategy === 'UNIFIED') {
       if (Math.random() < 0.35) out.riskMode = pick(RISK_IDS);
-      if (Math.random() < 0.25) out.subMode = pick(['static', 'be', 'trailing']);
+      if (Math.random() < 0.25) out.subMode = pick(['static', 'trailing']);
     }
+    if (out.strategy === 'TRAILING' || (out.strategy === 'UNIFIED' && out.subMode === 'trailing')) {
+      const baseTrail = out.trailPips > 0 ? out.trailPips : (out.slPips * 0.9);
+      out.trailPips = jitter(baseTrail, s * 1.2, Math.max(6, out.slPips * 0.4), Math.max(15, out.slPips * out.rr * 0.95), 1);
+    } else { out.trailPips = 0; }
     if (out.strategy === 'STEPPED') {
       out.step1TriggerR = jitter(out.step1TriggerR, s, 0.25, Math.max(0.6, out.rr * 0.6), 2);
       out.step1SlRatio = jitter(out.step1SlRatio, s, 0.2, 0.75, 2);
       out.beTriggerR = jitter(out.beTriggerR, s, out.step1TriggerR + 0.2, Math.max(out.step1TriggerR + 0.4, out.rr * 0.85), 2);
     }
-    if (out.strategy === 'BREAKEVEN' || (out.strategy === 'UNIFIED' && out.subMode === 'be')) {
+    if (out.strategy === 'BREAKEVEN') {
       out.beTriggerR = jitter(out.beTriggerR, s, 0.4, Math.max(0.9, out.rr * 0.85), 2);
-    }
-    if (out.strategy === 'TRAILING' || (out.strategy === 'UNIFIED' && out.subMode === 'trailing') || (out.strategy === 'PARTIALS' && out.restMode === 'trailing')) {
-      out.trailStartR = jitter(out.trailStartR, s, 0.45, Math.max(1.0, out.rr * 0.8), 2);
-      if (Math.random() < 0.4) out.trailStepR = pick(TRAIL_STEPS);
-      out.trailDistR = jitter(out.trailDistR, s, 0.35, 2.2, 2);
     }
     if (out.strategy === 'PARTIALS') {
       out.partial1R = jitter(out.partial1R, s, 0.6, Math.max(0.9, out.rr * 0.75), 2);
@@ -173,39 +185,30 @@
     return out;
   }
 
-  function recommendRiskMode(best) {
-    if (!best || !best.config) return 'pct_1.0';
-    if (best.strategy === 'UNIFIED') return best.config.riskMode;
-    const ddR = best.maxDDR || 5;
-    if (ddR <= 4.5 && best.profitFactor >= 1.5) return 'pct';
-    if (ddR <= 6.5) return 'pct_1.0';
-    if (ddR <= 9.5) return 'pct_0.75';
-    if (ddR <= 13) return 'pct_0.5';
-    return 'pct_0.25';
-  }
-
   function evaluateSupreme(agents, src) {
     const sim = root.SV5M3BotSim;
     const scored = agents.filter(a => a.best && a.best.trades > 0).map(a => {
       const b = a.best;
       let baseScore = b.score;
       if (b.config.riskMode !== 'pct_1.0' && sim) {
-        const norm = sim.simulate(src.bars, src.sigMap, Object.assign({}, b.config, { riskMode: 'pct_1.0' }), src.spec);
-        const sizingBonus = (b.maxDDPct <= 12 && b.recoveryFactor >= norm.recoveryFactor) ? 2.5 : 0;
+        const norm = sim.simulate(src.fastData, src.fastData.sigMap, Object.assign({}, b.config, { riskMode: 'pct_1.0' }), src.spec);
+        const sizingBonus = (b.maxDDPct <= 14 && b.recoveryFactor >= norm.recoveryFactor) ? 2.5 : 0;
         baseScore = norm.score + sizingBonus;
       }
       const oosBonus = (b.oos && b.oos.trades >= 4 && b.oos.pf >= 1.15 && b.oos.netR > 0) ? 4.5 : 0;
-      const lowSamplePen = b.trades < 10 ? 15 : 0;
-      return { agentId: a.id, strategy: a.strategy, title: a.title, icon: a.icon, supremeScore: round(baseScore + oosBonus - lowSamplePen, 2), best: b };
+      const nativeM4Bonus = b.isM4Native ? 6.0 : 0;
+      const lowSamplePen = b.trades < 12 ? 15 : 0;
+      return { agentId: a.id, strategy: a.strategy, title: a.title, icon: a.icon, supremeScore: round(baseScore + oosBonus + nativeM4Bonus - lowSamplePen, 2), best: b };
     }).sort((x, y) => y.supremeScore - x.supremeScore);
 
     if (!scored.length) return null;
     const win = scored[0], runner = scored[1] || null, b = win.best, cfg = b.config;
-    const recRisk = recommendRiskMode(b);
-    const recLots = root.SV5M3BotSim.suggestLots(recRisk, cfg.slPips, 10000, cfg.fixedLots);
+    const recRisk = cfg.riskMode || 'pct_1.0';
+    const recLots = sim.suggestLots(recRisk, cfg.slPips, 10000, cfg.fixedLots);
     const margin = runner ? round(win.supremeScore - runner.supremeScore, 1) : 0;
     const oosTxt = (b.oos && b.oos.trades >= 4) ? `OOS(${b.oos.trades}t): PF ${b.oos.pf}, ${b.oos.netR >= 0 ? '+' : ''}${b.oos.netR}R` : 'Muestra consolidada';
-    const verdict = `${win.icon} ${win.title} gana en ${src.market.symbol} ${src.market.tf} `
+    const parTag = b.isM4Native ? '✓ Paridad M4 1:1' : '⚙️ Sim Avanzada';
+    const verdict = `${win.icon} ${win.title} [${parTag}] gana en ${src.market.symbol} ${src.market.tf} (${src.market.barCount}v) `
       + `(Score ${win.supremeScore}${runner ? `, +${margin} sobre ${runner.title.split('·')[1].trim()}` : ''}). `
       + `Exp ${b.avgR >= 0 ? '+' : ''}${b.avgR}R · PF ${b.profitFactor} · WR ${b.winRate}% · RR 1:${cfg.rr} · `
       + `Neto ${b.netProfitPct >= 0 ? '+' : ''}${b.netProfitPct}% · MaxDD ${b.maxDDPct}% · ${oosTxt}.`;
@@ -271,24 +274,31 @@
         let anyImproved = false;
         const supAg = session.supreme ? agents.find(a => a.id === session.supreme.winnerId) : null;
         const globalBestCfg = supAg && supAg.best ? supAg.best.config : null;
+        const candsPerAg = src.fastData.n > 40000 ? 1 : 2;
 
         for (let idx = 0; idx < agents.length; idx++) {
           const ag = agents[idx]; ag.status = 'running';
           const cands = [];
-          if (session.generation <= 6) {
+          if (session.generation <= 12 && candsPerAg === 1) {
+            cands.push(randomConfigFor(ag.strategy, src.spec, session.generation - 1));
+          } else if (session.generation <= 6) {
             cands.push(randomConfigFor(ag.strategy, src.spec, (session.generation - 1) * 2));
             cands.push(randomConfigFor(ag.strategy, src.spec, (session.generation - 1) * 2 + 1));
           } else if (ag.best) {
             cands.push(mutateConfig(ag.best.config, src.spec, session.staleGens > 10 ? 0.14 : 0.24));
-            if (Math.random() < 0.35 && globalBestCfg) {
-              cands.push(mutateConfig(Object.assign(randomConfigFor(ag.strategy, src.spec, null), { slPips: globalBestCfg.slPips, rr: globalBestCfg.rr }), src.spec, 0.18));
-            } else {
-              cands.push(Math.random() < 0.55 ? mutateConfig(ag.best.config, src.spec, 0.45) : randomConfigFor(ag.strategy, src.spec, null));
+            if (candsPerAg > 1) {
+              if (Math.random() < 0.35 && globalBestCfg) {
+                cands.push(mutateConfig(Object.assign(randomConfigFor(ag.strategy, src.spec, null), { slPips: globalBestCfg.slPips, rr: globalBestCfg.rr }), src.spec, 0.18));
+              } else {
+                cands.push(Math.random() < 0.55 ? mutateConfig(ag.best.config, src.spec, 0.45) : randomConfigFor(ag.strategy, src.spec, null));
+              }
+            } else if (Math.random() < 0.25 && globalBestCfg) {
+              cands[0] = mutateConfig(Object.assign(randomConfigFor(ag.strategy, src.spec, null), { slPips: globalBestCfg.slPips, rr: globalBestCfg.rr }), src.spec, 0.2);
             }
           } else { cands.push(randomConfigFor(ag.strategy, src.spec, null)); }
 
           for (let k = 0; k < cands.length; k++) {
-            const res = sim.simulate(src.bars, src.sigMap, cands[k], src.spec);
+            const res = sim.simulate(src.fastData, src.fastData.sigMap, cands[k], src.spec);
             ag.evaluated++; session.totalEvaluated++; ag.last = res;
             if (!ag.best || res.score > ag.best.score) {
               ag.best = res; ag.improvements++; anyImproved = true;
@@ -300,7 +310,7 @@
         session.supreme = evaluateSupreme(agents, src);
         emit('tick', { session, anyImproved });
 
-        if (session.autoStopStaleGens > 0 && session.generation >= 8 && session.staleGens >= session.autoStopStaleGens) {
+        if (session.autoStopStaleGens > 0 && session.generation >= 12 && session.staleGens >= session.autoStopStaleGens) {
           session.converged = true; session.stop(true); return false;
         }
         return true;

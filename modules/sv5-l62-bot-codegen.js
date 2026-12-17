@@ -28,29 +28,26 @@
     return (h >>> 0).toString(36);
   }
 
-  function computeM3Params(pkg) {
+ function computeM3Params(pkg) {
     const chosen = pkg && pkg.chosen;
     const best = chosen && chosen.best;
     const cfg = best && best.config;
-    const sup = pkg && pkg.supreme;
     if (!cfg) return { tp: 150, sl: 50, ts: 0, lots: 0.2, riskMode: 'pct_1.0' };
 
     const sl = Math.max(1, round(cfg.slPips, 1));
     const tp = Math.max(1, round(cfg.tpPips, 1));
     let ts = 0;
-    if (cfg.strategy === 'BREAKEVEN' || cfg.strategy === 'STEPPED') {
+    if (cfg.strategy === 'TRAILING') {
+      ts = Math.max(0, round(cfg.trailPips != null ? cfg.trailPips : (cfg.trailStepR * sl), 1));
+    } else if (cfg.strategy === 'UNIFIED') {
+      ts = cfg.subMode === 'trailing' ? Math.max(0, round(cfg.trailPips || (cfg.trailStepR * sl), 1)) : 0;
+    } else if (cfg.strategy === 'BREAKEVEN' || cfg.strategy === 'STEPPED') {
       ts = Math.max(5, Math.round(cfg.beTriggerR * sl));
-    } else if (cfg.strategy === 'TRAILING') {
-      ts = Math.max(5, Math.round(cfg.trailStepR * sl));
     } else if (cfg.strategy === 'PARTIALS') {
       ts = (cfg.restMode === 'be' || cfg.restMode === 'trailing') ? Math.max(5, Math.round(cfg.partial1R * sl)) : 0;
-    } else if (cfg.strategy === 'UNIFIED') {
-      if (cfg.subMode === 'be') ts = Math.max(5, Math.round(cfg.beTriggerR * sl));
-      else if (cfg.subMode === 'trailing') ts = Math.max(5, Math.round(cfg.trailStepR * sl));
     }
 
-    const useSupRisk = sup && chosen.agentId === sup.winnerId && sup.recommendedRiskMode;
-    const riskMode = useSupRisk ? sup.recommendedRiskMode : (cfg.riskMode || 'pct_1.0');
+    const riskMode = cfg.riskMode || 'pct_1.0';
     const lots = (root.SV5M3BotSim && root.SV5M3BotSim.suggestLots)
       ? root.SV5M3BotSim.suggestLots(riskMode, sl, 10000, cfg.fixedLots)
       : (best.suggestedLots || 0.2);
