@@ -1,5 +1,5 @@
 /* ============================================================================
- * StratView-5 — L6-2B: Escudo & Cura Anti-Overfitting (vL6-2B.0)
+ * StratView-5 — L6-2B: Escudo & Cura Anti-Overfitting (vL6-2B.1)
  * Paridad 1:1 M4: Meseta +-20%, Walk-Forward Anual, Spread x1.5/x2, MC 500x,
  * Semaforo 0-100 y Cura Automatica al Centro de Meseta.
  * ============================================================================ */
@@ -7,7 +7,7 @@
   'use strict';
   if (root.SV5M3BotAntiOvf?.__loaded) return;
 
-  const VER = 'vL6-2B.0', MID = 'sv5-l62b-modal', SID = 'sv5-l62b-css', BID = 'sv5-l62-act-antiovf';
+  const VER = 'vL6-2B.1', MID = 'sv5-l62b-modal', SID = 'sv5-l62b-css', BID = 'sv5-l62-act-antiovf';
   const CAP = 10000, CD = 6, GD = [-0.2, -0.1, 0, 0.1, 0.2], RD = [-0.15, -0.05, 0.05, 0.15];
   const S = { ctx: null, fb: null, baseRep: null, curedRep: null, curedCfg: null, busy: false, obs: null, pObs: null };
 
@@ -42,15 +42,21 @@
     return m ? Number(m[0]) : 0;
   }
 
-  function buildFastBars(bars, sigs) {
+  function buildFastBars(bars, sigs, sym) {
     const n = bars.length, open = new Float64Array(n), high = new Float64Array(n), low = new Float64Array(n), close = new Float64Array(n), years = new Int16Array(n);
     for (let i = 0; i < n; i++) { const b = bars[i]; open[i] = +b.open; high[i] = +b.high; low[i] = +b.low; close[i] = +b.close; years[i] = barYear(b); }
     const ema200 = calcEMA200(close), refPrice = n ? (close[n - 1] || close[n >> 1] || 1) : 1;
-    const pipUnit = refPrice < 5 ? 0.0001 : refPrice < 500 ? 0.01 : 1.0;
-    const baseSpreadPips = (typeof root.SV5_SIM_SPREAD_PIPS === 'number' && root.SV5_SIM_SPREAD_PIPS >= 0) ? root.SV5_SIM_SPREAD_PIPS : (refPrice >= 500 ? 0.35 : 1.2);
+    const spec = lex(() => root.SV5M3BotSim.detectInstrumentSpec(sym || 'EURUSD', bars));
+    const pipUnit = spec?.pipSize > 0 ? spec.pipSize : (spec?.pipUnit > 0 ? spec.pipUnit : (refPrice < 5 ? 0.0001 : refPrice < 500 ? 0.01 : 1.0));
+    const baseSpreadPips = (typeof root.SV5_SIM_SPREAD_PIPS === 'number' && root.SV5_SIM_SPREAD_PIPS >= 0)
+      ? root.SV5_SIM_SPREAD_PIPS : (spec?.spreadPips > 0 ? spec.spreadPips : (refPrice >= 500 ? 0.35 : 1.2));
     const sigDir = new Int8Array(n); let sigCount = 0;
-    for (const s of sigs) {
-      const idx = s && (Number.isInteger(s.index) ? s.index : (Number.isInteger(s.i) ? s.i : -1));
+    const norm = lex(() => root.SV5M3BotSim.normalizeSignals(sigs, n));
+    const list = Array.isArray(norm) && norm.length ? norm : (Array.isArray(sigs) ? sigs : []);
+    for (const s of list) {
+      if (!s) continue;
+      const rawI = s.idx ?? s.index ?? s.barIndex ?? s.i;
+      const idx = rawI != null && Number.isFinite(Number(rawI)) ? (Number(rawI) | 0) : -1;
       if (idx < 0 || idx >= n) continue;
       let d = typeof s.dir === 'number' ? Math.sign(s.dir) : 0;
       if (!d && typeof s.dir === 'string') { const u = s.dir.toUpperCase(); d = /LONG|BUY|^1$/.test(u) ? 1 : (/SHORT|SELL|^-1$/.test(u) ? -1 : 0); }
@@ -231,8 +237,11 @@
     }
     const g = (id, d) => num($id(id)?.value, d);
     const cfg = extractParams(win, bars) || { sl: r1(g('inp-sl', 30)), tp: r1(g('inp-tp', 60)), ts: r1(g('inp-ts', 0)), riskMode: $id('inp-risk-mode')?.value || 'pct_1.0', lots: g('inp-lots', 0.1) };
+    const symEl = $id('symbolSelect'), rawSym = symEl?.value || '';
+    const symLabel = (src?.symbol && !String(src.symbol).startsWith('mt5_id_')) ? src.symbol
+      : (rawSym.startsWith('mt5_id_') ? (symEl?.selectedOptions?.[0]?.textContent?.trim() || rawSym) : (rawSym || 'MT5'));
     return { bars, signals: signals || [], cfg, title: win?.title || win?.name || win?.agentName || src?.title || 'Bot M3',
-      symbol: $id('symbolSelect')?.value || src?.symbol || 'MT5', tf: $id('timeframeSelect')?.value || $id('win1-tf')?.value || src?.tf || 'M15', nParams: cfg.ts > 0 ? 3 : 2 };
+      symbol: symLabel, tf: $id('timeframeSelect')?.value || $id('win1-tf')?.value || src?.tf || 'M15', nParams: cfg.ts > 0 ? 3 : 2 };
   }
 
   function setInput(id, v) { const el = $id(id); if (!el) return; el.value = String(v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
@@ -317,7 +326,7 @@
     setTimeout(() => {
       const body = $id('sv5-l62b-body'); if (!body) return;
       if (!ctx.bars.length || !ctx.signals.length) { body.innerHTML = '<div class="b2-w" style="padding:12px">⚠️ Sin velas M4 o señales activas. Ejecuta primero <b>🤖 Crear Bot</b> o carga datos en Backtest.</div>'; return; }
-      S.fb = buildFastBars(ctx.bars, ctx.signals); S.baseRep = runAudit(S.fb, ctx.cfg, ctx.nParams);
+      S.fb = buildFastBars(ctx.bars, ctx.signals, ctx.symbol); S.baseRep = runAudit(S.fb, ctx.cfg, ctx.nParams);
       body.innerHTML = renderBody(S.baseRep, null);
     }, 20);
   }

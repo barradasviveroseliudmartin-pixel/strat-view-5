@@ -522,7 +522,7 @@ function loadL6Extensions() {
       { key: 'SV5M3BotCreatorCore', src: './modules/sv5-l62-bot-core.js?v=5' },
       { key: 'SV5M3BotCodegen', src: './modules/sv5-l62-bot-codegen.js?v=5' },
       { key: 'SV5M3BotCreatorUI', src: './modules/sv5-l62-bot-ui.js?v=5' },
-      { key: 'SV5M3BotAntiOvf', src: './modules/sv5-l62-bot-antiovf.js?v=6' }
+      { key: 'SV5M3BotAntiOvf', src: './modules/sv5-l62-bot-antiovf.js?v=7' }
     ];
     function next(i) {
       if (i >= files.length) return;
