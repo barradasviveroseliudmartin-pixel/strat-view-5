@@ -1,12 +1,12 @@
 // ============================================================================
 // STRATVIEW-5 — MÓDULO L6-4 (3/4): OVERLAY GRÁFICO 60 FPS HiDPI EN CHART1
-// Archivo: modules/sv5-l64-news-chart.js | Versión: vL6-4.0
+// Archivo: modules/sv5-l64-news-chart.js | Versión: vL6-4.1
 // Dibuja Noticias, Zonas Blackout Prop Firm ±N min y Bandas de Sesiones
 // ============================================================================
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-4.0';
+  const VERSION = 'vL6-4.1';
   const CANVAS_ID = 'sv5-l64-news-canvas';
   const IMPACT_COLORS = { HIGH: '#ef4444', MEDIUM: '#f59e0b', LOW: '#38bdf8' };
 
@@ -209,7 +209,7 @@
     ctx.save();
     ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
     const tw = ctx.measureText(label).width + 16;
-    const x = Math.max(8, plotW - tw - 10), y = 8;
+    const x = Math.max(4, Math.min(12, plotW - tw - 4)), y = 38;
     ctx.fillStyle = isShield ? 'rgba(127,29,29,0.78)' : 'rgba(15,23,42,0.78)';
     roundRect(ctx, x, y, tw, 20, 6);
     ctx.fill();

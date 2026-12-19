@@ -1,13 +1,12 @@
 // ============================================================================
 // STRATVIEW-5 — MÓDULO L6-4 (2/4): MOTOR DE NOTICIAS, SESIONES Y HOOK 1:1 M4
-// Archivo: modules/sv5-l64-news-core.js | Versión: vL6-4.0
+// Archivo: modules/sv5-l64-news-core.js | Versión: vL6-4.1
 // Interruptor real CON/SIN Noticias en compileAndRunStrategy + Auditoría A/B
 // ============================================================================
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-4.0';
-  const STORAGE_KEY = 'sv5_l64_news_prefs_v1';
+  const VERSION = 'vL6-4.1', STORAGE_KEY = 'sv5_l64_news_prefs_v1';
 
   const SESSIONS = [
     { id: 'asia',     label: 'Asia',           range: '00–07 UTC', startH: 0,  endH: 7,  color: '#6366f1' },
@@ -69,9 +68,7 @@
     if (patch.impacts) _cfg.impacts = Object.assign({}, _cfg.impacts, patch.impacts);
     if (patch.sessions) _cfg.sessions = Object.assign({}, _cfg.sessions, patch.sessions);
     if (patch.days) _cfg.days = Object.assign({}, _cfg.days, patch.days);
-    for (const k of Object.keys(patch)) {
-      if (k !== 'impacts' && k !== 'sessions' && k !== 'days') _cfg[k] = patch[k];
-    }
+    for (const k of Object.keys(patch)) { if (k !== 'impacts' && k !== 'sessions' && k !== 'days') _cfg[k] = patch[k]; }
     saveConfig(); emit(reason || 'config'); return _cfg;
   }
 
@@ -81,7 +78,6 @@
     return setConfig(patch, 'preset');
   }
 
-  // --- Detección automática del símbolo y divisas desde #symbolSelect ---
   function detectActiveSymbol() {
     try {
       const el = global.document && global.document.querySelector('#symbolSelect');
@@ -133,12 +129,10 @@
     _lastRunStats.total++;
     const res = evaluateBar(timeArr && idx >= 0 && idx < timeArr.length ? timeArr[idx] : NaN, _cfg);
     if (res.ok) { _lastRunStats.allowed++; return true; }
-    if (res.reason === 'NEWS') _lastRunStats.blockedNews++;
-    else _lastRunStats.blockedSession++;
+    if (res.reason === 'NEWS') _lastRunStats.blockedNews++; else _lastRunStats.blockedSession++;
     return false;
   }
 
-  // --- Hook Transparente en preprocessStrategyCode + compileAndRunStrategy ---
   function installBacktestHook() {
     if (typeof global.preprocessStrategyCode === 'function' && !global.preprocessStrategyCode.__sv5L64Hooked) {
       const origPre = global.preprocessStrategyCode;
@@ -155,16 +149,12 @@
           '    entry: (i, d, tag) => __sv5L64Ok(i) && __sv5OrigStrat.entry(i, d, tag),',
           '    exit:  (i, tag) => __sv5OrigStrat.exit(i, tag)',
           '  };',
-          '  const OrderSend = (sym, cmd, vol, price, slip, sl, tp, comment, barIdx) =>',
-          '    __sv5L64Ok(barIdx) && __sv5OrigOrder(sym, cmd, vol, price, slip, sl, tp, comment, barIdx);',
-          base,
-          '})(strategy, OrderSend);'
+          '  const OrderSend = (sym, cmd, vol, price, slip, sl, tp, comment, barIdx) => __sv5L64Ok(barIdx) && __sv5OrigOrder(sym, cmd, vol, price, slip, sl, tp, comment, barIdx);',
+          base, '})(strategy, OrderSend);'
         ].join('\n');
       };
-      wrappedPre.__sv5L64Hooked = true;
-      global.preprocessStrategyCode = wrappedPre;
+      wrappedPre.__sv5L64Hooked = true; global.preprocessStrategyCode = wrappedPre;
     }
-
     if (typeof global.compileAndRunStrategy === 'function' && !global.compileAndRunStrategy.__sv5L64Hooked) {
       const origCompile = global.compileAndRunStrategy;
       const wrappedCompile = function (silent) {
@@ -179,28 +169,24 @@
         }
         return r;
       };
-      wrappedCompile.__sv5L64Hooked = true;
-      global.compileAndRunStrategy = wrappedCompile;
+      wrappedCompile.__sv5L64Hooked = true; global.compileAndRunStrategy = wrappedCompile;
     }
   }
 
-  // --- Lectura de velas reales M4, parámetros M3 y señales del Editor ---
   function getM4Candles() {
     try {
-      const o = (typeof originalFullCandles !== 'undefined' && originalFullCandles) ? originalFullCandles : null;
-      const r = (typeof rawMT5Candles !== 'undefined' && rawMT5Candles) ? rawMT5Candles : null;
-      const a = (typeof allCandles !== 'undefined' && allCandles) ? allCandles : [];
-      return (o && o.length > a.length) ? o : ((r && r.length > a.length) ? r : a);
+      const o = (typeof originalFullCandles !== 'undefined' && Array.isArray(originalFullCandles)) ? originalFullCandles : [];
+      const r = (typeof rawMT5Candles !== 'undefined' && Array.isArray(rawMT5Candles)) ? rawMT5Candles : [];
+      const a = (typeof allCandles !== 'undefined' && Array.isArray(allCandles)) ? allCandles : [];
+      let best = a; if (o.length > best.length) best = o; if (r.length > best.length) best = r;
+      return best;
     } catch (e) { return []; }
   }
 
   function readM3Params() {
     const val = (id, fb) => { const el = global.document && global.document.getElementById(id); const n = el ? parseFloat(el.value) : NaN; return Number.isFinite(n) ? n : fb; };
     const str = (id, fb) => { const el = global.document && global.document.getElementById(id); return el && el.value ? el.value : fb; };
-    return {
-      initialCapital: val('initial-capital-select', 10000), tp: val('inp-tp', 150),
-      sl: val('inp-sl', 50), ts: val('inp-ts', 0), lots: val('inp-lots', 1.0), risk: str('inp-risk-mode', 'pct_1.0')
-    };
+    return { initialCapital: val('initial-capital-select', 10000), tp: val('inp-tp', 150), sl: val('inp-sl', 50), ts: val('inp-ts', 0), lots: val('inp-lots', 1.0), risk: str('inp-risk-mode', 'pct_1.0') };
   }
 
   function extractEditorSignals(candles) {
@@ -209,19 +195,25 @@
     if (rawCode && candles.length && hasStratCall) {
       let pre = rawCode;
       if (typeof global.preprocessStrategyCode === 'function') {
-        _bypassHook = true;
-        try { pre = global.preprocessStrategyCode(rawCode); } catch (e) { pre = rawCode; } finally { _bypassHook = false; }
+        _bypassHook = true; try { pre = global.preprocessStrategyCode(rawCode); } catch (e) { pre = rawCode; } finally { _bypassHook = false; }
       }
       const len = candles.length;
       const open = new Float64Array(len), high = new Float64Array(len), low = new Float64Array(len), close = new Float64Array(len), time = new Float64Array(len);
       for (let i = 0; i < len; i++) { open[i] = candles[i].open; high[i] = candles[i].high; low[i] = candles[i].low; close[i] = candles[i].close; time[i] = candles[i].time; }
-      const ema = (p) => { const a = new Float64Array(len), k = 2 / (p + 1); a[0] = close[0]; for (let i = 1; i < len; i++) a[i] = close[i] * k + a[i - 1] * (1 - k); return a; };
+      const ema = (p) => {
+        const n = Math.max(1, p | 0), a = new Float64Array(len);
+        if (n === 1) { a.set(close); return a; }
+        a.fill(NaN); if (len < n) return a;
+        let s = 0; for (let i = 0; i < n; i++) s += close[i];
+        let prev = s / n; a[n - 1] = prev; const k = 2 / (n + 1);
+        for (let i = n; i < len; i++) { prev = close[i] * k + prev * (1 - k); a[i] = prev; }
+        return a;
+      };
       const sma = (p) => { const a = new Float64Array(len); let s = 0; for (let i = 0; i < len; i++) { s += close[i]; if (i >= p) s -= close[i - p]; a[i] = i >= p - 1 ? s / p : NaN; } return a; };
       const rsi = (p) => { const a = new Float64Array(len).fill(50); let g = 0, l = 0; for (let i = 1; i < len; i++) { const d = close[i] - close[i - 1]; g = (g * (p - 1) + Math.max(d, 0)) / p; l = (l * (p - 1) + Math.max(-d, 0)) / p; a[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l); } return a; };
       const bb = (p, m) => { const mid = sma(p), up = new Float64Array(len), dn = new Float64Array(len); for (let i = p - 1; i < len; i++) { let v = 0; for (let j = i - p + 1; j <= i; j++) { const d = close[j] - mid[i]; v += d * d; } const sd = Math.sqrt(v / p); up[i] = mid[i] + m * sd; dn[i] = mid[i] - m * sd; } return { upper: up, middle: mid, lower: dn }; };
       const atr = (p) => { const a = new Float64Array(len); for (let i = 1; i < len; i++) { const tr = Math.max(high[i] - low[i], Math.abs(high[i] - close[i - 1]), Math.abs(low[i] - close[i - 1])); a[i] = i === 1 ? tr : (a[i - 1] * (p - 1) + tr) / p; } return a; };
-      const map = new Map();
-      const reg = (i, d) => { if (i >= 0 && i < len) map.set(i, (d === 'SHORT' || d === -1 || d === 'SELL') ? -1 : 1); };
+      const map = new Map(), reg = (i, d) => { if (i >= 0 && i < len) map.set(i, (d === 'SHORT' || d === -1 || d === 'SELL') ? -1 : 1); };
       const strategy = { long: (i) => reg(i, 1), short: (i) => reg(i, -1), entry: (i, d) => reg(i, d), exit: () => {} };
       const OrderSend = (_s, cmd, _v, _p, _slp, _sl, _tp, _c, bi) => reg(bi, cmd);
       const crossover = (a, b, i) => i >= 1 && a[i - 1] <= (typeof b === 'number' ? b : b[i - 1]) && a[i] > (typeof b === 'number' ? b : b[i]);
@@ -237,73 +229,93 @@
       try {
         const src = global.SV5M3BotCreatorCore.resolveSource();
         if (src && Array.isArray(src.signals) && src.signals.length) {
-          return src.signals.map((s) => ({
-            idx: s.idx != null ? s.idx : (s.index != null ? s.index : s.barIndex),
-            dir: (s.dir === -1 || s.dir === 'SHORT' || s.dir === 'SELL') ? -1 : 1
-          })).filter((s) => Number.isFinite(s.idx) && s.idx >= 0 && s.idx < candles.length);
+          return src.signals.map((s) => ({ idx: s.idx != null ? s.idx : (s.index != null ? s.index : s.barIndex), dir: (s.dir === -1 || s.dir === 'SHORT' || s.dir === 'SELL') ? -1 : 1 }))
+            .filter((s) => Number.isFinite(s.idx) && s.idx >= 0 && s.idx < candles.length);
         }
       } catch (e) {}
     }
     return [];
   }
 
-  // --- Simulador 1:1 M4 exacto (contrato Puente v44) con detalle por trade ---
+  // --- Simulador 1:1 M4 exacto (espejo bit-a-bit de SV5M3BotSim isM4Native) ---
+  function resolveRiskFrac(riskMode) {
+    if (!riskMode || riskMode === 'fixed') return 0;
+    if (riskMode === 'pct') return 0.015;
+    const n = parseFloat(String(riskMode).replace('pct_', ''));
+    return Number.isFinite(n) && n > 0 ? n / 100 : 0.01;
+  }
+
   function simulateM4(candles, signals, params) {
     const len = candles.length;
     if (!len) return { netUsd: 0, netPct: 0, pf: 0, maxDdPct: 0, winRate: 0, trades: 0, details: [] };
     const p = Object.assign({ initialCapital: 10000, sl: 50, tp: 150, ts: 0, lots: 1, risk: 'pct_1.0' }, params || {});
-    const refPrice = candles[len - 1].close || 1;
-    const pipUnit = refPrice < 5 ? 0.0001 : (refPrice < 500 ? 0.01 : 1.0);
-    const spreadPips = Number.isFinite(global.SV5_SIM_SPREAD_PIPS) ? global.SV5_SIM_SPREAD_PIPS : (refPrice >= 500 ? 0.35 : 1.2);
-    const simSpread = spreadPips * pipUnit;
-    const slDist = Math.max(0.1, p.sl) * pipUnit, tpDist = Math.max(0.1, p.tp) * pipUnit, tsDist = Math.max(0, p.ts) * pipUnit;
+    const sim = global.SV5M3BotSim;
+    const spec = (sim && typeof sim.detectInstrumentSpec === 'function') ? sim.detectInstrumentSpec(detectActiveSymbol().symbol, candles) : null;
+    const refPrice = (spec && spec.refPrice) || candles[len - 1].close || 1;
+    const pip = (spec && spec.pipSize) || (refPrice < 5 ? 0.0001 : (refPrice < 500 ? 0.01 : 1.0));
+    const spreadPips = Number.isFinite(global.SV5_SIM_SPREAD_PIPS) ? global.SV5_SIM_SPREAD_PIPS : ((spec && spec.spreadPips) || (refPrice >= 500 ? 0.35 : 1.2));
+    const simSpread = spreadPips * pip, slDist = Math.max(0.1, Number(p.sl) || 50) * pip;
+    const tpDist = Math.max(0.1, Number(p.tp) || 150) * pip, trailDist = Math.max(0, Number(p.ts) || 0) * pip;
+    const riskFrac = resolveRiskFrac(p.risk), initBal = Number(p.initialCapital) || 10000;
 
-    const ema200 = new Float64Array(len), k200 = 2 / 201; ema200[0] = candles[0].close;
-    for (let i = 1; i < len; i++) ema200[i] = candles[i].close * k200 + ema200[i - 1] * (1 - k200);
-    const sigMap = new Map(); for (let i = 0; i < signals.length; i++) sigMap.set(signals[i].idx, signals[i].dir);
+    const closeArr = new Float64Array(len);
+    for (let i = 0; i < len; i++) closeArr[i] = candles[i].close;
+    let ema200;
+    if (sim && typeof sim.calcEMA200 === 'function') ema200 = sim.calcEMA200(closeArr);
+    else { ema200 = new Float64Array(len); const k = 2 / 201; let prev = closeArr[0]; ema200[0] = prev; for (let i = 1; i < len; i++) { prev = (closeArr[i] - prev) * k + prev; ema200[i] = prev; } }
 
-    let bal = p.initialCapital, peak = bal, maxDdUsd = 0, grossWin = 0, grossLoss = 0, wins = 0, lastClose = -99, pos = null;
+    const sigMap = new Int8Array(len);
+    for (let i = 0; i < signals.length; i++) {
+      const s = signals[i]; if (!s) continue;
+      const idx = (s.idx != null ? s.idx : (s.index != null ? s.index : s.barIndex)) | 0;
+      const dir = s.dir > 0 ? 1 : (s.dir < 0 ? -1 : 0);
+      if (dir && idx >= 0 && idx < len - 2 && !sigMap[idx]) sigMap[idx] = dir;
+    }
+
+    let balance = initBal, peakEq = initBal, maxDDPct = 0, grossWin = 0, grossLoss = 0, wins = 0, lastExitBar = -999, pos = null;
     const details = [];
-    for (let i = 1; i < len; i++) {
+    for (let i = 0; i < len; i++) {
       const c = candles[i];
-      if (!pos && i - lastClose >= 6) {
-        const sigIdx = i - 1, dir = sigMap.get(sigIdx);
-        if (dir && (dir === 1 ? candles[sigIdx].close >= ema200[sigIdx] : candles[sigIdx].close <= ema200[sigIdx])) {
-          const entry = dir === 1 ? c.open + simSpread : c.open;
-          const units = p.risk === 'fixed'
-            ? (p.lots * (p.initialCapital / 100)) / refPrice
-            : (bal * ((p.risk === 'pct' ? 1.5 : (parseFloat(String(p.risk).replace('pct_', '')) || 1.0)) / 100)) / slDist;
-          pos = { dir, entry, units, sl: dir === 1 ? entry - slDist : entry + slDist, tp: dir === 1 ? entry + tpDist : entry - tpDist, entryTime: c.time, entryIdx: i };
+      if (i > 0 && !pos) {
+        const sigIdx = i - 1, dir = sigMap[sigIdx];
+        if (dir && (sigIdx - lastExitBar) >= 6) {
+          const e200 = ema200[sigIdx];
+          if (isNaN(e200) || (dir === 1 ? closeArr[sigIdx] >= e200 : closeArr[sigIdx] <= e200)) {
+            const entryPrice = dir === 1 ? (c.open + simSpread) : c.open;
+            if (isFinite(entryPrice) && entryPrice > 0) {
+              let size = (p.lots * (initBal / 100)) / refPrice;
+              if (riskFrac > 0 && slDist > 0) size = (balance * riskFrac) / slDist;
+              pos = { dir, entryPrice, size, slPrice: dir === 1 ? (entryPrice - slDist) : (entryPrice + slDist), tpPrice: dir === 1 ? (entryPrice + tpDist) : (entryPrice - tpDist), entryTime: c.time, entryIdx: i };
+            }
+          }
         }
       }
       if (pos) {
         let exitPrice = null;
+        const h = c.high, l = c.low, askH = h + simSpread, askL = l + simSpread;
         if (pos.dir === 1) {
-          if (tsDist > 0 && c.high - pos.entry >= tsDist) pos.sl = Math.max(pos.sl, Math.max(pos.entry + 2 * pipUnit, c.high - tsDist));
-          if (c.low <= pos.sl) exitPrice = pos.sl; else if (c.high >= pos.tp) exitPrice = pos.tp;
+          if (l <= pos.slPrice) exitPrice = pos.slPrice;
+          else if (h >= pos.tpPrice) exitPrice = pos.tpPrice;
+          else if (trailDist > 0 && (h - pos.entryPrice) >= trailDist) { const tSL = Math.max(pos.entryPrice + 2 * pip, h - trailDist); if (tSL > pos.slPrice) pos.slPrice = tSL; }
         } else {
-          const askH = c.high + simSpread, askL = c.low + simSpread;
-          if (tsDist > 0 && pos.entry - askL >= tsDist) pos.sl = Math.min(pos.sl, Math.min(pos.entry - 2 * pipUnit, askL + tsDist));
-          if (askH >= pos.sl) exitPrice = pos.sl; else if (askL <= pos.tp) exitPrice = pos.tp;
+          if (askH >= pos.slPrice) exitPrice = pos.slPrice;
+          else if (askL <= pos.tpPrice) exitPrice = pos.tpPrice;
+          else if (trailDist > 0 && (pos.entryPrice - askL) >= trailDist) { const tSL = Math.min(pos.entryPrice - 2 * pip, askL + trailDist); if (tSL < pos.slPrice) pos.slPrice = tSL; }
         }
         if (exitPrice !== null) {
-          const pnl = (pos.dir === 1 ? exitPrice - pos.entry : pos.entry - exitPrice) * pos.units;
-          bal += pnl;
+          const pnl = pos.dir === 1 ? (exitPrice - pos.entryPrice) * pos.size : (pos.entryPrice - exitPrice) * pos.size;
+          balance = Math.max(10, balance + pnl);
           if (pnl >= 0) { grossWin += pnl; wins++; } else grossLoss += Math.abs(pnl);
-          if (bal > peak) peak = bal;
-          const dd = peak - bal; if (dd > maxDdUsd) maxDdUsd = dd;
-          details.push({ entryIdx: pos.entryIdx, entryTime: pos.entryTime, dir: pos.dir, pnl });
-          pos = null; lastClose = i;
+          if (balance > peakEq) peakEq = balance;
+          const dd = peakEq > 0 ? ((peakEq - balance) / peakEq) * 100 : 0;
+          if (dd > maxDDPct) maxDDPct = dd;
+          details.push({ entryIdx: pos.entryIdx, exitIdx: i, entryTime: pos.entryTime, dir: pos.dir, entry: pos.entryPrice, exit: exitPrice, pnl, balance });
+          pos = null; lastExitBar = i;
         }
       }
     }
-    const netUsd = bal - p.initialCapital;
-    return {
-      netUsd, netPct: (netUsd / p.initialCapital) * 100,
-      pf: grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 9.99 : 0),
-      maxDdPct: peak > 0 ? (maxDdUsd / peak) * 100 : 0,
-      winRate: details.length ? (wins / details.length) * 100 : 0, trades: details.length, details
-    };
+    const netUsd = balance - initBal;
+    return { netUsd, netPct: (netUsd / initBal) * 100, pf: grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 9.99 : 0), maxDdPct: maxDDPct, winRate: details.length ? (wins / details.length) * 100 : 0, trades: details.length, details };
   }
 
   function runComparisonAB(candlesOpt, signalsOpt, paramsOpt, cfgOpt) {
@@ -330,19 +342,12 @@
       const db = byDay[new Date(utcSec * 1000).getUTCDay()];
       if (db) { db.trades++; db.netUsd += tr.pnl; if (tr.pnl >= 0) { db.wins++; db.gWin += tr.pnl; } else db.gLoss += Math.abs(tr.pnl); }
     }
-    const fin = (obj) => Object.values(obj).map((x) => Object.assign(x, {
-      winRate: x.trades ? (x.wins / x.trades) * 100 : 0,
-      pf: x.gLoss > 0 ? x.gWin / x.gLoss : (x.gWin > 0 ? 9.99 : 0),
-      netPct: (x.netUsd / params.initialCapital) * 100
-    }));
+    const fin = (obj) => Object.values(obj).map((x) => Object.assign(x, { winRate: x.trades ? (x.wins / x.trades) * 100 : 0, pf: x.gLoss > 0 ? x.gWin / x.gLoss : (x.gWin > 0 ? 9.99 : 0), netPct: (x.netUsd / params.initialCapital) * 100 }));
 
     return {
       ok: true, candlesCount: candles.length, totalSignals: baseSignals.length,
       blockedNews, blockedSession, keptSignals: filteredSigs.length, withNews, withoutNews,
-      delta: {
-        netPct: withoutNews.netPct - withNews.netPct, pf: withoutNews.pf - withNews.pf,
-        ddPct: withoutNews.maxDdPct - withNews.maxDdPct, trades: withoutNews.trades - withNews.trades
-      },
+      delta: { netPct: withoutNews.netPct - withNews.netPct, pf: withoutNews.pf - withNews.pf, ddPct: withoutNews.maxDdPct - withNews.maxDdPct, trades: withoutNews.trades - withNews.trades },
       sessions: fin(bySession), days: fin(byDay)
     };
   }
