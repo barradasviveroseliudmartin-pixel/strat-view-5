@@ -525,7 +525,11 @@ function loadL6Extensions() {
       { key: 'SV5M3BotAntiOvf', src: './modules/sv5-l62-bot-antiovf.js?v=7' },
       { key: 'SV5M3BotFusionCore', src: './modules/sv5-l63-fusion-core.js?v=9' },
     { key: 'SV5M3BotFusionCodegen', src: './modules/sv5-l63-fusion-codegen.js?v=9' },
-    { key: 'SV5M3BotFusionUI', src: './modules/sv5-l63-fusion-ui.js?v=9' }
+    { key: 'SV5M3BotFusionUI', src: './modules/sv5-l63-fusion-ui.js?v=9' },
+    { key: 'SV5M3NewsDB',    src: './modules/sv5-l64-news-db.js?v=10' },
+      { key: 'SV5M3NewsCore',  src: './modules/sv5-l64-news-core.js?v=10' },
+      { key: 'SV5M3NewsChart', src: './modules/sv5-l64-news-chart.js?v=10' },
+      { key: 'SV5M3NewsUI',    src: './modules/sv5-l64-news-ui.js?v=10' }
     ];
     function next(i) {
       if (i >= files.length) return;
