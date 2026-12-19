@@ -529,7 +529,8 @@ function loadL6Extensions() {
     { key: 'SV5M3NewsDB',    src: './modules/sv5-l64-news-db.js?v=11' },
       { key: 'SV5M3NewsCore',  src: './modules/sv5-l64-news-core.js?v=11' },
       { key: 'SV5M3NewsChart', src: './modules/sv5-l64-news-chart.js?v=11' },
-      { key: 'SV5M3NewsUI',    src: './modules/sv5-l64-news-ui.js?v=11' }
+      { key: 'SV5M3NewsUI',    src: './modules/sv5-l64-news-ui.js?v=11' },
+      { key: 'SV5M3NewsExport', src: './modules/sv5-l64-news-export.js?v=12' },
     ];
     function next(i) {
       if (i >= files.length) return;
