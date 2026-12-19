@@ -1,11 +1,11 @@
 // ============================================================================
-// STRATVIEW-5 — MÓDULO L6-3B: FUSIÓN DE BOTS CODEGEN & MQ5 (vL6-3.0)
-// Generador StratScript con Namespaces Aislados (Union / Consensus / Weighted),
-// Exportador .MQ5 Hedging Multi-Bot por MagicNumber y Puentes M3 / Vault.
+// STRATVIEW-5 — MÓDULO L6-3B: FUSIÓN DE BOTS CODEGEN & MQ5 (vL6-3.1)
+// Generador StratScript con Namespaces Aislados, Pesos Normalizados 100%,
+// TrailStop Inteligente Anti-Asfixia y Exportador .MQ5 Hedging Multi-Bot.
 // ============================================================================
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-3.0', MAX_REC_MQ5 = 15;
+  const VERSION = 'vL6-3.1', MAX_REC_MQ5 = 15;
   const core = () => global.SV5M3BotFusionCore || {};
   const safeNum = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
 
@@ -22,6 +22,26 @@
     return /(?:^|[^.\w$])indicator\s*\(/.test(nc) ? 'tv_indicator' : 'native';
   }
 
+  function normWeightsFallback(weights, count) {
+    const c = core();
+    if (typeof c.normalizeWeights === 'function') return c.normalizeWeights(weights, count);
+    const n = Math.max(1, count || 1), raw = [];
+    let sum = 0;
+    for (let i = 0; i < n; i++) { const w = Math.max(0.05, safeNum(weights && weights[i], 1 / n)); raw.push(w); sum += w; }
+    return { raw, norm: raw.map(w => w / (sum || 1)), sum };
+  }
+
+  function smartParamsFallback(selectedBots, normWeights, riskOverride) {
+    const c = core();
+    if (typeof c.computeSmartM3Params === 'function') return c.computeSmartM3Params(selectedBots, normWeights, riskOverride);
+    const wAvg = (k, d, dec) => Number(selectedBots.reduce((s, b, i) => s + safeNum(b[k], d) * normWeights[i], 0).toFixed(dec));
+    const sl = wAvg('sl', 50, 1), tp = wAvg('tp', 120, 1), lots = wAvg('lots', 0.1, 2);
+    let wPos = 0, wZero = 0, sPos = 0;
+    selectedBots.forEach((b, i) => { const v = Math.max(0, safeNum(b.ts, 0)); if (v > 0) { wPos += normWeights[i]; sPos += v * normWeights[i]; } else wZero += normWeights[i]; });
+    const ts = (wPos > wZero && wPos > 0) ? Number(Math.max(sPos / wPos, sl * 0.5).toFixed(1)) : 0;
+    return { sl, tp, ts, lots, risk: String(riskOverride || selectedBots[0].risk || 'pct_1.0') };
+  }
+
   function sanitizeLabel(str, maxLen) {
     return String(str || 'Bot').replace(/["\\\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen || 48);
   }
@@ -35,23 +55,18 @@
     const minAgree = Math.max(2, Math.min(selectedBots.length, Math.floor(safeNum(o.minAgree, 2))));
     const winBars = Math.max(0, Math.min(20, Math.floor(safeNum(o.windowBars, 2))));
     const threshold = Math.max(0.1, safeNum(o.threshold, 0.5));
-    const weights = selectedBots.map((_, i) => Math.max(0.05, safeNum(o.weights && o.weights[i], 1 / selectedBots.length)));
-    const wSum = weights.reduce((a, b) => a + b, 0) || 1;
-    const wAvg = (k, d, dec) => Number((selectedBots.reduce((s, b, i) => s + safeNum(b[k], d) * weights[i], 0) / wSum).toFixed(dec));
-    const params = {
-      sl: wAvg('sl', 50, 1), tp: wAvg('tp', 120, 1), ts: wAvg('ts', 0, 1),
-      lots: wAvg('lots', 0.1, 2), risk: String(o.risk || selectedBots[0].risk || 'pct_1.0')
-    };
+    const { norm: normW } = normWeightsFallback(o.weights, selectedBots.length);
+    const params = smartParamsFallback(selectedBots, normW, o.risk);
     const title = sanitizeLabel(o.title || ('Fusión ' + selectedBots.length + ' Bots [' + mode.toUpperCase() + ']'), 64);
 
     let nativeCount = 0, tvCount = 0;
     const blocks = selectedBots.map((bot, idx) => {
-      const kind = bot.kind || classify(bot.code), w = Number(weights[idx].toFixed(4));
+      const kind = bot.kind || classify(bot.code), w = Number(normW[idx].toFixed(4));
       const nm = sanitizeLabel(bot.title || ('Bot_' + (idx + 1)), 44);
       if (kind === 'tv_indicator') {
         tvCount++;
         return [
-          `// --- SUB-BOT #${idx + 1} [TV BASE64 AISLADO]: ${nm} (Peso ${w}) ---`,
+          `// --- SUB-BOT #${idx + 1} [TV BASE64 AISLADO]: ${nm} (Peso Norm ${(w * 100).toFixed(1)}%) ---`,
           `(function __sv5_sub_${idx + 1}() {`,
           `  const __b64 = "${toB64Safe(bot.code)}";`,
           `  const __fc = (typeof window !== "undefined") ? window.SV5M3BotFusionCore : (typeof globalThis !== "undefined" ? globalThis.SV5M3BotFusionCore : null);`,
@@ -63,7 +78,7 @@
       if (kind === 'tv_bridge') tvCount++; else nativeCount++;
       const cleanBody = String(bot.code || '').replace(/<\/script>/gi, '<\\/script>');
       return [
-        `// --- SUB-BOT #${idx + 1} [NAMESPACE AISLADO]: ${nm} (Peso ${w}) ---`,
+        `// --- SUB-BOT #${idx + 1} [NAMESPACE AISLADO]: ${nm} (Peso Norm ${(w * 100).toFixed(1)}%) ---`,
         `(function __sv5_sub_${idx + 1}() {`,
         `  const strategy = __mkSubStrategy(${idx}, ${w}, "${nm}");`,
         `  const OrderSend = (i, d) => strategy.entry(i, d, "${nm}");`,
@@ -75,9 +90,9 @@
 
     const code = [
       `// ============================================================================`,
-      `// [STRATVIEW-5 L6-3 FUSIÓN DE BOTS — ${title}]`,
+      `// [STRATVIEW-5 L6-3 FUSIÓN DE BOTS ${VERSION} — ${title}]`,
       `// Sub-bots: ${selectedBots.length} (Nativos: ${nativeCount} | TV/Base64: ${tvCount}) | Modo: ${mode.toUpperCase()} | Ventana: ±${winBars} velas`,
-      `// Parámetros sugeridos M3: SL=${params.sl}p | TP=${params.tp}p | TS=${params.ts}p | Lots=${params.lots} | Risk=${params.risk}`,
+      `// Parámetros M3 Inteligentes: SL=${params.sl}p | TP=${params.tp}p | TS=${params.ts}p | Lots=${params.lots} | Risk=${params.risk}`,
       `// ============================================================================`,
       `const __fusionSigs = [];`,
       `const __normDir = (d) => (d === 1 || d === LONG || d === "LONG" || d === "BUY") ? 1 : ((d === -1 || d === SHORT || d === "SHORT" || d === "SELL") ? -1 : 0);`,

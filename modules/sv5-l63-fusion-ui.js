@@ -1,11 +1,11 @@
 // ============================================================================
-// STRATVIEW-5 — MÓDULO L6-3C: FUSIÓN DE BOTS UI (vL6-3.0)
-// Icono 3 `🧬 Fusión de Bots` en #sv5-l6-factory-bar, Selector con Pesos,
-// Curvas HiDPI Combinada vs Individuales, Heatmap Correlación y Entrega M3/MQ5.
+// STRATVIEW-5 — MÓDULO L6-3C: FUSIÓN DE BOTS UI (vL6-3.1)
+// Icono 3 `🧬 Fusión de Bots` en #sv5-l6-factory-bar, Pesos Normalizados 100%,
+// Vista Previa 1:1 M3, Colores Consistentes HiDPI y Entrega M3/Vault/MQ5.
 // ============================================================================
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-3.0', BTN_ID = 'sv5-l63-btn', MODAL_ID = 'sv5-l63-modal', STYLE_ID = 'sv5-l63-style';
+  const VERSION = 'vL6-3.1', BTN_ID = 'sv5-l63-btn', MODAL_ID = 'sv5-l63-modal', STYLE_ID = 'sv5-l63-style';
   const COLORS = ['#f59e0b', '#a855f7', '#ec4899', '#38bdf8', '#fb7185', '#facc15', '#818cf8', '#fb923c'];
   const core = () => global.SV5M3BotFusionCore, codegen = () => global.SV5M3BotFusionCodegen;
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
@@ -13,6 +13,10 @@
 
   let st = { bots: [], selected: new Set(), weights: {}, mode: 'union', winBars: 2, minAgree: 2, threshold: 0.5, title: '', report: null };
   const pKey = () => (core() && core().STORAGE_KEY) || 'sv5_l63_fusion_prefs_v1';
+  const botColor = (id, fallbackIdx) => {
+    const idx = st.bots.findIndex(b => b.id === id);
+    return COLORS[(idx >= 0 ? idx : (fallbackIdx || 0)) % COLORS.length];
+  };
 
   function loadPrefs() {
     try {
@@ -54,10 +58,11 @@
       `.l63-it{display:flex;align-items:center;gap:7px;padding:6px 7px;border-radius:6px;border:1px solid #1e293b;background:#0b1220;font-size:11px}` +
       `.l63-it.sel{border-color:#6366f1;background:rgba(49,46,129,.25)}` +
       `.l63-bdg{font-size:9px;padding:1px 5px;border-radius:4px;font-weight:700;color:#fff}` +
-      `.l63-kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-bottom:8px}` +
+      `.l63-kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-bottom:7px}` +
       `@media(max-width:960px){.l63-kpis{grid-template-columns:repeat(3,1fr)}}` +
       `.l63-kpi{background:#0b1220;border:1px solid #1e293b;border-radius:7px;padding:6px 8px}` +
       `.l63-kpi .k{font-size:10px;color:#94a3b8}.l63-kpi .v{font-size:13px;font-weight:800;margin-top:2px}` +
+      `.l63-m3bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;background:#0b1220;border:1px solid #0e7490;border-radius:6px;padding:5px 8px;font-size:11px;margin-bottom:7px}` +
       `.l63-tbl,.l63-mat{width:100%;border-collapse:collapse;font-size:11px;margin-top:5px}` +
       `.l63-tbl th,.l63-tbl td{padding:4px 5px;border-bottom:1px solid #1e293b;text-align:right}` +
       `.l63-tbl th:first-child,.l63-tbl td:first-child{text-align:left}` +
@@ -119,14 +124,14 @@
   function drawEquityChart(report) {
     const cv = $('sv5-l63-canvas');
     if (!cv || !cv.getContext || !report) return;
-    const dpr = Math.min(2, global.devicePixelRatio || 1), W = Math.max(300, cv.clientWidth || 640), H = 195;
+    const dpr = Math.min(2, global.devicePixelRatio || 1), W = Math.max(300, cv.clientWidth || 640), H = 190;
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
     const ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#090f1d'; ctx.fillRect(0, 0, W, H);
 
     const curves = [{ pts: report.portfolio.curve, color: '#22d3ee' }]
-      .concat(report.botResults.map((r, i) => ({ pts: r.sim.curve, color: COLORS[i % COLORS.length] })));
+      .concat(report.botResults.map((r, i) => ({ pts: r.sim.curve, color: botColor(r.bot.id, i) })));
     let minT = Infinity, maxT = -Infinity, minE = report.portfolio.initialCapital, maxE = report.portfolio.initialCapital;
     curves.forEach(c => (c.pts || []).forEach(p => { if (p.t < minT) minT = p.t; if (p.t > maxT) maxT = p.t; if (p.eq < minE) minE = p.eq; if (p.eq > maxE) maxE = p.eq; }));
     if (!Number.isFinite(minT) || maxT <= minT) { minT = 0; maxT = 1; }
@@ -147,7 +152,7 @@
 
     curves.slice(1).forEach(c => {
       if (!c.pts || c.pts.length < 2) return;
-      ctx.save(); ctx.globalAlpha = 0.52; ctx.strokeStyle = c.color; ctx.lineWidth = 1.25;
+      ctx.save(); ctx.globalAlpha = 0.55; ctx.strokeStyle = c.color; ctx.lineWidth = 1.25;
       ctx.beginPath(); c.pts.forEach((p, idx) => idx ? ctx.lineTo(xOf(p.t), yOf(p.eq)) : ctx.moveTo(xOf(p.t), yOf(p.eq)));
       ctx.stroke(); ctx.restore();
     });
@@ -174,12 +179,20 @@
     if (report.warnings.tooManyBotsMQ5) warns.push(`⚠️ Superas ${core().MAX_RECOMMENDED_MQ5_BOTS} sub-bots: monitorea CPU, margen y límite MT5.`);
     if (report.warnings.hasTVBridgeBots) warns.push(`ℹ️ Sub-bot(s) TV/Base64: StratScript usa puente Base64; .MQ5 los exporta como esqueleto Hedging para iCustom().`);
 
-    const rows = report.botResults.map((r, i) =>
-      `<tr><td><span class="l63-dot" style="background:${COLORS[i % COLORS.length]};margin-right:5px"></span>${esc(r.bot.title.slice(0, 26))}</td>` +
-      `<td>${r.signalsCount}</td><td>${r.sim.tradesCount}</td><td>${r.sim.pf.toFixed(2)}</td>` +
-      `<td style="color:${r.sim.netPct >= 0 ? '#34d399' : '#f87171'}">${r.sim.netPct >= 0 ? '+' : ''}${r.sim.netPct.toFixed(1)}%</td>` +
-      `<td>${r.sim.maxDD.toFixed(1)}%</td><td>${r.weight.toFixed(2)}</td><td style="color:${r.error ? '#f87171' : '#94a3b8'}">${r.error ? esc(r.error.slice(0, 20)) : 'OK'}</td></tr>`
-    ).join('');
+    const m3 = report.m3Preview, m3s = m3 && m3.sim, m3p = m3 && m3.params;
+    const m3Strip = (m3s && m3p)
+      ? `<div class="l63-m3bar"><span>📌 <b>Vista 1:1 StratScript M3</b> (${esc(m3.mode.toUpperCase())} · SL ${m3p.sl}p / TP ${m3p.tp}p / TS ${m3p.ts}p): ` +
+        `<b style="color:${m3s.netPct >= 0 ? '#34d399' : '#f87171'}">${m3s.netPct >= 0 ? '+' : ''}${m3s.netPct.toFixed(2)}%</b> · PF <b>${m3s.pf.toFixed(2)}</b> · DD ${m3s.maxDD.toFixed(1)}% · ${m3s.tradesCount} tr</span>` +
+        `<span class="l63-xs">Arriba: Portfolio MT5 Hedging (100% norm.)</span></div>`
+      : '';
+
+    const rows = report.botResults.map((r, i) => {
+      const pctW = Math.round(((r.normWeight ?? r.weight) || 0) * 100);
+      return `<tr><td><span class="l63-dot" style="background:${botColor(r.bot.id, i)};margin-right:5px"></span>${esc(r.bot.title.slice(0, 26))}</td>` +
+        `<td>${r.signalsCount}</td><td>${r.sim.tradesCount}</td><td>${r.sim.pf.toFixed(2)}</td>` +
+        `<td style="color:${r.sim.netPct >= 0 ? '#34d399' : '#f87171'}">${r.sim.netPct >= 0 ? '+' : ''}${r.sim.netPct.toFixed(1)}%</td>` +
+        `<td>${r.sim.maxDD.toFixed(1)}%</td><td>${pctW}%</td><td style="color:${r.error ? '#f87171' : '#94a3b8'}">${r.error ? esc(r.error.slice(0, 20)) : 'OK'}</td></tr>`;
+    }).join('');
     const M = report.correlation.matrix, names = report.botResults.map((_, i) => 'B' + (i + 1));
     const mat = M.map((row, i) => `<tr><th>${names[i]}</th>` + row.map((v, j) => {
       const bg = i === j ? '#1e293b' : (v > 0.55 ? 'rgba(239,68,68,.38)' : (v > 0.25 ? 'rgba(245,158,11,.28)' : 'rgba(16,185,129,.28)'));
@@ -189,13 +202,14 @@
     out.innerHTML =
       `<div class="l63-kpis">` +
       kpi('Diversificación', sc + '/100', sc >= 70 ? '#34d399' : (sc >= 45 ? '#fbbf24' : '#f87171')) +
-      kpi('Neto Combinado', (p.netPct >= 0 ? '+' : '') + p.netPct.toFixed(2) + '%', p.netPct >= 0 ? '#34d399' : '#f87171') +
+      kpi('Neto Portfolio', (p.netPct >= 0 ? '+' : '') + p.netPct.toFixed(2) + '%', p.netPct >= 0 ? '#34d399' : '#f87171') +
       kpi('Profit Factor', p.pf.toFixed(2)) +
       kpi(`Max DD (Δ${p.ddReductionPct >= 0 ? '-' : '+'}${Math.abs(p.ddReductionPct).toFixed(0)}%)`, p.maxDD.toFixed(2) + '%') +
       kpi('Corr. Media', avgC.toFixed(2), avgC <= 0.30 ? '#34d399' : (avgC <= 0.60 ? '#fbbf24' : '#f87171')) +
       kpi('Sharpe / Trades', `${p.sharpe.toFixed(2)} · ${p.tradesCount}`) + `</div>` +
-      (warns.length ? `<div style="background:#1e1b4b;border:1px solid #4f46e5;border-radius:6px;padding:6px 8px;font-size:11px;margin-bottom:7px;color:#e0e7ff">${warns.join('<br>')}</div>` : '') +
-      `<div class="l63-c" style="padding:8px;margin-bottom:8px"><div class="l63-row l63-sm" style="margin-bottom:4px"><b>Curva Combinada (Cian) vs Sub-Bots</b><span class="l63-xs">${report.candlesCount.toLocaleString()} velas M4 · Spread ${report.spreadPips}p · ${report.correlation.tradingDays}d</span></div><canvas id="sv5-l63-canvas" style="width:100%;height:195px;display:block"></canvas></div>` +
+      m3Strip +
+      (warns.length ? `<div style="background:#1e1b4b;border:1px solid #4f46e5;border-radius:6px;padding:5px 8px;font-size:11px;margin-bottom:7px;color:#e0e7ff">${warns.join('<br>')}</div>` : '') +
+      `<div class="l63-c" style="padding:8px;margin-bottom:8px"><div class="l63-row l63-sm" style="margin-bottom:4px"><b>Curva Portfolio (Cian) vs Sub-Bots</b><span class="l63-xs">${report.candlesCount.toLocaleString()} velas M4 · Spread ${report.spreadPips}p · ${report.correlation.tradingDays}d</span></div><canvas id="sv5-l63-canvas" style="width:100%;height:190px;display:block"></canvas></div>` +
       `<div style="display:grid;grid-template-columns:1.35fr 1fr;gap:8px">` +
       `<div class="l63-c"><b class="l63-sm">Desempeño Individual 1:1 M4</b><table class="l63-tbl"><thead><tr><th>Sub-Bot</th><th>Sigs</th><th>Tr</th><th>PF</th><th>Neto</th><th>DD</th><th>Peso</th><th>Est.</th></tr></thead><tbody>${rows}</tbody></table></div>` +
       `<div class="l63-c"><b class="l63-sm">Correlación Diaria (🟢&lt;0.25 · 🔴&gt;0.55)</b><table class="l63-mat"><thead><tr><th></th>${names.map(n => `<th>${n}</th>`).join('')}</tr></thead><tbody>${mat}</tbody></table></div></div>`;
@@ -216,7 +230,7 @@
     setStatus('⏳ Simulando ' + bots.length + ' bots en paridad 1:1 M4...', false);
     try {
       const capEl = $('initial-capital-select'), initCap = capEl ? (parseFloat(capEl.value) || 10000) : 10000;
-      st.report = c.runFusionAnalysis(bots, { weights, initialCapital: initCap });
+      st.report = c.runFusionAnalysis(bots, { weights, initialCapital: initCap, mode: st.mode, windowBars: st.winBars, minAgree: st.minAgree, threshold: st.threshold });
       renderReport(st.report);
       setStatus(`✅ Fusión lista (${bots.length} bots · ${st.report.candlesCount.toLocaleString()} velas · Score ${st.report.diversificationScore}/100).`, false);
     } catch (err) { setStatus('❌ ' + (err && err.message ? err.message : err), true); }
@@ -256,14 +270,14 @@
     $('sv5-l63-eqw').onclick = () => {
       const w = Number((1 / Math.max(1, st.selected.size)).toFixed(2));
       st.selected.forEach(id => { st.weights[id] = w; });
-      savePrefs(); renderBotSelector(); setStatus('⚖️ Pesos igualados a ' + w + '.', false);
+      savePrefs(); renderBotSelector(); setStatus('⚖️ Pesos igualados a ' + w + ' (auto-norm 100%).', false);
     };
     $('sv5-l63-mode').onchange = (e) => { st.mode = e.target.value; $('sv5-l63-arg').value = st.mode === 'weighted' ? st.threshold : st.minAgree; savePrefs(); };
     $('sv5-l63-win').onchange = (e) => { st.winBars = Math.max(0, parseInt(e.target.value, 10) || 0); savePrefs(); };
     $('sv5-l63-arg').onchange = (e) => { const v = parseFloat(e.target.value) || 2; if (st.mode === 'weighted') st.threshold = v; else st.minAgree = Math.max(2, Math.floor(v)); savePrefs(); };
     $('sv5-l63-title').oninput = (e) => { st.title = e.target.value.trim(); };
     $('sv5-l63-run').onclick = runAnalysisUI;
-    $('sv5-l63-apply').onclick = safeAct(() => { const f = buildFusedPayload(); codegen().applyFusedToM3(f); setStatus(`✅ StratScript (${(f.stats.bytes / 1024).toFixed(1)} KB) cargado al Editor M3.`, false); });
+    $('sv5-l63-apply').onclick = safeAct(() => { const f = buildFusedPayload(); codegen().applyFusedToM3(f); setStatus(`✅ StratScript (${(f.stats.bytes / 1024).toFixed(1)} KB · TS=${f.params.ts}p) cargado al Editor M3.`, false); });
     $('sv5-l63-vault').onclick = safeAct(() => { const f = buildFusedPayload(), ok = codegen().saveFusedToVault(f); setStatus(ok ? `✅ Guardado en Mis Bots: "${f.title}".` : '❌ Error al guardar.', !ok); refreshBotsList(); renderBotSelector(); });
     $('sv5-l63-bt').onclick = safeAct(() => { const f = buildFusedPayload(); closeModal(); codegen().runFusedInBacktest(f); });
     $('sv5-l63-mq5').onclick = safeAct(() => {

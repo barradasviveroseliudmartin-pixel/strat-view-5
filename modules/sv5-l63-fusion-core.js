@@ -1,13 +1,11 @@
 // ============================================================================
-// STRATVIEW-5 — MÓDULO L6-3A: FUSIÓN DE BOTS CORE (vL6-3.0)
+// STRATVIEW-5 — MÓDULO L6-3A: FUSIÓN DE BOTS CORE (vL6-3.1)
 // Extracción Multi-Fuente (StratScript + TV Base64/Indicador), Simulador 1:1
-// Módulo 4, Matriz de Correlación Diaria y Curva de Capital Combinada.
+// Módulo 4, Pesos Normalizados 100%, Vista Previa M3 y Correlación Diaria.
 // ============================================================================
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-3.0';
-  const STORAGE_KEY = 'sv5_l63_fusion_prefs_v1';
-  const MAX_RECOMMENDED_MQ5_BOTS = 15;
+  const VERSION = 'vL6-3.1', STORAGE_KEY = 'sv5_l63_fusion_prefs_v1', MAX_RECOMMENDED_MQ5_BOTS = 15;
   const safeNum = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
 
   function toB64(str) {
@@ -36,6 +34,26 @@
     return h.toString(36);
   }
 
+  function normalizeWeights(weights, count) {
+    const n = Math.max(1, count || 1), raw = [];
+    let sum = 0;
+    for (let i = 0; i < n; i++) { const w = Math.max(0.05, safeNum(weights && weights[i], 1 / n)); raw.push(w); sum += w; }
+    return { raw, norm: raw.map(w => w / (sum || 1)), sum };
+  }
+
+  function computeSmartM3Params(selectedBots, weights, riskOverride) {
+    const list = Array.isArray(selectedBots) ? selectedBots : [], { norm } = normalizeWeights(weights, list.length);
+    const wAvg = (k, d, dec) => Number(list.reduce((s, b, i) => s + safeNum(b[k], d) * norm[i], 0).toFixed(dec));
+    const sl = wAvg('sl', 50, 1), tp = wAvg('tp', 120, 1), lots = wAvg('lots', 0.1, 2);
+    let wPos = 0, wZero = 0, sumPos = 0;
+    for (let i = 0; i < list.length; i++) {
+      const v = Math.max(0, safeNum(list[i].ts, 0));
+      if (v > 0) { wPos += norm[i]; sumPos += v * norm[i]; } else wZero += norm[i];
+    }
+    const ts = (wPos > wZero && wPos > 0) ? Number(Math.max(sumPos / wPos, sl * 0.5).toFixed(1)) : 0;
+    return { sl, tp, ts, lots, risk: String(riskOverride || (list[0] && list[0].risk) || 'pct_1.0') };
+  }
+
   function getCandles(injected) {
     if (Array.isArray(injected) && injected.length) return injected;
     let orig, raw, all;
@@ -57,18 +75,15 @@
       const c = candles[i];
       open[i] = Number(c.open) || 0; high[i] = Number(c.high) || 0; low[i] = Number(c.low) || 0;
       close[i] = Number(c.close) || 0; volume[i] = Number(c.volume) || 0; time[i] = Number(c.time) || 0;
-      e = i === 0 ? close[0] : (close[i] * k + e * (1 - k));
-      ema200[i] = e;
+      e = i === 0 ? close[0] : (close[i] * k + e * (1 - k)); ema200[i] = e;
     }
-    const refPrice = n ? (close[n - 1] || 1) : 1;
-    const pipUnit = refPrice < 5 ? 0.0001 : refPrice < 500 ? 0.01 : 1.0;
+    const refPrice = n ? (close[n - 1] || 1) : 1, pipUnit = refPrice < 5 ? 0.0001 : refPrice < 500 ? 0.01 : 1.0;
     const spreadPips = Number.isFinite(global.SV5_SIM_SPREAD_PIPS) ? global.SV5_SIM_SPREAD_PIPS : (refPrice >= 500 ? 0.35 : 1.2);
     return { n, open, high, low, close, volume, time, ema200, refPrice, pipUnit, spreadPips, simSpread: spreadPips * pipUnit, bars: candles };
   }
 
   function classifyBotCode(rawCode) {
-    const code = String(rawCode || '');
-    const nc = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const code = String(rawCode || ''), nc = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
     const hasStrat = /(?:^|[^.\w$])(?:strategy\s*\.\s*(?:long|short|entry|exit)|OrderSend)\s*\(/.test(nc);
     const isTV = (/(?:^|[^.\w$])indicator\s*\(/.test(nc) && !/\bfunction\s+indicator\s*\(/.test(nc)) ||
       (/(?:^|[^.\w$])(?:plot|plotHist|plotArea|plotFill|plotShape|plotLabel|plotBox|plotLine|plotHLine|plotBg|plotTable)\s*\(/.test(nc) && !hasStrat);
@@ -82,14 +97,12 @@
     return (Array.isArray(raw) ? raw : []).map((b, i) => ({
       id: b.id || ('bot_' + i), num: b.num || (i + 1), title: String(b.title || ('Bot #' + (i + 1))),
       code: String(b.code || ''), tp: safeNum(b.tp, 120), sl: safeNum(b.sl, 50), ts: safeNum(b.ts, 0),
-      lots: safeNum(b.lots, 0.1), risk: String(b.risk || 'pct_1.0'),
-      kind: classifyBotCode(b.code), bytes: String(b.code || '').length
+      lots: safeNum(b.lots, 0.1), risk: String(b.risk || 'pct_1.0'), kind: classifyBotCode(b.code), bytes: String(b.code || '').length
     }));
   }
 
   function buildTAHelpers(fb) {
-    const { n, high, low, close } = fb;
-    const isArr = (x) => Array.isArray(x) || ArrayBuffer.isView(x);
+    const { n, high, low, close } = fb, isArr = (x) => Array.isArray(x) || ArrayBuffer.isView(x);
     const sl = (a, b, d) => isArr(a) ? [a, Math.max(1, Math.floor(b || d))] : [close, Math.max(1, Math.floor(a || d))];
     const sma = (a, b) => { const [s, L] = sl(a, b, 14), o = new Float64Array(n).fill(NaN); let sm = 0; for (let i = 0; i < n; i++) { sm += s[i]; if (i >= L) sm -= s[i - L]; if (i >= L - 1) o[i] = sm / L; } return o; };
     const ema = (a, b) => { const [s, L] = sl(a, b, 14), o = new Float64Array(n), k = 2 / (L + 1); let e = n ? s[0] : 0; for (let i = 0; i < n; i++) { e = i === 0 ? s[0] : s[i] * k + e * (1 - k); o[i] = e; } return o; };
@@ -129,33 +142,27 @@
       bars: fb.bars, candles: fb.bars, open: fb.open, high: fb.high, low: fb.low, close: fb.close, volume: fb.volume, time: fb.time,
       LONG: 'LONG', SHORT: 'SHORT', BUY: 'LONG', SELL: 'SHORT', pipUnit: fb.pipUnit,
       ema: ta.ema, sma: ta.sma, rma: ta.rma, wma: ta.wma, rsi: ta.rsi, atr: ta.atr, stdev: ta.stdev,
-      highest: ta.highest, lowest: ta.lowest, macd: ta.macd, bb: ta.bb,
-      crossover: ta.crossover, crossunder: ta.crossunder, cross: ta.cross, nz: ta.nz, na: ta.na, ta: ta.ta,
-      plot: noop, plotHist: noop, plotArea: noop, plotFill: noop, plotShape: noop,
+      highest: ta.highest, lowest: ta.lowest, macd: ta.macd, bb: ta.bb, crossover: ta.crossover, crossunder: ta.crossunder, cross: ta.cross,
+      nz: ta.nz, na: ta.na, ta: ta.ta, plot: noop, plotHist: noop, plotArea: noop, plotFill: noop, plotShape: noop,
       plotLabel: noop, plotBox: noop, plotLine: noop, plotHLine: noop, plotBg: noop, plotTable: noop
     }, extraMap || {});
     const keys = Object.keys(scope);
-    const fn = new Function(...keys, code);
-    fn.apply(null, keys.map(k => scope[k]));
+    (new Function(...keys, code)).apply(null, keys.map(k => scope[k]));
   }
 
   function extractTvSignalsFromSource(tvCode, fb) {
     const key = hashStr(tvCode) + '_' + fb.n;
     global.__sv5L63TvSigCache = global.__sv5L63TvSigCache || {};
     if (Array.isArray(global.__sv5L63TvSigCache[key])) return global.__sv5L63TvSigCache[key];
-
-    const core = global.SV5M3BotCreatorCore;
-    const ed = (typeof document !== 'undefined') ? document.getElementById('stratscript-editor') : null;
+    const core = global.SV5M3BotCreatorCore, ed = (typeof document !== 'undefined') ? document.getElementById('stratscript-editor') : null;
     if (core && typeof core.resolveSource === 'function' && ed) {
       const prev = ed.value;
       try {
         ed.value = tvCode;
-        const resolved = core.resolveSource();
-        const sigs = normalizeSignals(resolved && resolved.signals ? resolved.signals : [], fb.n);
+        const resolved = core.resolveSource(), sigs = normalizeSignals(resolved && resolved.signals ? resolved.signals : [], fb.n);
         if (sigs.length) { global.__sv5L63TvSigCache[key] = sigs; return sigs; }
       } catch (_) {} finally { ed.value = prev; }
     }
-
     const cap = [], mkIn = (d) => d;
     const input = Object.assign(mkIn, { int: mkIn, float: mkIn, bool: mkIn, string: mkIn, color: mkIn, timeframe: mkIn, source: (d) => d || fb.close });
     const plotShape = (ser, opts) => {
@@ -172,8 +179,7 @@
   }
 
   function extractTvSignalsFromB64(b64, bars) {
-    const fb = bars && bars.close ? bars : buildFastBars(getCandles(bars));
-    return extractTvSignalsFromSource(fromB64(b64), fb);
+    return extractTvSignalsFromSource(fromB64(b64), bars && bars.close ? bars : buildFastBars(getCandles(bars)));
   }
 
   function extractSignalsFromBot(bot, fb) {
@@ -183,8 +189,7 @@
       const sigs = extractTvSignalsFromSource(code, fb);
       return { signals: sigs, kind, error: sigs.length ? null : 'Indicador TV sin señales detectadas' };
     }
-    const raw = [];
-    const push = (i, d, l) => { if (Number.isFinite(i)) raw.push({ idx: Math.floor(i), dir: d, label: l || '' }); };
+    const raw = [], push = (i, d, l) => { if (Number.isFinite(i)) raw.push({ idx: Math.floor(i), dir: d, label: l || '' }); };
     const strategy = { entry: push, long: (i, l) => push(i, 1, l), short: (i, l) => push(i, -1, l), buy: (i, l) => push(i, 1, l), sell: (i, l) => push(i, -1, l), exit: () => {}, close: () => {} };
     let execCode = code;
     try {
@@ -192,14 +197,39 @@
       else if (typeof global.preprocessStrategyCode === 'function') execCode = global.preprocessStrategyCode(code);
     } catch (_) { execCode = code; }
     try {
-      runInSandbox(execCode, fb, {
-        strategy, OrderSend: push,
-        TakeProfit: safeNum(bot.tp, 120), StopLoss: safeNum(bot.sl, 50), TrailStop: safeNum(bot.ts, 0), Lots: safeNum(bot.lots, 0.1)
-      });
+      runInSandbox(execCode, fb, { strategy, OrderSend: push, TakeProfit: safeNum(bot.tp, 120), StopLoss: safeNum(bot.sl, 50), TrailStop: safeNum(bot.ts, 0), Lots: safeNum(bot.lots, 0.1) });
       return { signals: normalizeSignals(raw, fb.n), kind, error: null };
-    } catch (err) {
-      return { signals: [], kind, error: String(err && err.message ? err.message : err) };
+    } catch (err) { return { signals: [], kind, error: String(err && err.message ? err.message : err) }; }
+  }
+
+  function arbitrateSignals(botResults, normWeights, opts) {
+    const o = opts || {}, mode = ['union', 'consensus', 'weighted'].includes(o.mode) ? o.mode : 'union';
+    const winBars = Math.max(0, Math.min(20, Math.floor(safeNum(o.windowBars, 2))));
+    const minAgree = Math.max(2, Math.min(botResults.length, Math.floor(safeNum(o.minAgree, 2))));
+    const threshold = Math.max(0.1, safeNum(o.threshold, 0.5)), byBar = new Map();
+    for (let k = 0; k < botResults.length; k++) {
+      const w = Number(normWeights[k].toFixed(4)), sigs = botResults[k].signals || [];
+      for (let i = 0; i < sigs.length; i++) {
+        const s = sigs[i]; if (!byBar.has(s.idx)) byBar.set(s.idx, []);
+        byBar.get(s.idx).push({ botIdx: k, w, idx: s.idx, dir: s.dir });
+      }
     }
+    const barsSorted = Array.from(byBar.keys()).sort((a, b) => a - b), out = [];
+    for (let b = 0; b < barsSorted.length; b++) {
+      const barIdx = barsSorted[b], seen = new Map();
+      for (let off = -winBars; off <= winBars; off++) {
+        const arr = byBar.get(barIdx + off); if (!arr) continue;
+        for (let k = 0; k < arr.length; k++) { const it = arr[k]; if (off === 0 || !seen.has(it.botIdx)) seen.set(it.botIdx, it); }
+      }
+      let score = 0, bull = 0, bear = 0;
+      seen.forEach((it) => { score += it.dir * it.w; if (it.dir > 0) bull++; else bear++; });
+      let dir = 0;
+      if (mode === 'consensus') { if (bull >= minAgree && bull > bear) dir = 1; else if (bear >= minAgree && bear > bull) dir = -1; }
+      else if (mode === 'weighted') { if (score >= threshold) dir = 1; else if (score <= -threshold) dir = -1; }
+      else { if (score > 1e-9) dir = 1; else if (score < -1e-9) dir = -1; }
+      if (dir) out.push({ idx: barIdx, dir, label: 'FUSION ' + (dir === 1 ? 'LONG' : 'SHORT') });
+    }
+    return { signals: out, mode, windowBars: winBars, minAgree, threshold };
   }
 
   function downsampleCurve(trades, initCap, startTime, maxPts) {
@@ -224,14 +254,11 @@
     for (let s = 0; s < signals.length; s++) {
       const sig = signals[s], si = sig.idx;
       if (si < 0 || si + 1 >= fb.n || si < lastExit + 6) continue;
-      if (sig.dir === 1 && fb.close[si] < fb.ema200[si]) continue;
-      if (sig.dir === -1 && fb.close[si] > fb.ema200[si]) continue;
-      const ei = si + 1, dir = sig.dir;
-      const entry = dir === 1 ? (fb.open[ei] + sp) : fb.open[ei];
+      if ((sig.dir === 1 && fb.close[si] < fb.ema200[si]) || (sig.dir === -1 && fb.close[si] > fb.ema200[si])) continue;
+      const ei = si + 1, dir = sig.dir, entry = dir === 1 ? (fb.open[ei] + sp) : fb.open[ei];
       let slP = dir === 1 ? (entry - slDist) : (entry + slDist), tpP = dir === 1 ? (entry + tpDist) : (entry - tpDist);
       const units = isFixed ? ((lots * initCap / 100) / (fb.refPrice || 1)) : ((eq * (rPct / 100)) / slDist);
       if (!Number.isFinite(units) || units <= 0) continue;
-
       let xi = fb.n - 1, xp = fb.close[fb.n - 1], reason = 'EOD';
       for (let j = ei; j < fb.n; j++) {
         if (dir === 1) {
@@ -249,8 +276,7 @@
       eq += pnlUsd; if (eq > peak) peak = eq;
       const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0; if (dd > maxDD) maxDD = dd;
       if (pnlUsd >= 0) { gp += pnlUsd; wins++; } else gl += Math.abs(pnlUsd);
-      lastExit = xi;
-      const xt = fb.time[xi], dk = Math.floor(xt / 86400);
+      lastExit = xi; const xt = fb.time[xi], dk = Math.floor(xt / 86400);
       dailyPnl[dk] = (dailyPnl[dk] || 0) + retPct;
       trades.push({ entryIdx: ei, exitIdx: xi, entryTime: fb.time[ei], exitTime: xt, dir, entry, exitPrice: xp, pnlUsd, retPct, eqBefore: eqB, eqAfter: eq, reason, isFixed });
     }
@@ -265,8 +291,7 @@
     for (let i = 0; i < n; i++) { sa += a[i]; sb += b[i]; }
     const ma = sa / n, mb = sb / n;
     for (let i = 0; i < n; i++) { const xa = a[i] - ma, xb = b[i] - mb; num += xa * xb; da += xa * xa; db += xb * xb; }
-    const den = Math.sqrt(da * db);
-    return den > 1e-12 ? Math.max(-1, Math.min(1, num / den)) : 0;
+    const den = Math.sqrt(da * db); return den > 1e-12 ? Math.max(-1, Math.min(1, num / den)) : 0;
   }
 
   function computeCorrelationMatrix(botResults, fb) {
@@ -286,18 +311,14 @@
 
   function combinePortfolio(botResults, weights, fb, opts) {
     const initCap = safeNum(opts && opts.initialCapital, 10000), events = [];
-    let wSum = 0, wDD = 0;
-    botResults.forEach((r, k) => {
-      const w = Math.max(0.05, safeNum(weights[k], 1 / Math.max(1, botResults.length)));
-      wSum += w; wDD += r.sim.maxDD * w;
-      (r.sim.trades || []).forEach(tr => events.push({ w, tr }));
-    });
+    const { norm, sum: rawSum } = normalizeWeights(weights, botResults.length);
+    let avgDD = 0;
+    botResults.forEach((r, k) => { avgDD += r.sim.maxDD * norm[k]; (r.sim.trades || []).forEach(tr => events.push({ w: norm[k], tr })); });
     events.sort((a, b) => (a.tr.exitIdx - b.tr.exitIdx) || (a.tr.entryIdx - b.tr.entryIdx));
     let eq = initCap, peak = initCap, maxDD = 0, gp = 0, gl = 0, wins = 0;
     const comb = [], dRet = Object.create(null);
     for (let i = 0; i < events.length; i++) {
-      const { w, tr } = events[i], eqB = eq;
-      const pnlUsd = tr.isFixed ? (tr.pnlUsd * w) : (eq * tr.retPct * w);
+      const { w, tr } = events[i], eqB = eq, pnlUsd = tr.isFixed ? (tr.pnlUsd * w) : (eq * tr.retPct * w);
       eq = Math.max(1, eq + pnlUsd); if (eq > peak) peak = eq;
       const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0; if (dd > maxDD) maxDD = dd;
       if (pnlUsd >= 0) { gp += pnlUsd; wins++; } else gl += Math.abs(pnlUsd);
@@ -309,8 +330,8 @@
     const rets = Object.values(dRet), meanR = rets.length ? rets.reduce((a, b) => a + b, 0) / rets.length : 0;
     const varR = rets.length > 1 ? rets.reduce((a, b) => a + (b - meanR) * (b - meanR), 0) / (rets.length - 1) : 0;
     const sharpe = varR > 1e-12 ? (meanR / Math.sqrt(varR)) * Math.sqrt(252) : 0;
-    const avgDD = wSum > 0 ? wDD / wSum : 0, ddReductionPct = avgDD > 0.01 ? ((avgDD - maxDD) / avgDD) * 100 : 0;
-    return { initialCapital: initCap, finalEquity: eq, netUsd, netPct, pf, maxDD, winRate, tradesCount: comb.length, sharpe, ddReductionPct, curve: downsampleCurve(comb, initCap, fb.time[0] || 0, 220) };
+    const ddReductionPct = avgDD > 0.01 ? ((avgDD - maxDD) / avgDD) * 100 : 0;
+    return { initialCapital: initCap, finalEquity: eq, netUsd, netPct, pf, maxDD, winRate, tradesCount: comb.length, sharpe, ddReductionPct, rawWeightsSum: rawSum, curve: downsampleCurve(comb, initCap, fb.time[0] || 0, 220) };
   }
 
   function runFusionAnalysis(selectedBots, opts) {
@@ -318,14 +339,17 @@
     if (!candles || candles.length < 50) throw new Error('Se requieren al menos 50 velas cargadas para Fusión L6-3.');
     if (!Array.isArray(selectedBots) || selectedBots.length < 2) throw new Error('Selecciona al menos 2 bots para fusionar.');
     const fb = buildFastBars(candles), initCap = safeNum(o.initialCapital, 10000);
-    const weights = selectedBots.map((_, i) => safeNum(o.weights && o.weights[i], 1 / selectedBots.length));
+    const { raw, norm } = normalizeWeights(o.weights, selectedBots.length);
     const botResults = selectedBots.map((bot, idx) => {
       const ext = extractSignalsFromBot(bot, fb);
       const sim = simBotM4(ext.signals, fb, { initialCapital: initCap, sl: bot.sl, tp: bot.tp, ts: bot.ts, lots: bot.lots, risk: bot.risk });
-      return { bot, idx, weight: weights[idx], kind: ext.kind, error: ext.error, signalsCount: ext.signals.length, signals: ext.signals, sim };
+      return { bot, idx, weight: raw[idx], normWeight: norm[idx], kind: ext.kind, error: ext.error, signalsCount: ext.signals.length, signals: ext.signals, sim };
     });
     const correlation = computeCorrelationMatrix(botResults, fb);
-    const portfolio = combinePortfolio(botResults, weights, fb, { initialCapital: initCap });
+    const portfolio = combinePortfolio(botResults, norm, fb, { initialCapital: initCap });
+    const m3Params = computeSmartM3Params(selectedBots, norm, o.risk);
+    const arb = arbitrateSignals(botResults, norm, { mode: o.mode, windowBars: o.windowBars, minAgree: o.minAgree, threshold: o.threshold });
+    const m3Sim = simBotM4(arb.signals, fb, Object.assign({ initialCapital: initCap }, m3Params));
     const diversificationScore = Math.round(Math.max(0, Math.min(100,
       Math.max(0, Math.min(50, (1 - Math.max(0, correlation.avgCorrelation)) * 50)) +
       Math.max(0, Math.min(30, 15 + portfolio.ddReductionPct * 0.5)) +
@@ -333,16 +357,17 @@
     )));
     return {
       version: VERSION, candlesCount: fb.n, spreadPips: fb.spreadPips, botResults, correlation, portfolio,
-      diversificationScore,
-      warnings: { tooManyBotsMQ5: selectedBots.length > MAX_RECOMMENDED_MQ5_BOTS, hasTVBridgeBots: botResults.some(r => r.kind !== 'native') }
+      m3Preview: { mode: arb.mode, windowBars: arb.windowBars, minAgree: arb.minAgree, threshold: arb.threshold, params: m3Params, signalsCount: arb.signals.length, sim: m3Sim },
+      diversificationScore, warnings: { tooManyBotsMQ5: selectedBots.length > MAX_RECOMMENDED_MQ5_BOTS, hasTVBridgeBots: botResults.some(r => r.kind !== 'native') }
     };
   }
 
   global.SV5M3BotFusionCore = {
     __loaded: true, version: VERSION, STORAGE_KEY, MAX_RECOMMENDED_MQ5_BOTS,
-    safeNum, toB64, fromB64, hashStr, getCandles, buildFastBars, classifyBotCode, listVaultBots,
-    buildTAHelpers, normalizeSignals, extractSignalsFromBot, extractTvSignalsFromSource,
-    extractTvSignalsFromB64, simBotM4, computeCorrelationMatrix, combinePortfolio, runFusionAnalysis
+    safeNum, toB64, fromB64, hashStr, normalizeWeights, computeSmartM3Params, getCandles, buildFastBars,
+    classifyBotCode, listVaultBots, buildTAHelpers, normalizeSignals, extractSignalsFromBot,
+    extractTvSignalsFromSource, extractTvSignalsFromB64, arbitrateSignals, simBotM4,
+    computeCorrelationMatrix, combinePortfolio, runFusionAnalysis
   };
 })(typeof window !== 'undefined' ? window : globalThis);
 // FIN sv5-l63-fusion-core.js
