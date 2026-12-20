@@ -1,12 +1,12 @@
 /* ============================================================================
  * STRATVIEW-5 — MÓDULO L6-5.1: RUNTIME EXTENDIDO, SANDBOX & CARPETA INDICADORES
  * Archivo: modules/sv5-l65-ind-runtime.js
- * Versión: vL6-5.3 (Guardado directo IndexedDB SV5ScriptFolders + conteo visual 1:1)
+ * Versión: vL6-5.4 (Validador 2D plotTable + anti-O(N^2) + conteo visual gráfico 1:1)
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.3';
+  const VERSION = 'vL6-5.4';
   const CUSTOM_LIB_KEY = 'sv5_l65_custom_indicators_v1';
 
   function getBars(maxBars) {
@@ -245,18 +245,26 @@
     if (!global.SV5IndicatorEngine?.compile) return { ok: false, stage: 'engine', error: 'SV5IndicatorEngine no disponible.', health: 'ERROR' };
     const res = global.SV5IndicatorEngine.compile(src, { name: opts?.name || 'Indicador L6-5', bars, overrides: opts?.overrides || {} });
     if (!res || !res.ok) return { ok: false, stage: res?.stage || 'compile', error: res?.error || 'Error desconocido al compilar.', health: 'ERROR', compileMs: res?.compileMs || 0 };
+    if (Array.isArray(res.tables) && res.tables.some((tb) => !tb || !Array.isArray(tb.rows) || tb.rows.some((r) => !Array.isArray(r)))) {
+      return { ok: false, stage: 'table', error: 'plotTable(pos, rows) exige un array 2D de filas (ej. [["WIN","80"], ["LOSS","59"]]), no objetos sueltos.', health: 'ERROR', compileMs: Number(res.compileMs || 0) };
+    }
     const sig = extractSignalsFromCompiled(res);
     const plotCount = Array.isArray(res.plots) ? res.plots.length : 0;
     const hlineCount = Array.isArray(res.hlines) ? res.hlines.length : 0;
     const tableCount = Array.isArray(res.tables) ? res.tables.length : 0;
     const inputCount = Array.isArray(res.inputDefs) ? res.inputDefs.length : 0;
-    const visualCount = plotCount + hlineCount + sig.shapeCount + sig.labelCount + sig.lineCount + sig.boxCount + sig.fillCount + tableCount;
+    const chartVisualCount = plotCount + hlineCount + sig.shapeCount + sig.labelCount + sig.lineCount + sig.boxCount + sig.fillCount;
+    const visualCount = chartVisualCount + tableCount;
+    const compileMs = Number(res.compileMs || 0);
+    const hasNestedSeriesCall = /\b(?:pivothigh|pivotlow|ema|sma|rma|wma|hma|atr|rsi|stdev|highest|lowest|supertrend)\s*\([^)]*\)\s*\[\s*\w+\s*\]/.test(src);
+    const slowLoop = compileMs > 250 || hasNestedSeriesCall;
+    const health = chartVisualCount === 0 ? 'WARN_EMPTY' : (slowLoop ? 'WARN_SLOW' : 'OK');
     return {
-      ok: true, stage: 'ok', error: null, health: visualCount > 0 ? 'OK' : 'WARN_EMPTY',
-      compileMs: Number(res.compileMs || 0), barCount: bars.length,
+      ok: true, stage: 'ok', error: null, health, slowLoop, hasNestedSeriesCall,
+      compileMs, barCount: bars.length,
       title: res.indicatorMeta?.title || opts?.name || 'Indicador L6-5',
       overlay: res.indicatorMeta?.overlay !== false,
-      inputCount, plotCount, hlineCount, tableCount, visualCount,
+      inputCount, plotCount, hlineCount, tableCount, chartVisualCount, visualCount,
       shapeCount: sig.shapeCount, labelCount: sig.labelCount, lineCount: sig.lineCount,
       boxCount: sig.boxCount, fillCount: sig.fillCount,
       buyCount: sig.buyCount, sellCount: sig.sellCount, buyIdx: sig.buyIdx, sellIdx: sig.sellIdx,
