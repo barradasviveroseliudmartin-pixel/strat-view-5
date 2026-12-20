@@ -1,15 +1,15 @@
 /* ============================================================================
  * StratView-5 — Módulo L6-5D: UI Pro Convertir & Fusionar Indicadores
- * Archivo: modules/sv5-l65-ind-ui.js | vL6-5.0
+ * Archivo: modules/sv5-l65-ind-ui.js | vL6-5.1
  * Icono 5 en #sv5-l6-factory-bar + Detector M3 + Modal Conversor & Fusionador N
  * ============================================================================ */
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-5.0', BTN_ID = 'sv5-l65-btn', MODAL_ID = 'sv5-l65-modal', STYLE_ID = 'sv5-l65-css', BANNER_ID = 'sv5-l65-ed-banner';
+  const VERSION = 'vL6-5.1', BTN_ID = 'sv5-l65-btn', MODAL_ID = 'sv5-l65-modal', STYLE_ID = 'sv5-l65-css', BANNER_ID = 'sv5-l65-ed-banner';
 
   const st = {
     tab: 'convert', showAICfg: false, busy: false, status: '',
-    srcCode: '', outCode: '', outName: '', convRes: null,
+    srcCode: '', outCode: '', outName: '', convRes: null, aiHint: '',
     selectedIds: [], weights: {}, mode: 'QUORUM', windowBars: 3, quorum: 2,
     weightThreshold: 60, cooldownBars: 2, showSubPlots: true, showSubShapes: false,
     fusionName: '', fusionRes: null, extraItems: [], dismissedBannerSig: ''
@@ -18,6 +18,15 @@
 
   const esc = (s) => String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const RT = () => global.SV5L65IndRuntime, TR = () => global.SV5L65IndTranspiler, FU = () => global.SV5L65IndFusion;
+
+  function statusColor(msg) {
+    if (!msg) return '#94a3b8';
+    if (msg.startsWith('✅') || msg.startsWith('💾') || msg.startsWith('📈')) return '#4ade80';
+    if (msg.startsWith('❌')) return '#fda4af';
+    if (msg.startsWith('⚠️')) return '#fde047';
+    if (msg.startsWith('🤖') || msg.startsWith('🔑')) return '#c4b5fd';
+    return '#38bdf8';
+  }
 
   function injectStyles() {
     if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
@@ -33,10 +42,10 @@
       `.l65-card{background:#0f172a;border:1px solid #1e293b;border-radius:9px;padding:10px;display:flex;flex-direction:column;gap:8px}` +
       `.l65-ta{width:100%;min-height:255px;resize:vertical;background:#060b14;color:#e2e8f0;border:1px solid #26354d;border-radius:7px;padding:8px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.42;box-sizing:border-box}` +
       `.l65-btn{border-radius:6px;padding:5px 9px;font-size:11.5px;font-weight:700;cursor:pointer;border:1px solid #334155;background:#1e293b;color:#e2e8f0}` +
-      `.l65-btn.pri{background:#059669;border-color:#10b981;color:#fff}.l65-btn.ai{background:#6d28d9;border-color:#a78bfa;color:#fff}.l65-btn.sky{background:#0369a1;border-color:#38bdf8;color:#fff}.l65-btn.amb{background:#b45309;border-color:#f59e0b;color:#fff}` +
+      `.l65-btn:disabled{opacity:.55;cursor:wait}.l65-btn.pri{background:#059669;border-color:#10b981;color:#fff}.l65-btn.ai{background:#6d28d9;border-color:#a78bfa;color:#fff}.l65-btn.sky{background:#0369a1;border-color:#38bdf8;color:#fff}.l65-btn.amb{background:#b45309;border-color:#f59e0b;color:#fff}` +
       `.l65-in{background:#060b14;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px 8px;font-size:12px}.l65-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.l65-sp{justify-content:space-between}` +
       `.l65-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:1px solid #1e293b;border-radius:7px;background:#0b1322;font-size:12px}.l65-item.sel{border-color:#22d3ee;background:#0c2233}` +
-      `.l65-val{padding:7px 9px;border-radius:7px;border:1px solid;font-size:11.5px}.l65-val.ok{background:#063327;border-color:#10b981;color:#a7f3d0}.l65-val.vis{background:#1e293b;border-color:#38bdf8;color:#bae6fd}.l65-val.err{background:#3f1520;border-color:#f43f5e;color:#fecdd3}`;
+      `.l65-val{padding:7px 9px;border-radius:7px;border:1px solid;font-size:11.5px;line-height:1.45}.l65-val.ok{background:#063327;border-color:#10b981;color:#a7f3d0}.l65-val.vis{background:#1e293b;border-color:#38bdf8;color:#bae6fd}.l65-val.err{background:#3f1520;border-color:#f43f5e;color:#fecdd3}.l65-val.ai{background:#1e1338;border-color:#8b5cf6;color:#ddd6fe}`;
     document.head.appendChild(el);
   }
 
@@ -93,7 +102,8 @@
     return [...base, ...st.extraItems.filter((x) => !seen.has(x.id))];
   }
 
-  function renderValidationBadge(val, warnings) {
+  function renderValidationBadge(val, warnings, aiHint) {
+    if (aiHint) return `<div class="l65-val ai">${aiHint}</div>`;
     if (!val && !(warnings && warnings.length)) return '';
     const ok = val ? val.ok : true, cls = !ok ? 'err' : (val?.health === 'READY_FULL' ? 'ok' : 'vis');
     const main = !val ? '' : (ok
@@ -103,22 +113,24 @@
     return `<div class="l65-val ${cls}">${main}${warns}</div>`;
   }
 
-  const pipeBtns = (sfx) => `<div class="l65-row"><button type="button" class="l65-btn pri" data-act="save-${sfx}">💾 Guardar</button><button type="button" class="l65-btn sky" data-act="to-m3-${sfx}">📝 Editor M3</button><button type="button" class="l65-btn" data-act="mount-${sfx}">📈 Gráfico</button><button type="button" class="l65-btn amb" data-act="go-l61-${sfx}">⚙️ L6-1</button><button type="button" class="l65-btn ai" data-act="go-l62-${sfx}">🤖 L6-2</button></div>`;
+  const pipeBtns = (sfx) => `<div class="l65-row">${sfx === 'conv' ? '<button type="button" class="l65-btn" data-act="val-out" title="Validar en Sandbox">✅ Validar</button>' : ''}<button type="button" class="l65-btn pri" data-act="save-${sfx}">💾 Guardar</button><button type="button" class="l65-btn sky" data-act="to-m3-${sfx}">📝 Editor M3</button><button type="button" class="l65-btn" data-act="mount-${sfx}">📈 Gráfico</button><button type="button" class="l65-btn amb" data-act="go-l61-${sfx}">⚙️ L6-1</button><button type="button" class="l65-btn ai" data-act="go-l62-${sfx}">🤖 L6-2</button></div>`;
 
   function renderConvertTab() {
     const det = TR()?.detectLanguage ? TR().detectLanguage(st.srcCode) : { label: 'Listo', confidence: 0 };
-    const ai = TR()?.getAIConfig ? TR().getAIConfig() : { provider: 'openai', model: 'gpt-4o-mini', apiKey: '', endpoint: '' };
-    const aiPanel = st.showAICfg ? `<div class="l65-card" style="background:#0c162b;border-color:#6d28d9"><b style="color:#c4b5fd">⚙️ Ajustes Super-Agente IA (guardado local privado)</b><div class="l65-row"><select class="l65-in" id="l65-ai-prov"><option value="openai" ${ai.provider === 'openai' ? 'selected' : ''}>OpenAI</option><option value="gemini" ${ai.provider === 'gemini' ? 'selected' : ''}>Google Gemini</option><option value="custom" ${ai.provider === 'custom' ? 'selected' : ''}>Custom / Ollama</option></select><input class="l65-in" id="l65-ai-model" value="${esc(ai.model)}" placeholder="Modelo" style="flex:1;min-width:130px"><input class="l65-in" id="l65-ai-key" type="password" value="${esc(ai.apiKey)}" placeholder="API Key (privada)" style="flex:1;min-width:140px">${ai.provider === 'custom' ? `<input class="l65-in" id="l65-ai-ep" value="${esc(ai.endpoint)}" placeholder="Endpoint URL" style="flex:1;min-width:160px">` : ''}<button type="button" class="l65-btn pri" data-act="save-ai">💾 Guardar</button></div></div>` : '';
+    const ai = TR()?.getAIConfig ? TR().getAIConfig() : { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '', endpoint: '' };
+    const provs = TR()?.AI_PROVIDERS || { gemini: { label: 'Google Gemini (Gratis)' }, groq: { label: 'Groq Cloud (Rápido/Gratis)' }, openai: { label: 'OpenAI' }, deepseek: { label: 'DeepSeek' }, custom: { label: 'Custom / Ollama' } };
+    const provOpts = Object.entries(provs).map(([k, v]) => `<option value="${k}" ${ai.provider === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
+    const aiPanel = st.showAICfg ? `<div class="l65-card" style="background:#0c162b;border-color:#8b5cf6;margin-bottom:10px"><div class="l65-row l65-sp"><b style="color:#c4b5fd">⚙️ Ajustes Super-Agente IA (guardado solo en tu navegador)</b><span style="font-size:11px;color:#94a3b8">Gratis: Google Gemini (aistudio.google.com/apikey) · Groq (console.groq.com/keys)</span></div><div class="l65-row"><select class="l65-in" id="l65-ai-prov">${provOpts}</select><input class="l65-in" id="l65-ai-model" value="${esc(ai.model)}" placeholder="Modelo" style="flex:1;min-width:140px"><input class="l65-in" id="l65-ai-key" type="password" value="${esc(ai.apiKey)}" placeholder="Pega aquí tu API Key..." style="flex:1;min-width:160px">${ai.provider === 'custom' ? `<input class="l65-in" id="l65-ai-ep" value="${esc(ai.endpoint)}" placeholder="Endpoint URL" style="flex:1;min-width:170px">` : ''}<button type="button" class="l65-btn pri" data-act="save-ai">💾 Guardar</button></div></div>` : '';
     return `${aiPanel}<div class="l65-grid">
       <div class="l65-card">
         <div class="l65-row l65-sp"><b>1. Pega tu Indicador (Pine / MQL5 / Python / JS)</b><span style="font-size:11px;color:#38bdf8">${esc(det.label)}${det.confidence ? ` (${det.confidence}%)` : ''}</span></div>
         <textarea class="l65-ta" id="l65-src" placeholder="// Pega aquí cualquier indicador de TradingView Pine Script, MQL5, Python o JS...">${esc(st.srcCode)}</textarea>
-        <div class="l65-row"><button type="button" class="l65-btn pri" data-act="conv-local" ${st.busy ? 'disabled' : ''}>⚡ Convertir Local (0ms)</button><button type="button" class="l65-btn ai" data-act="conv-ai" ${st.busy ? 'disabled' : ''}>🤖 Super-Agente IA</button><button type="button" class="l65-btn" data-act="copy-prompt">📋 Prompt IA</button><button type="button" class="l65-btn" data-act="pull-m3">📥 Editor M3</button><button type="button" class="l65-btn" data-act="toggle-ai">⚙️ IA</button></div>
+        <div class="l65-row"><button type="button" class="l65-btn pri" data-act="conv-local" ${st.busy ? 'disabled' : ''}>⚡ Convertir Local (0ms)</button><button type="button" class="l65-btn ai" data-act="conv-ai" ${st.busy ? 'disabled' : ''}>${st.busy ? '⏳ IA Trabajando...' : '🤖 Super-Agente IA'}</button><button type="button" class="l65-btn" data-act="copy-prompt">📋 Prompt IA</button><button type="button" class="l65-btn" data-act="pull-m3">📥 Editor M3</button><button type="button" class="l65-btn" data-act="toggle-ai">⚙️ IA ${ai.apiKey ? '✓' : ''}</button></div>
       </div>
       <div class="l65-card">
         <div class="l65-row l65-sp"><b>2. Nativo StratView-5 (L6-1 & L6-2)</b><input class="l65-in" id="l65-out-name" value="${esc(st.outName)}" placeholder="Nombre indicador..." style="width:195px"></div>
-        <textarea class="l65-ta" id="l65-out" placeholder="Código nativo validado 0-errores...">${esc(st.outCode)}</textarea>
-        ${renderValidationBadge(st.convRes?.validation, st.convRes?.warnings)}${pipeBtns('conv')}
+        <textarea class="l65-ta" id="l65-out" placeholder="Código nativo validado 0-errores (o pega aquí el resultado de Prompt IA y pulsa ✅ Validar)...">${esc(st.outCode)}</textarea>
+        ${renderValidationBadge(st.convRes?.validation, st.convRes?.warnings, st.aiHint)}${pipeBtns('conv')}
       </div>
     </div>`;
   }
@@ -151,7 +163,8 @@
 
   function renderModal() {
     if (!_modal) return;
-    _modal.innerHTML = `<div class="l65-box"><div class="l65-hd"><div><b style="font-size:14px">⚗️ Convertir & Fusionar Indicadores Pro <span style="color:#2dd4bf;font-size:11px">${VERSION}</span></b><div style="font-size:11px;color:#94a3b8">${esc(st.status || 'Pine v4–v6 / MQL5 / Python → Nativo StratView-5 · Fusión N sin límites · L6-1 & L6-2')}</div></div><button type="button" class="l65-btn" data-act="close">✕ Cerrar</button></div><div class="l65-tabs"><button type="button" class="l65-tab ${st.tab === 'convert' ? 'act' : ''}" data-tab="convert">⚡ 1. Conversor Universal + IA</button><button type="button" class="l65-tab ${st.tab === 'fusion' ? 'act' : ''}" data-tab="fusion">🧬 2. Fusionador Infinito (N Indicadores)</button></div><div class="l65-bd">${st.tab === 'convert' ? renderConvertTab() : renderFusionTab()}</div></div>`;
+    const msg = st.status || 'Pine v4–v6 / MQL5 / Python → Nativo StratView-5 · Fusión N sin límites · L6-1 & L6-2';
+    _modal.innerHTML = `<div class="l65-box"><div class="l65-hd"><div><b style="font-size:14px">⚗️ Convertir & Fusionar Indicadores Pro <span style="color:#2dd4bf;font-size:11px">${VERSION}</span></b><div style="font-size:12px;font-weight:600;color:${statusColor(st.status)}">${esc(msg)}</div></div><button type="button" class="l65-btn" data-act="close">✕ Cerrar</button></div><div class="l65-tabs"><button type="button" class="l65-tab ${st.tab === 'convert' ? 'act' : ''}" data-tab="convert">⚡ 1. Conversor Universal + IA</button><button type="button" class="l65-tab ${st.tab === 'fusion' ? 'act' : ''}" data-tab="fusion">🧬 2. Fusionador Infinito (N Indicadores)</button></div><div class="l65-bd">${st.tab === 'convert' ? renderConvertTab() : renderFusionTab()}</div></div>`;
   }
 
   function sendToPipeline(code, name, next) {
@@ -174,21 +187,54 @@
       const act = el.dataset.act; if (!act) return;
       if (act === 'close') return closeModal();
       if (act === 'toggle-ai') { st.showAICfg = !st.showAICfg; return renderModal(); }
-      if (act === 'save-ai') { TR()?.setAIConfig({ provider: _modal.querySelector('#l65-ai-prov')?.value, model: _modal.querySelector('#l65-ai-model')?.value, apiKey: _modal.querySelector('#l65-ai-key')?.value, endpoint: _modal.querySelector('#l65-ai-ep')?.value || '' }); st.status = '✅ Ajustes IA guardados localmente.'; st.showAICfg = false; return renderModal(); }
-      if (act === 'pull-m3') { st.srcCode = document.getElementById('stratscript-editor')?.value || ''; st.status = '📥 Código traído desde Editor M3.'; return renderModal(); }
-      if (act === 'copy-prompt') { try { await navigator.clipboard.writeText(TR()?.buildAIPromptForClipboard(st.srcCode) || ''); st.status = '📋 Prompt Maestro copiado al portapapeles.'; } catch (_) { st.status = '⚠️ No se pudo copiar.'; } return renderModal(); }
+      if (act === 'save-ai') {
+        TR()?.setAIConfig({ provider: _modal.querySelector('#l65-ai-prov')?.value, model: _modal.querySelector('#l65-ai-model')?.value, apiKey: _modal.querySelector('#l65-ai-key')?.value, endpoint: _modal.querySelector('#l65-ai-ep')?.value || '' });
+        st.aiHint = ''; st.status = '✅ Ajustes IA guardados localmente. Ya puedes pulsar 🤖 Super-Agente IA.'; st.showAICfg = false; return renderModal();
+      }
+      if (act === 'pull-m3') { st.srcCode = document.getElementById('stratscript-editor')?.value || ''; st.aiHint = ''; st.status = '📥 Código traído desde Editor M3.'; return renderModal(); }
+      if (act === 'copy-prompt') {
+        try { await navigator.clipboard.writeText(TR()?.buildAIPromptForClipboard(st.srcCode) || ''); st.status = '✅ Prompt Maestro copiado. Pégalo en tu IA y trae el JS al cuadro derecho → pulsa ✅ Validar.'; }
+        catch (_) { st.status = '⚠️ No se pudo copiar al portapapeles.'; }
+        return renderModal();
+      }
+      if (act === 'val-out') {
+        st.aiHint = '';
+        if (!st.outCode.trim()) { st.status = '⚠️ El cuadro derecho está vacío.'; return renderModal(); }
+        const val = RT()?.validateIndicator ? RT().validateIndicator(st.outCode, { name: st.outName || 'Indicador L6-5' }) : null;
+        st.convRes = { ok: !!val?.ok, code: st.outCode, validation: val, warnings: [] };
+        if (val?.title && !st.outName) st.outName = val.title;
+        st.status = val?.ok ? `✅ Código validado en Sandbox (${val.plotsCount} plots · ${val.buyCount}▲/${val.sellCount}▼).` : `❌ Error (${val?.stage || 'sandbox'}): ${val?.error || 'Revisa código.'}`;
+        return renderModal();
+      }
       if (act === 'conv-local') {
+        st.aiHint = '';
         const res = TR()?.convertLocal(st.srcCode, { name: st.outName }); st.convRes = res;
         if (res?.code) { st.outCode = res.code; if (!st.outName) st.outName = res.title || 'Indicador L6-5'; }
-        st.status = res?.ok ? `✅ Convertido en 0 ms (${res.detected?.label}) y validado.` : `⚠️ ${res?.error || 'Revisa Sandbox.'}`; return renderModal();
+        st.status = res?.ok ? `✅ Convertido en 0 ms (${res.detected?.label}) y validado en Sandbox.` : `❌ ${res?.error || res?.validation?.error || 'Revisa Sandbox.'}`;
+        return renderModal();
       }
       if (act === 'conv-ai') {
-        st.busy = true; st.status = '🤖 Super-Agente IA trabajando...'; renderModal();
+        if (!st.srcCode.trim()) { st.status = '⚠️ Pega primero el indicador en el cuadro izquierdo.'; return renderModal(); }
+        const cfg = TR()?.getAIConfig ? TR().getAIConfig() : { provider: 'gemini', apiKey: '' };
+        if (!String(cfg.apiKey || '').trim() && cfg.provider !== 'custom') {
+          st.showAICfg = true;
+          st.status = '🔑 Falta tu API Key para Super-Agente IA (panel abierto arriba) o usa 📋 Prompt IA gratis.';
+          st.aiHint = '<b>🤖 Super-Agente IA necesita 1 paso (solo la primera vez):</b><br>• <b>Opción 1 (1-clic automático):</b> Pega tu API Key gratuita de <b>Google Gemini</b> o <b>Groq</b> en el panel morado de arriba y pulsa <b>💾 Guardar</b>.<br>• <b>Opción 2 (100% gratis sin API Key):</b> Pulsa <b>📋 Prompt IA</b>, pégalo en tu chat IA, pega el JS devuelto aquí arriba y pulsa <b>✅ Validar</b>.';
+          renderModal();
+          setTimeout(() => _modal.querySelector('#l65-ai-key')?.focus(), 40);
+          return;
+        }
+        st.busy = true; st.aiHint = ''; st.status = `🤖 Super-Agente IA (${cfg.provider}) trabajando...`; renderModal();
         try {
           const res = await TR()?.convertWithAI(st.srcCode, { name: st.outName, onProgress: (m) => { st.status = m; renderModal(); } });
           st.convRes = res; if (res?.code) { st.outCode = res.code; if (!st.outName) st.outName = res.title || 'Indicador IA L6-5'; }
           st.status = res?.ok ? `✅ Super-Agente IA completó en ${res.attempts} intento(s) con 0 errores.` : `⚠️ ${res?.error || 'Falló validación.'}`;
-        } catch (e) { st.status = `❌ ${e?.message || e}`; } finally { st.busy = false; renderModal(); } return;
+        } catch (e) {
+          if (e?.code === 'NO_API_KEY') st.showAICfg = true;
+          st.convRes = { ok: false, validation: { ok: false, stage: 'Super-Agente IA', error: e?.message || String(e) }, warnings: [] };
+          st.status = `❌ ${e?.message || e}`;
+        } finally { st.busy = false; renderModal(); }
+        return;
       }
       if (act === 'save-conv' || act === 'save-fus') {
         const isF = act === 'save-fus', code = isF ? st.fusionRes?.code : st.outCode, name = isF ? (st.fusionName || st.fusionRes?.name || 'Fusión L6-5') : (st.outName || 'Indicador L6-5');
@@ -227,8 +273,15 @@
       const t = ev.target;
       if (t.id === 'l65-fmode') { st.mode = t.value; renderModal(); }
       else if (t.id === 'l65-fplots') st.showSubPlots = t.checked; else if (t.id === 'l65-fshapes') st.showSubShapes = t.checked;
-      else if (t.id === 'l65-ai-prov') { TR()?.setAIConfig({ provider: t.value }); renderModal(); }
-      else if (t.dataset?.fsel) { const id = t.dataset.fsel; st.selectedIds = t.checked ? (st.selectedIds.includes(id) ? st.selectedIds : [...st.selectedIds, id]) : st.selectedIds.filter((x) => x !== id); renderModal(); }
+      else if (t.id === 'l65-ai-prov') {
+        const p = TR()?.AI_PROVIDERS?.[t.value] || {};
+        TR()?.setAIConfig({ provider: t.value, model: p.model || '', endpoint: p.endpoint || '' });
+        renderModal();
+      } else if (t.dataset?.fsel) {
+        const id = t.dataset.fsel;
+        st.selectedIds = t.checked ? (st.selectedIds.includes(id) ? st.selectedIds : [...st.selectedIds, id]) : st.selectedIds.filter((x) => x !== id);
+        renderModal();
+      }
     });
   }
 
