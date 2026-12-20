@@ -1,10 +1,10 @@
 /* ============================================================================
  * StratView-5 — Módulo L6-5B: Detector + Transpilador Universal + Super-Agente IA
- * Archivo: modules/sv5-l65-ind-transpiler.js | vL6-5.1
+ * Archivo: modules/sv5-l65-ind-transpiler.js | vL6-5.2
  * ============================================================================ */
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-5.1', AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
+  const VERSION = 'vL6-5.2', AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
   const PCOL = { green:'#10b981', lime:'#22c55e', teal:'#14b8a6', red:'#f43f5e', maroon:'#be123c', blue:'#38bdf8', aqua:'#06b6d4', navy:'#1d4ed8', orange:'#f59e0b', yellow:'#eab308', purple:'#a855f7', fuchsia:'#d946ef', white:'#f8fafc', silver:'#cbd5e1', gray:'#94a3b8', black:'#0f172a' };
   const AI_PROVIDERS = {
     gemini:   { label: 'Google Gemini (Gratis)', model: 'gemini-2.5-flash', endpoint: '' },
@@ -93,7 +93,7 @@
   function rescuePine(raw, dec, decls, plots, shapes, warns) {
     const ens = (t, id, d, lb) => { if (!dec.has(id)) { decls.push(`const ${id} = input.${t}(${d}, ${JSON.stringify(lb)});`); dec.add(id); } return id; };
     let built = false;
-    if (/twin\s*range|smoothrng|rngfilt/i.test(raw)) {
+    if (/twin\s*range|smoothrng|rngfilt|\btrf\b|source_trf|long_trf/i.test(raw)) {
       const p1 = dec.has('per1') ? 'per1' : ens('int', 'trfPer1', 27, 'TRF Fast'), m1 = dec.has('mult1') ? 'mult1' : ens('float', 'trfMult1', 1.6, 'TRF Mult1');
       const p2 = dec.has('per2') ? 'per2' : ens('int', 'trfPer2', 55, 'TRF Slow'), m2 = dec.has('mult2') ? 'mult2' : ens('float', 'trfMult2', 2.0, 'TRF Mult2');
       const src = dec.has('source_trf') ? 'source_trf' : 'close';
@@ -141,7 +141,7 @@
       if (/^(?:import|export|type|method|switch|for|while|if|else)\b/.test(line) || /^[a-zA-Z_]\w*\s*\([^)]*\)\s*=>/.test(line)) { skipped++; skipInd = ind; if (oP > cP) pDepth = oP - cP; continue; }
       if (ind > 0 || oP > cP) { skipped++; if (oP > cP) pDepth = oP - cP; continue; }
 
-      const tup = line.match(/^\[\s*([^\]]+)\s*\]\s*=\s*(.+)$/);
+      const tup = !opts?.forceRescue && line.match(/^\[\s*([^\]]+)\s*\]\s*=\s*(.+)$/);
       if (tup) {
         const vars = tup[1].split(',').map((v, k) => sanId(v.trim(), li * 10 + k)), rhs = tup[2].trim(), tmp = `_tup_${li}`;
         const mM = rhs.match(/(?:ta\.)?macd\s*\(([^)]+)\)/), mB = rhs.match(/(?:ta\.)?bb\s*\(([^)]+)\)/), mS = rhs.match(/(?:ta\.)?supertrend\s*\(([^)]+)\)/), mD = rhs.match(/(?:ta\.)?dmi\s*\(([^)]+)\)/);
@@ -167,6 +167,7 @@
         continue;
       }
 
+      if (opts?.forceRescue) continue;
       const hlM = line.match(/^hline\s*\(([^)]+)\)/);
       if (hlM) { const p = splitArgs(hlM[1]), v = parseFloat(p[0]); if (Number.isFinite(v)) hlines.push(`plotHLine(${v}, { title: ${p[1] && /^['"]/.test(p[1]) ? p[1] : JSON.stringify('Nivel ' + v)}, color: 'rgba(148,163,184,0.45)', lineStyle: 'dashed' });`); continue; }
 
@@ -247,8 +248,12 @@
       const val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(rawCode, opts) : null;
       return { ok: !val || val.ok, alreadyNative: true, detected: det, code: String(rawCode).trim(), title: val?.title || opts?.name || 'Indicador Nativo', warnings: ['Ya está en formato nativo de StratView-5.'], validation: val };
     }
-    const res = det.lang === 'pine' ? transpilePineToSV5(rawCode, opts) : transpileMQLorPythonToSV5(rawCode, det.lang, opts);
-    const val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(res.code, { name: res.title, bars: opts?.bars }) : null;
+    let res = det.lang === 'pine' ? transpilePineToSV5(rawCode, opts) : transpileMQLorPythonToSV5(rawCode, det.lang, opts);
+    let val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(res.code, { name: res.title, bars: opts?.bars }) : null;
+    if (det.lang === 'pine' && val && (!val.ok || val.health === 'EMPTY_OUTPUT' || (val.plotsCount === 0 && val.buyCount === 0 && val.sellCount === 0))) {
+      res = transpilePineToSV5(rawCode, Object.assign({}, opts, { forceRescue: true }));
+      val = global.SV5L65IndRuntime.validateIndicator(res.code, { name: res.title, bars: opts?.bars });
+    }
     return { ok: !val || val.ok, detected: det, ...res, validation: val };
   }
 

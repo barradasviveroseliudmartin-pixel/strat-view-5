@@ -1,11 +1,11 @@
 /* ============================================================================
  * StratView-5 — Módulo L6-5D: UI Pro Convertir & Fusionar Indicadores
- * Archivo: modules/sv5-l65-ind-ui.js | vL6-5.1
+ * Archivo: modules/sv5-l65-ind-ui.js | vL6-5.2
  * Icono 5 en #sv5-l6-factory-bar + Detector M3 + Modal Conversor & Fusionador N
  * ============================================================================ */
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-5.1', BTN_ID = 'sv5-l65-btn', MODAL_ID = 'sv5-l65-modal', STYLE_ID = 'sv5-l65-css', BANNER_ID = 'sv5-l65-ed-banner';
+  const VERSION = 'vL6-5.2', BTN_ID = 'sv5-l65-btn', MODAL_ID = 'sv5-l65-modal', STYLE_ID = 'sv5-l65-css', BANNER_ID = 'sv5-l65-ed-banner';
 
   const st = {
     tab: 'convert', showAICfg: false, busy: false, status: '',
@@ -120,7 +120,7 @@
     const ai = TR()?.getAIConfig ? TR().getAIConfig() : { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '', endpoint: '' };
     const provs = TR()?.AI_PROVIDERS || { gemini: { label: 'Google Gemini (Gratis)' }, groq: { label: 'Groq Cloud (Rápido/Gratis)' }, openai: { label: 'OpenAI' }, deepseek: { label: 'DeepSeek' }, custom: { label: 'Custom / Ollama' } };
     const provOpts = Object.entries(provs).map(([k, v]) => `<option value="${k}" ${ai.provider === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
-    const aiPanel = st.showAICfg ? `<div class="l65-card" style="background:#0c162b;border-color:#8b5cf6;margin-bottom:10px"><div class="l65-row l65-sp"><b style="color:#c4b5fd">⚙️ Ajustes Super-Agente IA (guardado solo en tu navegador)</b><span style="font-size:11px;color:#94a3b8">Gratis: Google Gemini (aistudio.google.com/apikey) · Groq (console.groq.com/keys)</span></div><div class="l65-row"><select class="l65-in" id="l65-ai-prov">${provOpts}</select><input class="l65-in" id="l65-ai-model" value="${esc(ai.model)}" placeholder="Modelo" style="flex:1;min-width:140px"><input class="l65-in" id="l65-ai-key" type="password" value="${esc(ai.apiKey)}" placeholder="Pega aquí tu API Key..." style="flex:1;min-width:160px">${ai.provider === 'custom' ? `<input class="l65-in" id="l65-ai-ep" value="${esc(ai.endpoint)}" placeholder="Endpoint URL" style="flex:1;min-width:170px">` : ''}<button type="button" class="l65-btn pri" data-act="save-ai">💾 Guardar</button></div></div>` : '';
+    const aiPanel = st.showAICfg ? `<div class="l65-card" style="background:#0c162b;border-color:#8b5cf6;margin-bottom:10px"><div class="l65-row l65-sp"><b style="color:#c4b5fd">⚙️ Ajustes Super-Agente IA (guardado solo en tu navegador)</b><span style="font-size:11px;color:#94a3b8">Gratis: Google Gemini (aistudio.google.com/apikey) · Groq (console.groq.com/keys)</span></div><div class="l65-row"><select class="l65-in" id="l65-ai-prov">${provOpts}</select><input class="l65-in" id="l65-ai-model" value="${esc(ai.model)}" placeholder="Modelo" style="flex:1;min-width:140px"><input class="l65-in" id="l65-ai-key" name="sv5_l65_apikey_nofill" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" value="${esc(ai.apiKey)}" placeholder="Pega aquí tu API Key..." style="flex:1;min-width:160px;-webkit-text-security:disc">${ai.provider === 'custom' ? `<input class="l65-in" id="l65-ai-ep" value="${esc(ai.endpoint)}" placeholder="Endpoint URL" style="flex:1;min-width:170px">` : ''}<button type="button" class="l65-btn pri" data-act="save-ai">💾 Guardar</button></div></div>` : '';
     return `${aiPanel}<div class="l65-grid">
       <div class="l65-card">
         <div class="l65-row l65-sp"><b>1. Pega tu Indicador (Pine / MQL5 / Python / JS)</b><span style="font-size:11px;color:#38bdf8">${esc(det.label)}${det.confidence ? ` (${det.confidence}%)` : ''}</span></div>
@@ -237,8 +237,22 @@
         return;
       }
       if (act === 'save-conv' || act === 'save-fus') {
-        const isF = act === 'save-fus', code = isF ? st.fusionRes?.code : st.outCode, name = isF ? (st.fusionName || st.fusionRes?.name || 'Fusión L6-5') : (st.outName || 'Indicador L6-5');
-        const sv = await RT()?.saveIndicatorToLibrary(name, code);
+        const isF = act === 'save-fus', code = String((isF ? st.fusionRes?.code : st.outCode) || '').trim();
+        const name = String((isF ? (st.fusionName || st.fusionRes?.name || 'Fusión L6-5') : (st.outName || 'Indicador L6-5'))).trim().slice(0, 80) || 'Indicador L6-5';
+        if (!code) { st.status = '⚠️ Código vacío.'; return renderModal(); }
+        let savedToFolder = false;
+        const sf = global.SV5ScriptFolders;
+        if (sf && typeof sf.saveItem === 'function') {
+          try {
+            const cur = (typeof sf.getItems === 'function' ? sf.getItems('indicators') : []) || [];
+            const ex = cur.find((x) => x && x.name === name);
+            const now = Date.now(), rec = { id: ex?.id || ('l65_ind_' + now + '_' + Math.random().toString(36).slice(2, 6)), name, code, folder: 'indicators', lines: code.split('\n').length, size: code.length, createdAt: ex?.createdAt || now, updatedAt: now };
+            await sf.saveItem('indicators', rec);
+            if (typeof sf.refreshAll === 'function') await sf.refreshAll();
+            savedToFolder = true;
+          } catch (_) {}
+        }
+        const sv = savedToFolder ? { ok: true, name, savedToFolder: true } : await RT()?.saveIndicatorToLibrary(name, code);
         st.status = sv?.ok ? `💾 Guardado "${sv.name}" (${sv.savedToFolder ? 'Carpeta Indicadores' : 'Biblioteca L6-5'}).` : `❌ ${sv?.error || 'Error.'}`; return renderModal();
       }
       const mPipe = act.match(/^(to-m3|mount|go-l61|go-l62)-(conv|fus)$/);
