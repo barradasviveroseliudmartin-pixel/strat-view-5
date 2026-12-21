@@ -1,16 +1,16 @@
 /* ============================================================================
  * STRATVIEW-5 — MÓDULO L6-5.2: DETECTOR, TRANSPILADOR FIEL & SUPER-AGENTE IA 1:1
  * Archivo: modules/sv5-l65-ind-transpiler.js
- * Versión: vL6-5.5 (Gemini 3.8 Flash + thinking MEDIUM + auto-unwrap + fallback 3.5-flash-lite)
+ * Versión: vL6-5.6 (Cascada anti-503 Gemini 3.8 Flash -> 3.5 Flash Lite -> 4 Hydrogen + auto-unwrap)
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.5';
+  const VERSION = 'vL6-5.6';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
 
   const PROVIDERS = {
-    gemini: { name: 'Google Gemini (Gratis)', defaultModel: 'gemini-3.8-flash', fallbackModel: 'gemini-3.5-flash-lite', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', maxTokens: 16384 },
+    gemini: { name: 'Google Gemini (Gratis)', defaultModel: 'gemini-3.8-flash', fallbackModels: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'], endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', maxTokens: 16384 },
     groq: { name: 'Groq Llama 3.3 (Gratis)', defaultModel: 'llama-3.3-70b-versatile', endpoint: 'https://api.groq.com/openai/v1/chat/completions', maxTokens: 8192 },
     openai: { name: 'OpenAI (GPT-4.1 / GPT-4o)', defaultModel: 'gpt-4.1-mini', endpoint: 'https://api.openai.com/v1/chat/completions', maxTokens: 12000 },
     deepseek: { name: 'DeepSeek Coder / Chat', defaultModel: 'deepseek-chat', endpoint: 'https://api.deepseek.com/v1/chat/completions', maxTokens: 8192 },
@@ -219,14 +219,18 @@
     ].join('\n');
   }
 
-  async function callGeminiModel(apiKey, model, maxTokens, promptText) {
+  async function callGeminiModel(apiKey, model, maxTokens, promptText, skipThinking) {
     const url = PROVIDERS.gemini.endpoint.replace('{model}', encodeURIComponent(model)) + `?key=${encodeURIComponent(apiKey)}`;
     const genCfg = { maxOutputTokens: maxTokens };
-    if (/gemini-[34]/i.test(model)) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
+    if (!skipThinking && /gemini-[34]/i.test(model)) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
     if (!/3\.5-flash-lite/i.test(model)) genCfg.temperature = 0.1;
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: promptText }] }], generationConfig: genCfg }) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) { const err = new Error(data?.error?.message || `Gemini HTTP ${res.status}`); err.status = res.status; throw err; }
+    if (!res.ok) {
+      const msg = data?.error?.message || `Gemini HTTP ${res.status}`;
+      if (!skipThinking && res.status === 400 && /thinking/i.test(msg)) return callGeminiModel(apiKey, model, maxTokens, promptText, true);
+      const err = new Error(msg); err.status = res.status; throw err;
+    }
     return stripCodeFences(data?.candidates?.[0]?.content?.parts?.filter((x) => !x.thought).map((x) => x.text || '').join('\n') || '');
   }
 
@@ -236,15 +240,22 @@
     const apiKey = String(cfg.apiKey || '').trim();
     if (!apiKey && cfg.provider !== 'custom') throw new Error('Falta tu API Key. Configúrala en ⚙️ IA.');
     if (cfg.provider === 'gemini') {
-      try { return await callGeminiModel(apiKey, model, p.maxTokens, promptText); }
-      catch (err) {
-        if (p.fallbackModel && model !== p.fallbackModel && (err.status === 404 || err.status === 403 || err.status === 429 || /not found|no longer available|quota/i.test(err.message))) {
-          if (typeof notify === 'function') notify(`⚡ Cambiando automáticamente a ${p.fallbackModel}...`);
-          cfg.model = p.fallbackModel;
-          return await callGeminiModel(apiKey, p.fallbackModel, p.maxTokens, promptText);
+      const chain = [model].concat((p.fallbackModels || []).filter((m) => m !== model));
+      let lastErr = null;
+      for (let i = 0; i < chain.length; i++) {
+        const m = chain[i];
+        try {
+          if (i > 0 && typeof notify === 'function') notify(`⚡ ${chain[i - 1]} saturado/no disp. → probando ${m}...`);
+          const out = await callGeminiModel(apiKey, m, p.maxTokens, promptText, false);
+          cfg.model = m;
+          return out;
+        } catch (err) {
+          lastErr = err;
+          const retryable = [403, 404, 429, 500, 502, 503, 504].includes(err.status) || /high demand|overloaded|unavailable|not found|no longer available|quota|rate/i.test(err.message);
+          if (!retryable) throw err;
         }
-        throw err;
       }
+      throw lastErr || new Error('Todos los modelos Gemini están saturados en este momento. Intenta en 30s o usa Groq gratis.');
     }
     const endpoint = cfg.provider === 'custom' && cfg.customUrl ? cfg.customUrl : p.endpoint;
     const headers = { 'Content-Type': 'application/json' };
