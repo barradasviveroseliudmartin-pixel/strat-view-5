@@ -1,12 +1,12 @@
 /* ============================================================================
  * STRATVIEW-5 — MÓDULO L6-5.2: DETECTOR, TRANSPILADOR FIEL & SUPER-AGENTE IA 1:1
  * Archivo: modules/sv5-l65-ind-transpiler.js
- * Versión: vL6-5.6 (Cascada anti-503 Gemini 3.8 Flash -> 3.5 Flash Lite -> 4 Hydrogen + auto-unwrap)
+ * Versión: vL6-5.7 (Auditoría de Paridad Visual 1:1 label/line/box/table + anti-resumen + cascada 503)
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.6';
+  const VERSION = 'vL6-5.7';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
 
   const PROVIDERS = {
@@ -212,7 +212,7 @@
       `2. NaN NO ES null: comprueba SIEMPRE con Number.isFinite(ph[i]), NUNCA con ph[i] !== null.`,
       `3. plotTable EXIGE ARRAY 2D de filas: [[celda1, celda2], ...]. NUNCA [{label, value}].`,
       `4. plotBg EXIGE 1 solo array de longitud len al final (NUNCA dentro del for).`,
-      `5. Emite realmente los plotLabel/plotLine/plotBox/plot del indicador original (últimas 180 estructuras + zonas Auto Fib activas). Responde SOLO con código JS limpio sin \`\`\`.`,
+      `5. PROHIBIDO RESUMIR O RECORTAR: si el Pine tiene múltiples bloques (ej. HH/HL/LH/LL + S/R, TRF, Auto Fib con cajas/niveles 0%-100%, SMC CHoCH/BMS/SMS y tabla), DEBES traducir TODOS los bloques completos y emitir plotLabel, plotLine, plotBox y plotTable reales (mínimo últimas 150 estructuras + zonas Fib activas). Responde SOLO con código JS limpio sin \`\`\`.`,
       ``,
       `=== CÓDIGO ORIGINAL A CONVERTIR 1:1 ===`,
       String(rawCode || '').trim()
@@ -266,7 +266,7 @@
     return stripCodeFences(data?.choices?.[0]?.message?.content || '');
   }
 
-  function needsRepair(val, code) {
+  function needsRepair(val, code, rawSrc) {
     if (!val) return null;
     if (!val.ok) return `Error en Sandbox (${val.stage}): ${val.error}`;
     if (val.chartVisualCount === 0) {
@@ -274,6 +274,12 @@
       return 'Compiló pero dibujó 0 elementos en el gráfico (0 plots, 0 líneas, 0 etiquetas, 0 cajas). Revisa Number.isFinite(ph[i]) en vez de !== null, sin wrapper de función, y emite plotLabel/plotLine/plotBox/plot reales.';
     }
     if (val.slowLoop) return `Código lento (${val.compileMs.toFixed(0)}ms${val.hasNestedSeriesCall ? ' — pivothigh/ema/sma(...)[i] DENTRO de un for' : ''}). Saca todas las llamadas de serie FUERA del bucle for.`;
+    const src = String(rawSrc || ''), missing = [];
+    if (/\blabel\.new\s*\(/.test(src) && !val.labelCount) missing.push('etiquetas plotLabel (el Pine original usa label.new para HH/HL/LH/LL/CHoCH/BMS/SMS/niveles)');
+    if (/\bline\.new\s*\(/.test(src) && !val.lineCount) missing.push('líneas plotLine (el Pine original usa line.new para S/R, CHoCH/BMS/SMS o Auto Fib)');
+    if (/\bbox\.new\s*\(/.test(src) && !val.boxCount && !val.fillCount) missing.push('cajas/zonas plotBox (el Pine original usa box.new para zonas Fib o Premium/Discount)');
+    if (/\btable\.new\s*\(/.test(src) && !val.tableCount) missing.push('tabla plotTable en formato array 2D');
+    if (missing.length) return `Conversión incompleta — omitiste elementos gráficos del Pine original: ${missing.join('; ')}. Implementa TODOS los módulos del Pine original y emite realmente esos dibujos en el gráfico.`;
     return null;
   }
 
@@ -288,7 +294,7 @@
       let code = await callLLM(cfg, buildMasterPrompt(src, det.label), notify);
       if (!code) return { ok: false, error: 'La IA devolvió una respuesta vacía.' };
       let val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(code, { name: title }) : null;
-      let repairs = 0, issue = needsRepair(val, code);
+      let repairs = 0, issue = needsRepair(val, code, src);
       while (issue && repairs < 2) {
         repairs++;
         notify(`🔧 Auto-reparando intento ${repairs}/2 (${issue.slice(0, 72)})...`);
@@ -303,11 +309,14 @@
           `4. Emite realmente los plotLabel / plotLine / plotBox / plot del indicador original.`,
           `Devuelve ÚNICAMENTE el código JavaScript corregido completo (sin markdown).`,
           ``,
-          `=== CÓDIGO A CORREGIR ===`,
-          code
+          `=== CÓDIGO ACTUAL INCOMPLETO/CON FALLO ===`,
+          code,
+          ``,
+          `=== PINE ORIGINAL DE REFERENCIA (NO OMITIR NINGÚN MÓDULO) ===`,
+          src.slice(0, 14000)
         ].join('\n');
         const fixed = await callLLM(cfg, fixPrompt, notify);
-        if (fixed) { code = fixed; val = global.SV5L65IndRuntime.validateIndicator(code, { name: title }); issue = needsRepair(val, code); }
+        if (fixed) { code = fixed; val = global.SV5L65IndRuntime.validateIndicator(code, { name: title }); issue = needsRepair(val, code, src); }
         else break;
       }
       return { ok: !val || val.ok, mode: 'ai', lang: det, title, code, validation: val, repairs, usedModel: cfg.model, error: val && !val.ok ? val.error : null };

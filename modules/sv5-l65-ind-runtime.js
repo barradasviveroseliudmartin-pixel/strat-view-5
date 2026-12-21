@@ -1,21 +1,23 @@
 /* ============================================================================
  * STRATVIEW-5 — MÓDULO L6-5.1: RUNTIME EXTENDIDO, SANDBOX & CARPETA INDICADORES
  * Archivo: modules/sv5-l65-ind-runtime.js
- * Versión: vL6-5.4 (Validador 2D plotTable + anti-O(N^2) + conteo visual gráfico 1:1)
+ * Versión: vL6-5.5 (Dataset más largo en Sandbox 2500 velas + validador 2D plotTable + paridad 1:1)
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.4';
+  const VERSION = 'vL6-5.5';
   const CUSTOM_LIB_KEY = 'sv5_l65_custom_indicators_v1';
 
   function getBars(maxBars) {
-    let raw = null;
-    try { if (typeof originalFullCandles !== 'undefined' && Array.isArray(originalFullCandles) && originalFullCandles.length) raw = originalFullCandles; } catch (_) {}
-    if (!raw) { try { if (typeof rawMT5Candles !== 'undefined' && Array.isArray(rawMT5Candles) && rawMT5Candles.length) raw = rawMT5Candles; } catch (_) {} }
-    if (!raw) { try { if (typeof allCandles !== 'undefined' && Array.isArray(allCandles) && allCandles.length) raw = allCandles; } catch (_) {} }
-    if (!raw && global.SV5M3IndConfigParams?.getBacktestCandles) { try { raw = global.SV5M3IndConfigParams.getBacktestCandles(); } catch (_) {} }
-    if (!Array.isArray(raw) || !raw.length) return [];
+    const cands = [];
+    try { if (typeof rawMT5Candles !== 'undefined' && Array.isArray(rawMT5Candles) && rawMT5Candles.length) cands.push(rawMT5Candles); } catch (_) {}
+    try { if (typeof originalFullCandles !== 'undefined' && Array.isArray(originalFullCandles) && originalFullCandles.length) cands.push(originalFullCandles); } catch (_) {}
+    try { if (typeof allCandles !== 'undefined' && Array.isArray(allCandles) && allCandles.length) cands.push(allCandles); } catch (_) {}
+    try { const b = global.SV5M3IndConfigParams?.getBacktestCandles?.(); if (Array.isArray(b) && b.length) cands.push(b); } catch (_) {}
+    if (!cands.length) return [];
+    cands.sort((a, b) => b.length - a.length);
+    const raw = cands[0];
     const cap = Number(maxBars) > 0 ? Math.min(raw.length, Number(maxBars)) : raw.length;
     return cap < raw.length ? raw.slice(raw.length - cap) : raw;
   }
