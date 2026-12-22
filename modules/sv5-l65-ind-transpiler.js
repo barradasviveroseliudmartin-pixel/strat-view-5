@@ -1,15 +1,15 @@
 /* ============================================================================
- * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.9)
- * - Paridad Visual 1:1 TradingView exacta con SV5IndicatorEngine
+ * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.10)
+ * - Paridad Visual & Lógica 1:1 exacta con TradingView (SV5IndicatorEngine)
  * - Escudo Anti-Tapado: prohíbe plotBg desde barcolor(), exige rgba transparente
- * - Offset vertical ±0.25*ATR en etiquetas sobre líneas (cero texto tachado)
- * - Presupuesto separado por módulo (S/R + SMC + Fib tintado + diagonal dashed)
+ * - Auditor Universal de Sub-Etiquetas (CHoCH/BMS/SMS/BOS/MSS) y % en [0..100%]
+ * - Offset vertical ±0.25*ATR en etiquetas sobre líneas + presupuesto por módulo
  * - Gemini en vivo (cascada anti-503) + hasta 3 rondas de auto-reparación Sandbox
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.9';
+  const VERSION = 'vL6-5.10';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
   const PROVIDERS = {
     gemini: {
@@ -36,14 +36,8 @@
   }
 
   function saveAIConfig(cfg) {
-    const cur = getAIConfig();
-    const p = PROVIDERS[cfg?.provider] ? cfg.provider : cur.provider;
-    const next = {
-      provider: p,
-      model: String(cfg?.model || PROVIDERS[p].defaultModel).trim(),
-      apiKey: cfg?.apiKey !== undefined ? String(cfg.apiKey).trim() : cur.apiKey,
-      customUrl: cfg?.customUrl !== undefined ? String(cfg.customUrl).trim() : cur.customUrl
-    };
+    const cur = getAIConfig(), p = PROVIDERS[cfg?.provider] ? cfg.provider : cur.provider;
+    const next = { provider: p, model: String(cfg?.model || PROVIDERS[p].defaultModel).trim(), apiKey: cfg?.apiKey !== undefined ? String(cfg.apiKey).trim() : cur.apiKey, customUrl: cfg?.customUrl !== undefined ? String(cfg.customUrl).trim() : cur.customUrl };
     try { localStorage.setItem(AI_CFG_KEY, JSON.stringify(next)); } catch (_) {}
     return next;
   }
@@ -51,9 +45,7 @@
   function detectLanguage(raw) {
     const s = String(raw || '').trim();
     if (!s) return { lang: 'unknown', label: 'Vacío', confidence: 0 };
-    if (/\/\/@version\s*=\s*[2-6]|\b(?:indicator|study)\s*\([^)]*(?:overlay\s*=|shorttitle\s*=)|\bta\.(?:ema|sma|rma|rsi|atr|macd|crossover|pivothigh)|plotshape\s*\(|input\.(?:int|float|bool|source)\s*\(/i.test(s) && !/\bconst\s+\w+\s*=\s*(?:input|ema|sma)\b/.test(s)) {
-      return { lang: 'pine', label: 'TradingView Pine Script', confidence: 99 };
-    }
+    if (/\/\/@version\s*=\s*[2-6]|\b(?:indicator|study)\s*\([^)]*(?:overlay\s*=|shorttitle\s*=)|\bta\.(?:ema|sma|rma|rsi|atr|macd|crossover|pivothigh)|plotshape\s*\(|input\.(?:int|float|bool|source)\s*\(/i.test(s) && !/\bconst\s+\w+\s*=\s*(?:input|ema|sma)\b/.test(s)) return { lang: 'pine', label: 'TradingView Pine Script', confidence: 99 };
     if (/#property\s+indicator_|\bOnCalculate\s*\(|\bSetIndexBuffer\s*\(|\biMA\s*\(|\biATR\s*\(/i.test(s)) return { lang: 'mql', label: 'MetaTrader MQL5/MQL4', confidence: 96 };
     if (/^\s*(?:import\s+(?:pandas|numpy|talib)|def\s+\w+\s*\()/m.test(s) && /\bdf\[['"](?:close|high|low|open)['"]\]/i.test(s)) return { lang: 'python', label: 'Python (Pandas/TA)', confidence: 92 };
     if (/\bindicator\s*\(\s*['"][^'"]+['"]\s*(?:,\s*\{|\))/.test(s) && /\b(?:plot|plotShape|plotLabel|plotLine|plotBox|plotTable|plotFill)\s*\(/.test(s)) return { lang: 'sv5', label: 'StratView-5 Nativo (JS)', confidence: 98 };
@@ -61,12 +53,10 @@
   }
 
   function extractTitle(raw) {
-    const s = String(raw || '');
-    const m1 = s.match(/(?:indicator|study|strategy)\s*\(\s*["']([^"']{2,90})["']/i);
+    const s = String(raw || ''), m1 = s.match(/(?:indicator|study|strategy)\s*\(\s*["']([^"']{2,90})["']/i);
     if (m1) return m1[1].trim();
     const m2 = s.match(/#property\s+description\s+"([^"]{2,80})"/i);
-    if (m2) return m2[1].trim();
-    return 'Indicador Importado TV';
+    return m2 ? m2[1].trim() : 'Indicador Importado TV';
   }
 
   function analyzeComplexity(raw, lang) {
@@ -99,8 +89,7 @@
   }
 
   function mapPineColor(txt) {
-    const s = String(txt || '').toLowerCase();
-    const hex = s.match(/#[0-9a-f]{6}/i);
+    const s = String(txt || '').toLowerCase(), hex = s.match(/#[0-9a-f]{6}/i);
     if (hex) return hex[0];
     const tbl = { green: '#10b981', lime: '#22c55e', red: '#ef4444', maroon: '#dc2626', blue: '#38bdf8', aqua: '#06b6d4', yellow: '#eab308', orange: '#f97316', purple: '#a855f7', fuchsia: '#d946ef', white: '#f8fafc', gray: '#94a3b8', teal: '#14b8a6' };
     for (const [k, v] of Object.entries(tbl)) if (s.includes(k)) return v;
@@ -108,12 +97,10 @@
   }
 
   function translateSimplePineExpr(expr) {
-    let e = String(expr || '').trim();
-    e = e.replace(/\bta\.(ema|sma|rma|wma|hma|vwma|atr|rsi|stdev|highest|lowest|pivothigh|pivotlow|change|crossover|crossunder)\s*\(/g, '$1(')
+    return String(expr || '').trim()
+      .replace(/\bta\.(ema|sma|rma|wma|hma|vwma|atr|rsi|stdev|highest|lowest|pivothigh|pivotlow|change|crossover|crossunder)\s*\(/g, '$1(')
       .replace(/\bmath\.(abs|max|min|sqrt|pow|round|floor|ceil|log)\s*\(/g, 'Math.$1(')
-      .replace(/\band\b/g, '&&').replace(/\bor\b/g, '||').replace(/\bnot\s+/g, '!')
-      .replace(/\bna\b/g, 'NaN').replace(/\btrue\b/g, 'true').replace(/\bfalse\b/g, 'false');
-    return e;
+      .replace(/\band\b/g, '&&').replace(/\bor\b/g, '||').replace(/\bnot\s+/g, '!').replace(/\bna\b/g, 'NaN');
   }
 
   function transpileLocal(raw) {
@@ -183,27 +170,22 @@
     let s = String(text || '').trim();
     const fenced = s.match(/```(?:javascript|js|stratscript)?\s*([\s\S]*?)```/i);
     if (fenced) s = fenced[1].trim();
-    s = s.replace(/^`+|`+$/g, '').trim();
-    s = unwrapFunctionWrapper(s);
-    if (global.SV5L65IndRuntime?.sanitizeVisualCode) s = global.SV5L65IndRuntime.sanitizeVisualCode(s);
-    return s;
+    s = unwrapFunctionWrapper(s.replace(/^`+|`+$/g, '').trim());
+    return global.SV5L65IndRuntime?.sanitizeVisualCode ? global.SV5L65IndRuntime.sanitizeVisualCode(s) : s;
   }
 
   function buildMasterPrompt(rawCode, langLabel) {
     return [
       `Eres un compilador experto 1:1 de ${langLabel || 'TradingView Pine Script'} a StratView-5 JavaScript nativo.`,
-      `OBJETIVO: Traduce TODOS los módulos, fórmulas, inputs y elementos visuales del código ORIGINAL con FIDELIDAD 1:1 EXACTA (misma lógica matemática, mismos valores por defecto de inputs y mismo aspecto limpio en el gráfico que TradingView).`,
-      ``,
+      `OBJETIVO: Traduce TODOS los módulos, fórmulas, máquinas de estado, inputs y elementos visuales del código ORIGINAL con FIDELIDAD 1:1 EXACTA a TradingView.`,
       `=== REGLA #0 (CRÍTICA): CÓDIGO DIRECTO DE NIVEL SUPERIOR ===`,
       `- EMPIEZA LA LÍNEA 1 DIRECTAMENTE CON: indicator("Nombre Exacto", { overlay: true });`,
       `- PROHIBIDO envolver en (function(ctx){...}), function run(){...}, IIFE o export default.`,
-      ``,
       `=== REGLA #1 (CRÍTICA — VELAS SIEMPRE 100% VISIBLES) ===`,
       `- El canvas de StratView-5 dibuja ENCIMA de las velas. Cualquier relleno opaco BORRA las velas.`,
       `- PROHIBIDO traducir barcolor(...) de Pine a plotBg(...). Si el original solo usa barcolor(), OMITE plotBg() por completo.`,
-      `- Si el original usa bgcolor(...) real, emite plotBg(bgArr) UNA sola vez al final con colores SIEMPRE en formato "rgba(r,g,b,0.10)" (alpha <= 0.16) o null. NUNCA uses "#000000", "#0000ff", "black", "blue" ni color.black.`,
-      `- En plotBox (bandas Auto Fib, Order Blocks, FVG, Premium/Discount) y plotFill usa SIEMPRE bgColor/color con tinte VISIBLE y semitransparente "rgba(r,g,b,0.16)" (alpha 0.14..0.20, NUNCA 0.02 invisible ni >0.35 opaco).`,
-      ``,
+      `- Si el original usa bgcolor(...) real, emite plotBg(bgArr) UNA sola vez al final con colores "rgba(r,g,b,0.10)" (alpha <= 0.16) o null. NUNCA uses "#000000", "#0000ff", "black", "blue" ni color.black.`,
+      `- En plotBox (Auto Fib, Order Blocks, FVG, Premium/Discount) y plotFill usa SIEMPRE tinte VISIBLE y semitransparente "rgba(r,g,b,0.16)" (alpha 0.14..0.20, NUNCA 0.02 invisible ni >0.35 opaco).`,
       `=== API VERIFICADA DE SV5IndicatorEngine (YA INYECTADA) ===`,
       `- Series (longitud 'len'): bars, len, time, open, high, low, close, volume, hl2, hlc3, ohlc4, _Symbol`,
       `- Funciones serie (Float64Array(len) con NaN): ema, sma, rma, wma, hma, vwma, dema, tema, tr, atr, rsi, stdev, bb, macd, highest, lowest, linreg, supertrend, donchian, keltner, stoch, pivothigh, pivotlow, change, crossover, crossunder, nz, na`,
@@ -214,24 +196,51 @@
       `  • plotShape(condArrOrIdx, { style: "triangleUp"|"triangleDown"|"arrowUp"|"arrowDown"|"circle"|"diamond"|"cross", location: "belowbar"|"abovebar", size: "tiny"|"small"|"normal", color: "#10b981", text: "", textColor: "#ffffff" });`,
       `    ¡OJO! style DEBE ser camelCase exacto. NO inventes plotShape BUY/SELL si no están activos por defecto en el original; respeta exactamente cada input.bool.`,
       `  • plotLabel(idx, price, "Texto", { style: "down"|"up"|"center", color: "#ef4444", textColor: "#ffffff", fontSize: 10 });`,
-      `    ¡OJO! NO existe style:"none". Para badges sólidos (HH/LH arriba -> style:"down"; HL/LL abajo -> style:"up"). Para TEXTO LIMPIO TRANSPARENTE (CHoCH, BMS, SMS, 0.0%-100.0%, probabilidades), usa: { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }.`,
-      `    ¡CRÍTICO — CERO TEXTO TACHADO POR LÍNEAS! Si un texto transparente va junto a una línea horizontal en precio 'y', NUNCA lo coloques en 'y' exacto: calcula const _atr14 = atr(14) fuera del bucle y ponlo en (y + _atr14[i]*0.25) si es alcista/arriba o (y - _atr14[i]*0.25) si es bajista/abajo.`,
+      `    ¡OJO! NO existe style:"none". Para badges sólidos (HH/LH arriba -> style:"down"; HL/LL abajo -> style:"up"). Para TEXTO LIMPIO TRANSPARENTE (CHoCH, BMS, SMS, BOS, 0.0%-100.0%, probabilidades), usa: { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }.`,
+      `    ¡CRÍTICO — CERO TEXTO TACHADO! Si un texto transparente va junto a una línea horizontal en precio 'y', NUNCA lo coloques en 'y' exacto: calcula const _atr14 = atr(14) fuera del bucle y ponlo en (y + _atr14[i]*0.25) si es alcista/arriba o (y - _atr14[i]*0.25) si es bajista/abajo.`,
       `  • plotLine(x1, y1, x2, y2, { color: "#10b981", width: 1.2, style: "solid"|"dashed"|"dotted", extendRight: false, text: "", textColor: "#10b981" });`,
-      `    ¡OJO! Si el original tiene líneas diagonales punteadas (ej. diagonal Auto Fib entre pivote alto y bajo), emítelas con style: "dashed".`,
+      `    ¡OJO! Si el original tiene líneas diagonales punteadas (ej. diagonal Auto Fib entre pivotes), emítelas con style: "dashed".`,
       `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(34,197,94,0.6)", borderWidth: 1, extendRight: true, text: "", textColor: "#e2e8f0", textAlign: "right" });`,
       `    ¡OJO! Mantén startIdx y x1 dentro de [0, len-1] en la vela real del pivote, usa extendRight: true y emite TODAS las etiquetas de nivel (ej. 0.0% hasta 100.0%).`,
       `  • plotHLine(price, { color: "#64748b", lineWidth: 1, lineStyle: "dashed", axisLabelVisible: true });`,
       `  • plotTable("top-right", [ [{ text: "WIN", color: "#22c55e" }, { text: "80", color: "#22c55e" }], ["LOSS", "59"] ], { title: "Stats" }); // SIEMPRE array 2D`,
-      ``,
-      `=== REGLAS DE FIDELIDAD, PRESUPUESTO POR MÓDULO Y 60 FPS ===`,
+      `=== REGLAS DE FIDELIDAD LÓGICA 1:1 Y 60 FPS ===`,
       `1. PROHIBIDO O(N²): calcula pivothigh/pivotlow/ema/sma/atr/rsi/highest/lowest UNA sola vez FUERA de bucles for.`,
       `2. NaN NO ES null: comprueba SIEMPRE con Number.isFinite(v), NUNCA v !== null.`,
-      `3. PRESUPUESTO INDEPENDIENTE POR MÓDULO (max ~500 totales): Si el indicador tiene varios módulos con líneas/etiquetas (ej. líneas horizontales S/R de pivotes HH/HL/LH/LL + estructuras SMC CHoCH/BMS/SMS + Auto Fib), NUNCA dejes que un módulo agote el límite del otro; emite por separado hasta ~120 líneas S/R de pivotes, ~350 estructuras SMC históricas y TODAS las bandas/diagonales/etiquetas Fib activas.`,
-      `4. NO resumas ni simplifiques la lógica de ningún módulo. Responde SOLO con código JS limpio sin \`\`\`.`,
-      ``,
+      `3. PRESUPUESTO INDEPENDIENTE POR MÓDULO: Si hay varios módulos (ej. S/R de pivotes HH/HL/LH/LL + SMC + Auto Fib), NUNCA dejes que un módulo recorte al otro; emite hasta ~120 líneas S/R, ~350 estructuras SMC históricas y TODAS las bandas/diagonales/etiquetas Fib activas.`,
+      `4. PROHIBIDO SIMPLIFICAR MÁQUINAS DE ESTADO: Si el original distingue múltiples eventos estructurales (ej. CHoCH, BMS y SMS, o BOS y MSS), implementa EXACTAMENTE las condiciones reales de CADA UNO sin omitir ninguno, con contadores WIN/LOSS fieles y probabilidades SIEMPRE acotadas en [0%, 100%]. Responde SOLO con código JS limpio sin \`\`\`.`,
       `=== CÓDIGO ORIGINAL A CONVERTIR 1:1 ===`,
       String(rawCode || '').trim()
     ].join('\n');
+  }
+
+  function auditSemanticParity(val, rawSrc) {
+    const issues = [], src = String(rawSrc || ''), compiled = val?.compiled;
+    if (!compiled) return issues;
+    const texts = [];
+    for (const op of (compiled.canvasOps || [])) if (op && typeof op.text === 'string' && op.text.trim()) texts.push(op.text.trim());
+    for (const tb of (compiled.tables || [])) {
+      for (const row of (tb?.rows || [])) if (Array.isArray(row)) {
+        for (const c of row) { const t = typeof c === 'string' ? c : (c && c.text != null ? String(c.text) : ''); if (t.trim()) texts.push(t.trim()); }
+      }
+    }
+    const joined = texts.join(' | '), missingStruct = [];
+    for (const tok of ['CHoCH', 'BMS', 'SMS', 'BOS', 'MSS']) {
+      if (new RegExp(`["']\\s*${tok}(?:\\s*[:\\-]|\\s*["'])`, 'i').test(src) && !new RegExp(`\\b${tok}\\b`, 'i').test(joined)) missingStruct.push(tok);
+    }
+    if (missingStruct.length && (val.barCount || 0) >= 800) {
+      issues.push(`El script original define las estructuras [${missingStruct.join(', ')}] pero NO se emitió ninguna en el gráfico. Implementa la máquina de estados completa 1:1 (NO omitas ${missingStruct.join('/')}).`);
+    }
+    for (const t of texts) {
+      if (/(?:choch|bms|sms|bos|win|profit|prob)/i.test(t)) {
+        const pm = t.match(/(-?\d+(?:\.\d+)?)\s*%/);
+        if (pm) {
+          const v = parseFloat(pm[1]);
+          if (v > 100.01 || v < 0) { issues.push(`Probabilidad/porcentaje imposible detectado ("${t}"). Corrige la fórmula y denominador exactos del original (rango válido 0%..100%).`); break; }
+        }
+      }
+    }
+    return issues;
   }
 
   function needsRepair(val, code, rawSrc) {
@@ -240,31 +249,27 @@
     if (Array.isArray(val.visualIssues) && val.visualIssues.length) return val.visualIssues.join(' | ');
     if (val.chartVisualCount === 0) return 'El indicador compiló pero generó 0 dibujos visibles en el gráfico.';
     if (val.slowLoop) return `Bucle lento O(N²) detectado (${val.compileMs}ms). Saca pivothigh/pivotlow/ema/sma/atr FUERA del bucle for.`;
-    const src = String(rawSrc || ''), gen = String(code || '');
-    const missing = [];
-    if (/\bbarcolor\s*\(/i.test(src) && !/\bbgcolor\s*\(/i.test(src) && /\bplotBg\s*\(/.test(gen)) {
-      missing.push('ELIMINA plotBg(): el original solo usa barcolor() y NO bgcolor(); usar plotBg tapa las velas.');
-    }
+    const src = String(rawSrc || ''), gen = String(code || ''), missing = [];
+    if (/\bbarcolor\s*\(/i.test(src) && !/\bbgcolor\s*\(/i.test(src) && /\bplotBg\s*\(/.test(gen)) missing.push('ELIMINA plotBg(): el original solo usa barcolor() y NO bgcolor(); usar plotBg tapa las velas.');
     if (/\blabel\.new\s*\(/i.test(src) && (val.labelCount || 0) === 0) missing.push('El original usa label.new() pero no emitiste ningún plotLabel().');
     if (/\bline\.new\s*\(/i.test(src) && (val.lineCount || 0) === 0) missing.push('El original usa line.new() pero no emitiste ningún plotLine().');
     if (/\bbox\.new\s*\(/i.test(src) && (val.boxCount || 0) === 0) missing.push('El original usa box.new() pero no emitiste ningún plotBox() con rgba transparente.');
     if (/\btable\.new\s*\(/i.test(src) && (val.tableCount || 0) === 0) missing.push('El original usa table.new() pero no emitiste plotTable() 2D.');
-    if (/\blabel\.new\s*\(/i.test(src) && /\bline\.new\s*\(/i.test(src) && (val.barCount || 0) >= 1000 && ((val.labelCount || 0) + (val.lineCount || 0)) < 25) {
+    if (/\blabel\.new\s*\(/i.test(src) && /\bline\.new\s*\(/i.test(src) && (val.barCount || 0) >= 1000 && ((val.labelCount || 0) + (val.lineCount || 0)) < 30) {
       missing.push(`Solo emitiste ${val.labelCount} etiquetas y ${val.lineCount} líneas en ${val.barCount} velas. Emite el histórico completo por módulo (S/R + SMC + Fib).`);
     }
+    missing.push(...auditSemanticParity(val, src));
     return missing.length ? missing.join(' | ') : null;
   }
 
   async function callGemini(cfg, prompt, notify) {
-    const prov = PROVIDERS.gemini;
-    const queue = [cfg.model].concat(prov.fallbackModels || []).filter((m, i, a) => m && a.indexOf(m) === i);
+    const prov = PROVIDERS.gemini, queue = [cfg.model].concat(prov.fallbackModels || []).filter((m, i, a) => m && a.indexOf(m) === i);
     let lastErr = null;
     for (let idx = 0; idx < queue.length; idx++) {
       const m = queue[idx];
       if (idx > 0) notify(`🔄 Reintentando con modelo respaldo ${m}...`);
       const url = prov.endpoint.replace('{model}', encodeURIComponent(m)) + `?key=${encodeURIComponent(cfg.apiKey)}`;
-      const isThinking = /gemini-(?:2\.5|3|4)/i.test(m);
-      const genCfg = { temperature: 0.1, maxOutputTokens: prov.maxTokens };
+      const isThinking = /gemini-(?:2\.5|3|4)/i.test(m), genCfg = { temperature: 0.1, maxOutputTokens: prov.maxTokens };
       if (isThinking) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
       let res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
       if (res.status === 400 && isThinking) {
@@ -277,8 +282,7 @@
         if ([404, 429, 500, 503, 504].includes(res.status)) continue;
         throw lastErr;
       }
-      const data = await res.json();
-      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const data = await res.json(), parts = data?.candidates?.[0]?.content?.parts || [];
       const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('\n').trim();
       if (text) { cfg.model = m; return stripCodeFences(text); }
       lastErr = new Error(`Gemini (${m}) devolvió respuesta vacía.`);
@@ -289,16 +293,12 @@
   async function callLLM(cfg, prompt, notify) {
     if (!cfg.apiKey && cfg.provider !== 'custom') throw new Error(`Configura tu API Key en ⚙️ IA para ${PROVIDERS[cfg.provider]?.name || cfg.provider}.`);
     if (cfg.provider === 'gemini') return callGemini(cfg, prompt, notify);
-    const prov = PROVIDERS[cfg.provider] || PROVIDERS.openai;
-    const url = cfg.provider === 'custom' && cfg.customUrl ? cfg.customUrl : prov.endpoint;
+    const prov = PROVIDERS[cfg.provider] || PROVIDERS.openai, url = cfg.provider === 'custom' && cfg.customUrl ? cfg.customUrl : prov.endpoint;
     const headers = { 'Content-Type': 'application/json' };
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
     const res = await fetch(url, {
       method: 'POST', headers,
-      body: JSON.stringify({
-        model: cfg.model || prov.defaultModel, temperature: 0.1, max_tokens: prov.maxTokens || 8192,
-        messages: [{ role: 'system', content: 'Devuelve únicamente código JavaScript nativo de StratView-5 sin markdown ni explicaciones.' }, { role: 'user', content: prompt }]
-      })
+      body: JSON.stringify({ model: cfg.model || prov.defaultModel, temperature: 0.1, max_tokens: prov.maxTokens || 8192, messages: [{ role: 'system', content: 'Devuelve únicamente código JavaScript nativo de StratView-5 sin markdown ni explicaciones.' }, { role: 'user', content: prompt }] })
     });
     if (!res.ok) throw new Error(`${prov.name} HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 180)}`);
     const data = await res.json();
@@ -308,8 +308,7 @@
   async function convertWithAI(rawCode, userCfg, onProgress) {
     const src = String(rawCode || '').trim();
     if (!src) return { ok: false, error: 'Pega primero el código del indicador.' };
-    const cfg = Object.assign(getAIConfig(), userCfg || {});
-    const det = detectLanguage(src), title = extractTitle(src);
+    const cfg = Object.assign(getAIConfig(), userCfg || {}), det = detectLanguage(src), title = extractTitle(src);
     const notify = (msg) => { try { if (typeof onProgress === 'function') onProgress(msg); } catch (_) {} };
     try {
       notify(`🤖 Enviando a ${PROVIDERS[cfg.provider]?.name || cfg.provider} (${cfg.model})...`);
@@ -319,18 +318,18 @@
       let repairs = 0, issue = needsRepair(val, code, src);
       while (issue && repairs < 3) {
         repairs++;
-        notify(`🔧 Auto-reparando intento ${repairs}/3 (${issue.slice(0, 78)})...`);
+        notify(`🔧 Auto-reparando intento ${repairs}/3 (${issue.slice(0, 82)})...`);
         const fixPrompt = [
-          `Tu código JS de StratView-5 falló la auditoría visual/funcional 1:1 en Sandbox:`,
+          `Tu código JS de StratView-5 falló la auditoría visual/semántica 1:1 en Sandbox:`,
           `PROBLEMAS A CORREGIR: ${issue}`,
           `REGLAS OBLIGATORIAS:`,
           `0. Línea 1: indicator("...", { overlay: true }); — PROHIBIDO envolver en (function(ctx){...}).`,
-          `1. VELAS VISIBLES: PROHIBIDO usar plotBg() para barcolor(). En plotBox/plotFill usa rgba(r,g,b,0.14..0.20) visible y semitransparente.`,
-          `2. ESTILOS EXACTOS: plotShape en camelCase ("triangleUp"/"triangleDown"). Para texto limpio sin globo usa plotLabel(i, y ± atr*0.25, txt, { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }) desplazado ±0.25*ATR para que la línea no tache el texto.`,
-          `3. PARIDAD Y 60 FPS: pivothigh/pivotlow/ema/atr FUERA de todo for, usa Number.isFinite(v), plotTable en array 2D, presupuesto independiente por módulo (líneas S/R + SMC + Fib tintado con diagonal dashed y labels 0%-100%).`,
+          `1. VELAS VISIBLES: PROHIBIDO usar plotBg() para barcolor(). En plotBox/plotFill usa rgba(r,g,b,0.14..0.20).`,
+          `2. ESTILOS EXACTOS: plotShape en camelCase ("triangleUp"/"triangleDown"). Para texto limpio sin globo sobre líneas usa plotLabel(i, y ± atr*0.25, txt, { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }).`,
+          `3. PARIDAD 1:1 COMPLETA: pivothigh/pivotlow/ema/atr FUERA de todo for, usa Number.isFinite(v), plotTable en array 2D, presupuesto independiente por módulo (S/R + SMC completo con CHoCH/BMS/SMS + Auto Fib tintado con diagonal dashed y 0%-100%), probabilidades SIEMPRE en [0%, 100%].`,
           `Devuelve ÚNICAMENTE el código JavaScript corregido completo (sin markdown).`,
-          ``, `=== CÓDIGO ACTUAL CON FALLO ===`, code,
-          ``, `=== CÓDIGO ORIGINAL DE REFERENCIA (FIDELIDAD 1:1) ===`, src.slice(0, 24000)
+          `=== CÓDIGO ACTUAL CON FALLO ===`, code,
+          `=== CÓDIGO ORIGINAL DE REFERENCIA (FIDELIDAD 1:1) ===`, src.slice(0, 28000)
         ].join('\n');
         const fixed = await callLLM(cfg, fixPrompt, notify);
         if (fixed) { code = fixed; val = global.SV5L65IndRuntime.validateIndicator(code, { name: title }); issue = needsRepair(val, code, src); }
