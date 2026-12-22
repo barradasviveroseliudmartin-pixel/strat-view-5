@@ -1,16 +1,21 @@
 /* ============================================================================
- * STRATVIEW-5 — MÓDULO L6-5.2: DETECTOR, TRANSPILADOR FIEL & SUPER-AGENTE IA 1:1
- * Archivo: modules/sv5-l65-ind-transpiler.js
- * Versión: vL6-5.7 (Auditoría de Paridad Visual 1:1 label/line/box/table + anti-resumen + cascada 503)
+ * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.8)
+ * - Paridad Visual 1:1 exacta con SV5IndicatorEngine (redrawCanvasOverlay)
+ * - Escudo Anti-Tapado: prohíbe plotBg desde barcolor(), exige rgba transparente
+ * - Estilos exactos: triangleUp/Down, label transparente (style:'center'+rgba0)
+ * - Gemini en vivo (cascada anti-503) + hasta 3 rondas de auto-reparación Sandbox
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.7';
+  const VERSION = 'vL6-5.8';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
-
   const PROVIDERS = {
-    gemini: { name: 'Google Gemini (Gratis)', defaultModel: 'gemini-3.8-flash', fallbackModels: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'], endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', maxTokens: 16384 },
+    gemini: {
+      name: 'Google Gemini (Gratis)', defaultModel: 'gemini-3.8-flash',
+      fallbackModels: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', maxTokens: 16384
+    },
     groq: { name: 'Groq Llama 3.3 (Gratis)', defaultModel: 'llama-3.3-70b-versatile', endpoint: 'https://api.groq.com/openai/v1/chat/completions', maxTokens: 8192 },
     openai: { name: 'OpenAI (GPT-4.1 / GPT-4o)', defaultModel: 'gpt-4.1-mini', endpoint: 'https://api.openai.com/v1/chat/completions', maxTokens: 12000 },
     deepseek: { name: 'DeepSeek Coder / Chat', defaultModel: 'deepseek-chat', endpoint: 'https://api.deepseek.com/v1/chat/completions', maxTokens: 8192 },
@@ -32,7 +37,12 @@
   function saveAIConfig(cfg) {
     const cur = getAIConfig();
     const p = PROVIDERS[cfg?.provider] ? cfg.provider : cur.provider;
-    const next = { provider: p, model: String(cfg?.model || PROVIDERS[p].defaultModel).trim(), apiKey: cfg?.apiKey !== undefined ? String(cfg.apiKey).trim() : cur.apiKey, customUrl: cfg?.customUrl !== undefined ? String(cfg.customUrl).trim() : cur.customUrl };
+    const next = {
+      provider: p,
+      model: String(cfg?.model || PROVIDERS[p].defaultModel).trim(),
+      apiKey: cfg?.apiKey !== undefined ? String(cfg.apiKey).trim() : cur.apiKey,
+      customUrl: cfg?.customUrl !== undefined ? String(cfg.customUrl).trim() : cur.customUrl
+    };
     try { localStorage.setItem(AI_CFG_KEY, JSON.stringify(next)); } catch (_) {}
     return next;
   }
@@ -74,61 +84,35 @@
     return { isAdvanced: features.length > 0, features };
   }
 
-  function unwrapFunctionWrapper(code) {
-    let s = String(code || '').trim();
-    // Si la IA envolvió todo en (function(ctx) { ... }) sin llamarla, desenvolverla al nivel superior
-    const m = s.match(/^\(\s*function\s*\w*\s*\([^)]*\)\s*\{([\s\S]*)\}\s*\)\s*;?$/);
-    const m2 = !m ? s.match(/^(?:export\s+default\s+)?function\s+\w*\s*\([^)]*\)\s*\{([\s\S]*)\}\s*;?$/) : null;
-    const inner = m ? m[1] : (m2 ? m2[1] : null);
-    if (inner && /\b(?:indicator|plot|plotLabel|plotLine|plotBox|plotShape|plotTable)\s*\(/.test(inner)) {
-      s = inner.replace(/^\s*['"]use strict['"]\s*;?\s*/m, '')
-        .replace(/^\s*(?:const|let|var)\s*\{[^}]*\}\s*=\s*\w+\s*;?\s*$/gm, '')
-        .trim();
-    }
-    return s;
-  }
-
-  function stripCodeFences(text) {
-    let s = String(text || '').trim();
-    const fenced = s.match(/```(?:javascript|js|stratscript)?\s*([\s\S]*?)```/i);
-    if (fenced) s = fenced[1].trim();
-    s = s.replace(/^`+|`+$/g, '').trim();
-    return unwrapFunctionWrapper(s);
-  }
-
-  function joinContinuationLines(raw) {
-    const lines = String(raw || '').replace(/\r\n/g, '\n').split('\n'), out = [];
-    let buf = '', depth = 0;
+  function joinContinuationLines(src) {
+    const lines = String(src || '').split(/\r?\n/), out = [];
+    let cur = '';
     for (const rawLine of lines) {
-      const noCom = rawLine.replace(/\/\/.*$/, '');
-      if (!noCom.trim()) { if (buf && depth <= 0) { out.push(buf); buf = ''; } continue; }
-      const opens = (noCom.match(/[(\[{]/g) || []).length, closes = (noCom.match(/[)\]}]/g) || []).length;
-      if (buf) { buf += ' ' + noCom.trim(); depth += opens - closes; }
-      else if (opens > closes) { buf = noCom.trim(); depth = opens - closes; }
-      else { out.push(noCom.trim()); continue; }
-      if (depth <= 0) { out.push(buf); buf = ''; depth = 0; }
+      const clean = rawLine.replace(/\/\/.*$/, '');
+      if (!clean.trim()) continue;
+      if (/^\s+/.test(rawLine) && cur) cur += ' ' + clean.trim();
+      else { if (cur) out.push(cur); cur = clean.trim(); }
     }
-    if (buf) out.push(buf);
+    if (cur) out.push(cur);
     return out;
   }
 
-  function mapPineColor(raw) {
-    const c = String(raw || '').toLowerCase();
-    if (/green|lime|teal|aqua/.test(c)) return '#22c55e'; if (/red|maroon|fuchsia/.test(c)) return '#ef4444';
-    if (/blue|navy/.test(c)) return '#38bdf8'; if (/yellow|orange/.test(c)) return '#f59e0b';
-    if (/purple/.test(c)) return '#a855f7'; if (/white/.test(c)) return '#f8fafc';
-    if (/gray|silver/.test(c)) return '#94a3b8';
-    const hex = String(raw || '').match(/#[0-9a-fA-F]{6}/); return hex ? hex[0] : '#38bdf8';
+  function mapPineColor(txt) {
+    const s = String(txt || '').toLowerCase();
+    const hex = s.match(/#[0-9a-f]{6}/i);
+    if (hex) return hex[0];
+    const tbl = { green: '#10b981', lime: '#22c55e', red: '#ef4444', maroon: '#dc2626', blue: '#38bdf8', aqua: '#06b6d4', yellow: '#eab308', orange: '#f97316', purple: '#a855f7', fuchsia: '#d946ef', white: '#f8fafc', gray: '#94a3b8', teal: '#14b8a6' };
+    for (const [k, v] of Object.entries(tbl)) if (s.includes(k)) return v;
+    return '#38bdf8';
   }
 
   function translateSimplePineExpr(expr) {
     let e = String(expr || '').trim();
-    e = e.replace(/\bcolor\.new\s*\(\s*([^,]+),\s*[^)]+\)/g, (_, col) => `'${mapPineColor(col)}'`);
-    e = e.replace(/\bcolor\.(\w+)/g, (_, col) => `'${mapPineColor(col)}'`);
-    e = e.replace(/\bmath\.(abs|max|min|sqrt|pow|log|round|floor|ceil)\b/g, 'Math.$1');
-    e = e.replace(/\bta\.(ema|sma|rma|wma|hma|vwma|rsi|atr|stdev|highest|lowest|pivothigh|pivotlow|change|crossover|crossunder|linreg|supertrend|stoch|bb|macd)\b/g, '$1');
-    e = e.replace(/\bta\.(highestbars|lowestbars|valuewhen|barssince|cum|rising|falling|vwap)\b/g, '_ext.$1');
-    return e.replace(/\band\b/g, '&&').replace(/\bor\b/g, '||').replace(/\bnot\s+/g, '!').replace(/\bna\b/g, 'NaN');
+    e = e.replace(/\bta\.(ema|sma|rma|wma|hma|vwma|atr|rsi|stdev|highest|lowest|pivothigh|pivotlow|change|crossover|crossunder)\s*\(/g, '$1(')
+      .replace(/\bmath\.(abs|max|min|sqrt|pow|round|floor|ceil|log)\s*\(/g, 'Math.$1(')
+      .replace(/\band\b/g, '&&').replace(/\bor\b/g, '||').replace(/\bnot\s+/g, '!')
+      .replace(/\bna\b/g, 'NaN').replace(/\btrue\b/g, 'true').replace(/\bfalse\b/g, 'false');
+    return e;
   }
 
   function transpileLocal(raw) {
@@ -136,8 +120,9 @@
     if (!src) return { ok: false, error: 'Pega el código del indicador primero.', code: '' };
     const det = detectLanguage(src), title = extractTitle(src);
     if (det.lang === 'sv5') {
-      const val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(src, { name: title }) : null;
-      return { ok: !val || val.ok, mode: 'native', lang: det, title, code: src, validation: val, warnings: [], needsAI: false };
+      const cleaned = global.SV5L65IndRuntime?.sanitizeVisualCode ? global.SV5L65IndRuntime.sanitizeVisualCode(src) : src;
+      const val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(cleaned, { name: title }) : null;
+      return { ok: !val || val.ok, mode: 'native', lang: det, title, code: cleaned, validation: val, warnings: [], needsAI: false };
     }
     const cx = analyzeComplexity(src, det.lang);
     if (cx.isAdvanced) {
@@ -149,7 +134,7 @@
     const body = [], declared = new Set(['open', 'high', 'low', 'close', 'volume', 'hl2', 'hlc3', 'ohlc4', 'time', 'bars', 'len']), warnings = [];
     const safeName = (k) => k.replace(/[^a-zA-Z0-9_$]/g, '_'), isJsValid = (line) => { try { new Function(line); return true; } catch (_) { return false; } };
     for (const st of stmts) {
-      if (/^(?:\/\/@version|indicator\s*\(|study\s*\(|strategy\s*\()/.test(st)) continue;
+      if (/^(?:\/\/@version|indicator\s*\(|study\s*\(|strategy\s*\(|barcolor\s*\()/.test(st)) continue;
       const mIn = st.match(/^(?:(?:var|int|float|bool|string)\s+)?([a-zA-Z_]\w*)\s*=\s*input(?:\.(int|float|bool|string|source))?\s*\((.*)\)\s*$/);
       if (mIn) {
         const vName = safeName(mIn[1]), kind = mIn[2] || 'float', args = mIn[3], firstArg = args.split(',')[0].replace(/defval\s*=\s*/i, '').trim() || (kind === 'bool' ? 'true' : '14'), tM = args.match(/(?:title\s*=\s*)?["']([^"']+)["']/);
@@ -162,7 +147,7 @@
       const mSh = st.match(/^plotshape\s*\(\s*([^,)]+)(?:,(.*))?\)\s*$/);
       if (mSh) {
         const cond = translateSimplePineExpr(mSh[1]), rest = mSh[2] || '', txtM = rest.match(/text\s*=\s*["']([^"']+)["']/i), isDn = /abovebar|triangledown|labeldown|red/i.test(rest);
-        const line = `plotShape(${cond}, { style: '${isDn ? 'triangledown' : 'triangleup'}', location: '${isDn ? 'abovebar' : 'belowbar'}', color: '${mapPineColor(rest || (isDn ? 'red' : 'green'))}', text: ${JSON.stringify(txtM ? txtM[1] : (isDn ? 'SELL' : 'BUY'))} });`;
+        const line = `plotShape(${cond}, { style: '${isDn ? 'triangleDown' : 'triangleUp'}', location: '${isDn ? 'abovebar' : 'belowbar'}', size: 'small', color: '${mapPineColor(rest || (isDn ? 'red' : 'green'))}', text: ${JSON.stringify(txtM ? txtM[1] : '')} });`;
         if (isJsValid(line)) body.push(line);
         continue;
       }
@@ -182,105 +167,139 @@
     return { ok: true, needsAI: false, mode: 'local', lang: det, title, code, warnings, validation: val };
   }
 
+  function unwrapFunctionWrapper(code) {
+    let s = String(code || '').trim();
+    const m = s.match(/^\(\s*function\s*\w*\s*\([^)]*\)\s*\{([\s\S]*)\}\s*\)\s*;?$/);
+    const m2 = !m ? s.match(/^(?:export\s+default\s+)?function\s+\w*\s*\([^)]*\)\s*\{([\s\S]*)\}\s*;?$/) : null;
+    const inner = m ? m[1] : (m2 ? m2[1] : null);
+    if (inner && /\b(?:indicator|plot|plotLabel|plotLine|plotBox|plotShape|plotTable)\s*\(/.test(inner)) {
+      s = inner.replace(/^\s*['"]use strict['"]\s*;?\s*/m, '').replace(/^\s*(?:const|let|var)\s*\{[^}]*\}\s*=\s*\w+\s*;?\s*$/gm, '').trim();
+    }
+    return s;
+  }
+
+  function stripCodeFences(text) {
+    let s = String(text || '').trim();
+    const fenced = s.match(/```(?:javascript|js|stratscript)?\s*([\s\S]*?)```/i);
+    if (fenced) s = fenced[1].trim();
+    s = s.replace(/^`+|`+$/g, '').trim();
+    s = unwrapFunctionWrapper(s);
+    if (global.SV5L65IndRuntime?.sanitizeVisualCode) s = global.SV5L65IndRuntime.sanitizeVisualCode(s);
+    return s;
+  }
+
   function buildMasterPrompt(rawCode, langLabel) {
     return [
       `Eres un compilador experto 1:1 de ${langLabel || 'TradingView Pine Script'} a StratView-5 JavaScript nativo.`,
-      `OBJETIVO: Traduce TODOS los módulos del indicador ORIGINAL con FIDELIDAD 1:1 EXACTA (mismos inputs, pivotes HH/HL/LH/LL, líneas S/R, Twin Range Filter, zonas/cajas Auto Fib 0%-100%, SMC CHoCH/BMS/SMS con probabilidades, Premium/Discount y tabla WIN/LOSS).`,
+      `OBJETIVO: Traduce TODOS los módulos, fórmulas, inputs y elementos visuales del código ORIGINAL con FIDELIDAD 1:1 EXACTA (misma lógica matemática, mismos valores por defecto de inputs y mismo aspecto limpio en el gráfico que TradingView).`,
       ``,
       `=== REGLA #0 (CRÍTICA): CÓDIGO DIRECTO DE NIVEL SUPERIOR ===`,
       `- EMPIEZA LA LÍNEA 1 DIRECTAMENTE CON: indicator("Nombre Exacto", { overlay: true });`,
-      `- PROHIBIDO envolver el código en (function(ctx){...}), function run(){...}, IIFE o export default.`,
-      `- TODAS las variables y funciones ya existen en el ámbito global del Sandbox.`,
+      `- PROHIBIDO envolver en (function(ctx){...}), function run(){...}, IIFE o export default.`,
+      ``,
+      `=== REGLA #1 (CRÍTICA — VELAS SIEMPRE 100% VISIBLES) ===`,
+      `- El canvas de StratView-5 dibuja ENCIMA de las velas. Cualquier relleno opaco BORRA las velas.`,
+      `- PROHIBIDO traducir barcolor(...) de Pine a plotBg(...). Si el original solo usa barcolor(), OMITE plotBg() por completo.`,
+      `- Si el original usa bgcolor(...) real, emite plotBg(bgArr) UNA sola vez al final con colores SIEMPRE en formato "rgba(r,g,b,0.10)" (alpha <= 0.16) o null. NUNCA uses "#000000", "#0000ff", "black", "blue" ni color.black.`,
+      `- En plotBox y plotFill usa SIEMPRE bgColor/color semitransparente "rgba(r,g,b,0.12)" (alpha 0.08..0.20). NUNCA colores opacos.`,
       ``,
       `=== API VERIFICADA DE SV5IndicatorEngine (YA INYECTADA) ===`,
       `- Series (longitud 'len'): bars, len, time, open, high, low, close, volume, hl2, hlc3, ohlc4, _Symbol`,
-      `- Funciones serie (devuelven Float64Array(len) con NaN donde no hay valor): ema(s,p), sma(s,p), rma(s,p), wma(s,p), hma(s,p), vwma(s,p), dema(s,p), tema(s,p), tr(), atr(p), rsi(s,p), stdev(s,p), bb(s,p,m), macd(s,f,sl,sig), highest(s,p), lowest(s,p), linreg(s,p,off), supertrend(m,p), donchian(p), keltner(p,m), stoch(k,d), pivothigh(s,lb,rb), pivotlow(s,lb,rb), change(s,p), crossover(a,b), crossunder(a,b), nz(v,f), na(v)`,
-      `- Inputs: input.int(def,lbl,opts), input.float(def,lbl,opts), input.bool(def,lbl), input.color("#hex",lbl), input.source(close,lbl), input.string(def,lbl,{options:[...]})`,
-      `- Primitivas gráficas:`,
-      `  plot(seriesFloat64, { title: "Nombre", color: "#38bdf8", lineWidth: 2, lineStyle: "solid"|"dashed"|"dotted" });`,
-      `  plotFill(seriesA, seriesB, { color: "rgba(56,189,248,0.14)", bullColor: "rgba(34,197,94,0.16)", bearColor: "rgba(239,68,68,0.16)" });`,
-      `  plotShape(condArrOrIdx, { style: "triangleup"|"triangledown"|"circle"|"cross", location: "belowbar"|"abovebar", color: "#22c55e", text: "BUY", textColor: "#ffffff" });`,
-      `  plotLabel(idx, price, "HH", { style: "up"|"down"|"none", color: "#ef4444", textColor: "#ffffff", fontSize: 11 });`,
-      `  plotLine(x1, y1, x2, y2, { color: "#ef4444", width: 1.5, style: "solid"|"dashed"|"dotted", extendRight: false, text: "CHoCH", textColor: "#ef4444" });`,
-      `  plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(34,197,94,0.7)", borderWidth: 1, extendRight: true });`,
-      `  plotHLine(price, { color: "#64748b", lineWidth: 1, lineStyle: "dashed", axisLabelVisible: true });`,
-      `  plotBg(colorArrayDeLongitudLen);`,
-      `  plotTable("top-right", [ [{ text: "WIN", color: "#22c55e" }, { text: "80", color: "#22c55e" }], ["LOSS", "59"] ], { title: "Stats" });`,
+      `- Funciones serie (Float64Array(len) con NaN): ema, sma, rma, wma, hma, vwma, dema, tema, tr, atr, rsi, stdev, bb, macd, highest, lowest, linreg, supertrend, donchian, keltner, stoch, pivothigh, pivotlow, change, crossover, crossunder, nz, na`,
+      `- Inputs: input.int(def,lbl,opts), input.float(def,lbl,opts), input.bool(def,lbl,opts), input.color("#hex",lbl,opts), input.source(close,lbl,opts), input.string(def,lbl,{options:[...]})`,
+      `- Primitivas gráficas (RESPETAR ESTILOS EXACTOS DEL RENDERER):`,
+      `  • plot(seriesFloat64, { title: "Nombre", color: "#38bdf8", lineWidth: 2, lineStyle: "solid"|"dashed"|"dotted" });`,
+      `  • plotFill(seriesA, seriesB, { color: "rgba(56,189,248,0.14)", bullColor: "rgba(34,197,94,0.14)", bearColor: "rgba(239,68,68,0.14)" });`,
+      `  • plotShape(condArrOrIdx, { style: "triangleUp"|"triangleDown"|"arrowUp"|"arrowDown"|"circle"|"diamond"|"cross", location: "belowbar"|"abovebar", size: "tiny"|"small"|"normal", color: "#10b981", text: "", textColor: "#ffffff" });`,
+      `    ¡OJO! style DEBE ser camelCase exacto ("triangleUp"/"triangleDown"). NO inventes plotShape BUY/SELL si no están activos por defecto en el código original; respeta el valor por defecto exacto de cada input.bool.`,
+      `  • plotLabel(idx, price, "Texto", { style: "down"|"up"|"center", color: "#ef4444", textColor: "#ffffff", fontSize: 10 });`,
+      `    ¡OJO! NO existe style:"none". Para etiquetas con globo sólido (ej. HH/LH arriba -> style:"down"; HL/LL abajo -> style:"up"). Para TEXTO LIMPIO TRANSPARENTE SIN FONDO NI COLA (equivale a label.style_none en Pine — ej. CHoCH, BMS, SMS, 100.0%, 50.0%, probabilidades), usa OBLIGATORIAMENTE: { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }!`,
+      `  • plotLine(x1, y1, x2, y2, { color: "#10b981", width: 1.2, style: "solid"|"dashed"|"dotted", extendRight: false, text: "", textColor: "#10b981" });`,
+      `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.12)", borderColor: "rgba(34,197,94,0.6)", borderWidth: 1, extendRight: true, text: "", textColor: "#e2e8f0", textAlign: "right" });`,
+      `    ¡OJO! Mantén startIdx y x1 dentro de [0, len-1] en la vela real del pivote y usa extendRight: true para extender zonas Fib o S/R al borde derecho.`,
+      `  • plotHLine(price, { color: "#64748b", lineWidth: 1, lineStyle: "dashed", axisLabelVisible: true });`,
+      `  • plotTable("top-right", [ [{ text: "WIN", color: "#22c55e" }, { text: "80", color: "#22c55e" }], ["LOSS", "59"] ], { title: "Stats" }); // SIEMPRE array 2D`,
       ``,
-      `=== 5 REGLAS ANTI-ERRORES Y 60 FPS ===`,
-      `1. PROHIBIDO O(N²): NUNCA llames pivothigh/pivotlow/ema/sma/atr/rsi/highest/lowest DENTRO de un for. Calcúlalos UNA vez ANTES del bucle.`,
-      `2. NaN NO ES null: comprueba SIEMPRE con Number.isFinite(ph[i]), NUNCA con ph[i] !== null.`,
-      `3. plotTable EXIGE ARRAY 2D de filas: [[celda1, celda2], ...]. NUNCA [{label, value}].`,
-      `4. plotBg EXIGE 1 solo array de longitud len al final (NUNCA dentro del for).`,
-      `5. PROHIBIDO RESUMIR O RECORTAR: si el Pine tiene múltiples bloques (ej. HH/HL/LH/LL + S/R, TRF, Auto Fib con cajas/niveles 0%-100%, SMC CHoCH/BMS/SMS y tabla), DEBES traducir TODOS los bloques completos y emitir plotLabel, plotLine, plotBox y plotTable reales (mínimo últimas 150 estructuras + zonas Fib activas). Responde SOLO con código JS limpio sin \`\`\`.`,
+      `=== REGLAS DE FIDELIDAD Y 60 FPS ===`,
+      `1. PROHIBIDO O(N²): calcula pivothigh/pivotlow/ema/sma/atr/rsi/highest/lowest UNA sola vez FUERA de bucles for.`,
+      `2. NaN NO ES null: comprueba SIEMPRE con Number.isFinite(v), NUNCA v !== null.`,
+      `3. HISTÓRICO COMPLETO (max 450-500 estructuras): NO recortes el dibujo solo a las últimas 30 velas. Emite las últimas 400-500 etiquetas/líneas (como max_labels_count=500 en Pine) para que al hacer scroll hacia atrás se vea todo el histórico igual que en TradingView.`,
+      `4. NO resumas ni simplifiques la lógica de ningún módulo (mismos pivotes, mismas reglas de quiebre SMC/CHoCH/BMS/SMS, mismos niveles Fib y misma fórmula de contadores WIN/LOSS). Responde SOLO con código JS limpio sin \`\`\`.`,
       ``,
       `=== CÓDIGO ORIGINAL A CONVERTIR 1:1 ===`,
       String(rawCode || '').trim()
     ].join('\n');
   }
 
-  async function callGeminiModel(apiKey, model, maxTokens, promptText, skipThinking) {
-    const url = PROVIDERS.gemini.endpoint.replace('{model}', encodeURIComponent(model)) + `?key=${encodeURIComponent(apiKey)}`;
-    const genCfg = { maxOutputTokens: maxTokens };
-    if (!skipThinking && /gemini-[34]/i.test(model)) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
-    if (!/3\.5-flash-lite/i.test(model)) genCfg.temperature = 0.1;
-    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: promptText }] }], generationConfig: genCfg }) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || `Gemini HTTP ${res.status}`;
-      if (!skipThinking && res.status === 400 && /thinking/i.test(msg)) return callGeminiModel(apiKey, model, maxTokens, promptText, true);
-      const err = new Error(msg); err.status = res.status; throw err;
-    }
-    return stripCodeFences(data?.candidates?.[0]?.content?.parts?.filter((x) => !x.thought).map((x) => x.text || '').join('\n') || '');
-  }
-
-  async function callLLM(cfg, promptText, notify) {
-    const p = PROVIDERS[cfg.provider] || PROVIDERS.gemini;
-    const model = cfg.model || p.defaultModel;
-    const apiKey = String(cfg.apiKey || '').trim();
-    if (!apiKey && cfg.provider !== 'custom') throw new Error('Falta tu API Key. Configúrala en ⚙️ IA.');
-    if (cfg.provider === 'gemini') {
-      const chain = [model].concat((p.fallbackModels || []).filter((m) => m !== model));
-      let lastErr = null;
-      for (let i = 0; i < chain.length; i++) {
-        const m = chain[i];
-        try {
-          if (i > 0 && typeof notify === 'function') notify(`⚡ ${chain[i - 1]} saturado/no disp. → probando ${m}...`);
-          const out = await callGeminiModel(apiKey, m, p.maxTokens, promptText, false);
-          cfg.model = m;
-          return out;
-        } catch (err) {
-          lastErr = err;
-          const retryable = [403, 404, 429, 500, 502, 503, 504].includes(err.status) || /high demand|overloaded|unavailable|not found|no longer available|quota|rate/i.test(err.message);
-          if (!retryable) throw err;
-        }
-      }
-      throw lastErr || new Error('Todos los modelos Gemini están saturados en este momento. Intenta en 30s o usa Groq gratis.');
-    }
-    const endpoint = cfg.provider === 'custom' && cfg.customUrl ? cfg.customUrl : p.endpoint;
-    const headers = { 'Content-Type': 'application/json' };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify({ model, temperature: 0.1, max_tokens: p.maxTokens, messages: [{ role: 'system', content: 'Compilador 1:1 Pine/MQL5/Python a StratView-5 JS. Empieza en línea 1 con indicator(...). Sin wrapper de función ni markdown.' }, { role: 'user', content: promptText }] }) });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data?.error?.message || `API HTTP ${res.status}`);
-    return stripCodeFences(data?.choices?.[0]?.message?.content || '');
-  }
-
   function needsRepair(val, code, rawSrc) {
     if (!val) return null;
-    if (!val.ok) return `Error en Sandbox (${val.stage}): ${val.error}`;
-    if (val.chartVisualCount === 0) {
-      if (/^\s*\(?function\b/.test(String(code || ''))) return 'Envolviste el código en una función sin ejecutar (function(ctx){...}). Quita ese wrapper y empieza la línea 1 directamente con indicator(...).';
-      return 'Compiló pero dibujó 0 elementos en el gráfico (0 plots, 0 líneas, 0 etiquetas, 0 cajas). Revisa Number.isFinite(ph[i]) en vez de !== null, sin wrapper de función, y emite plotLabel/plotLine/plotBox/plot reales.';
+    if (!val.ok) return val.error || 'Error al compilar en Sandbox.';
+    if (Array.isArray(val.visualIssues) && val.visualIssues.length) return val.visualIssues.join(' | ');
+    if (val.chartVisualCount === 0) return 'El indicador compiló pero generó 0 dibujos visibles en el gráfico.';
+    if (val.slowLoop) return `Bucle lento O(N²) detectado (${val.compileMs}ms). Saca pivothigh/pivotlow/ema/sma/atr FUERA del bucle for.`;
+    const src = String(rawSrc || ''), gen = String(code || '');
+    const missing = [];
+    if (/\bbarcolor\s*\(/i.test(src) && !/\bbgcolor\s*\(/i.test(src) && /\bplotBg\s*\(/.test(gen)) {
+      missing.push('ELIMINA plotBg(): el original solo usa barcolor() y NO bgcolor(); usar plotBg tapa las velas.');
     }
-    if (val.slowLoop) return `Código lento (${val.compileMs.toFixed(0)}ms${val.hasNestedSeriesCall ? ' — pivothigh/ema/sma(...)[i] DENTRO de un for' : ''}). Saca todas las llamadas de serie FUERA del bucle for.`;
-    const src = String(rawSrc || ''), missing = [];
-    if (/\blabel\.new\s*\(/.test(src) && !val.labelCount) missing.push('etiquetas plotLabel (el Pine original usa label.new para HH/HL/LH/LL/CHoCH/BMS/SMS/niveles)');
-    if (/\bline\.new\s*\(/.test(src) && !val.lineCount) missing.push('líneas plotLine (el Pine original usa line.new para S/R, CHoCH/BMS/SMS o Auto Fib)');
-    if (/\bbox\.new\s*\(/.test(src) && !val.boxCount && !val.fillCount) missing.push('cajas/zonas plotBox (el Pine original usa box.new para zonas Fib o Premium/Discount)');
-    if (/\btable\.new\s*\(/.test(src) && !val.tableCount) missing.push('tabla plotTable en formato array 2D');
-    if (missing.length) return `Conversión incompleta — omitiste elementos gráficos del Pine original: ${missing.join('; ')}. Implementa TODOS los módulos del Pine original y emite realmente esos dibujos en el gráfico.`;
-    return null;
+    if (/\blabel\.new\s*\(/i.test(src) && (val.labelCount || 0) === 0) missing.push('El original usa label.new() pero no emitiste ningún plotLabel().');
+    if (/\bline\.new\s*\(/i.test(src) && (val.lineCount || 0) === 0) missing.push('El original usa line.new() pero no emitiste ningún plotLine().');
+    if (/\bbox\.new\s*\(/i.test(src) && (val.boxCount || 0) === 0) missing.push('El original usa box.new() pero no emitiste ningún plotBox() con rgba transparente.');
+    if (/\btable\.new\s*\(/i.test(src) && (val.tableCount || 0) === 0) missing.push('El original usa table.new() pero no emitiste plotTable() 2D.');
+    if (/\blabel\.new\s*\(/i.test(src) && /\bline\.new\s*\(/i.test(src) && (val.barCount || 0) >= 1000 && ((val.labelCount || 0) + (val.lineCount || 0)) < 20) {
+      missing.push(`Solo emitiste ${val.labelCount} etiquetas y ${val.lineCount} líneas en ${val.barCount} velas. Emite el histórico completo (últimas 400-500 estructuras) igual que TradingView.`);
+    }
+    return missing.length ? missing.join(' | ') : null;
+  }
+
+  async function callGemini(cfg, prompt, notify) {
+    const prov = PROVIDERS.gemini;
+    const queue = [cfg.model].concat(prov.fallbackModels || []).filter((m, i, a) => m && a.indexOf(m) === i);
+    let lastErr = null;
+    for (let idx = 0; idx < queue.length; idx++) {
+      const m = queue[idx];
+      if (idx > 0) notify(`🔄 Reintentando con modelo respaldo ${m}...`);
+      const url = prov.endpoint.replace('{model}', encodeURIComponent(m)) + `?key=${encodeURIComponent(cfg.apiKey)}`;
+      const isThinking = /gemini-(?:2\.5|3|4)/i.test(m);
+      const genCfg = { temperature: 0.1, maxOutputTokens: prov.maxTokens };
+      if (isThinking) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
+      let res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
+      if (res.status === 400 && isThinking) {
+        delete genCfg.thinkingConfig;
+        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        lastErr = new Error(`Gemini (${m}) HTTP ${res.status}: ${txt.slice(0, 180)}`);
+        if ([404, 429, 500, 503, 504].includes(res.status)) continue;
+        throw lastErr;
+      }
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('\n').trim();
+      if (text) { cfg.model = m; return stripCodeFences(text); }
+      lastErr = new Error(`Gemini (${m}) devolvió respuesta vacía.`);
+    }
+    throw lastErr || new Error('No se pudo obtener respuesta de Gemini.');
+  }
+
+  async function callLLM(cfg, prompt, notify) {
+    if (!cfg.apiKey && cfg.provider !== 'custom') throw new Error(`Configura tu API Key en ⚙️ IA para ${PROVIDERS[cfg.provider]?.name || cfg.provider}.`);
+    if (cfg.provider === 'gemini') return callGemini(cfg, prompt, notify);
+    const prov = PROVIDERS[cfg.provider] || PROVIDERS.openai;
+    const url = cfg.provider === 'custom' && cfg.customUrl ? cfg.customUrl : prov.endpoint;
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+    const res = await fetch(url, {
+      method: 'POST', headers,
+      body: JSON.stringify({
+        model: cfg.model || prov.defaultModel, temperature: 0.1, max_tokens: prov.maxTokens || 8192,
+        messages: [{ role: 'system', content: 'Devuelve únicamente código JavaScript nativo de StratView-5 sin markdown ni explicaciones.' }, { role: 'user', content: prompt }]
+      })
+    });
+    if (!res.ok) throw new Error(`${prov.name} HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 180)}`);
+    const data = await res.json();
+    return stripCodeFences(data?.choices?.[0]?.message?.content || '');
   }
 
   async function convertWithAI(rawCode, userCfg, onProgress) {
@@ -295,25 +314,20 @@
       if (!code) return { ok: false, error: 'La IA devolvió una respuesta vacía.' };
       let val = global.SV5L65IndRuntime?.validateIndicator ? global.SV5L65IndRuntime.validateIndicator(code, { name: title }) : null;
       let repairs = 0, issue = needsRepair(val, code, src);
-      while (issue && repairs < 2) {
+      while (issue && repairs < 3) {
         repairs++;
-        notify(`🔧 Auto-reparando intento ${repairs}/2 (${issue.slice(0, 72)})...`);
+        notify(`🔧 Auto-reparando intento ${repairs}/3 (${issue.slice(0, 78)})...`);
         const fixPrompt = [
-          `Tu código JS de StratView-5 falló la auditoría automática en Sandbox:`,
-          `PROBLEMA: ${issue}`,
+          `Tu código JS de StratView-5 falló la auditoría visual/funcional 1:1 en Sandbox:`,
+          `PROBLEMAS A CORREGIR: ${issue}`,
           `REGLAS OBLIGATORIAS:`,
-          `0. Empieza la línea 1 directamente con indicator("...", { overlay: true }); — PROHIBIDO envolver en (function(ctx){...}).`,
-          `1. Saca pivothigh/pivotlow/ema/sma/atr FUERA de todo bucle for.`,
-          `2. Usa Number.isFinite(val) en lugar de val !== null.`,
-          `3. plotTable(pos, rows, cfg) exige ARRAY 2D de filas: [["WIN", "80"], ["LOSS", "59"]].`,
-          `4. Emite realmente los plotLabel / plotLine / plotBox / plot del indicador original.`,
+          `0. Línea 1: indicator("...", { overlay: true }); — PROHIBIDO envolver en (function(ctx){...}).`,
+          `1. VELAS VISIBLES: PROHIBIDO usar plotBg() para barcolor(). Si usas plotBg/plotBox/plotFill, SIEMPRE rgba(r,g,b,0.10..0.18), NUNCA opaco ni color.black.`,
+          `2. ESTILOS EXACTOS: plotShape usa camelCase ("triangleUp"/"triangleDown"). Para texto limpio sin globo (label.style_none) usa plotLabel(i, p, txt, { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }).`,
+          `3. RENDIMIENTO Y PARIDAD: pivothigh/pivotlow/ema/atr FUERA de todo for, usa Number.isFinite(v), plotTable en array 2D, y emite las últimas 400-500 estructuras históricas.`,
           `Devuelve ÚNICAMENTE el código JavaScript corregido completo (sin markdown).`,
-          ``,
-          `=== CÓDIGO ACTUAL INCOMPLETO/CON FALLO ===`,
-          code,
-          ``,
-          `=== PINE ORIGINAL DE REFERENCIA (NO OMITIR NINGÚN MÓDULO) ===`,
-          src.slice(0, 14000)
+          ``, `=== CÓDIGO ACTUAL CON FALLO ===`, code,
+          ``, `=== CÓDIGO ORIGINAL DE REFERENCIA (FIDELIDAD 1:1) ===`, src.slice(0, 24000)
         ].join('\n');
         const fixed = await callLLM(cfg, fixPrompt, notify);
         if (fixed) { code = fixed; val = global.SV5L65IndRuntime.validateIndicator(code, { name: title }); issue = needsRepair(val, code, src); }
@@ -326,9 +340,9 @@
   }
 
   global.SV5L65IndTranspiler = {
-    VERSION, AI_CFG_KEY, PROVIDERS,
-    getAIConfig, saveAIConfig, detectLanguage, extractTitle, analyzeComplexity,
-    transpileLocal, buildMasterPrompt, convertWithAI, stripCodeFences, unwrapFunctionWrapper
+    VERSION, AI_CFG_KEY, PROVIDERS, getAIConfig, saveAIConfig,
+    detectLanguage, extractTitle, analyzeComplexity, transpileLocal,
+    buildMasterPrompt, convertWithAI, stripCodeFences, unwrapFunctionWrapper
   };
 })(typeof window !== 'undefined' ? window : globalThis);
-// FIN modules/sv5-l65-ind-transpiler.js
+// FIN sv5-l65-ind-transpiler.js
