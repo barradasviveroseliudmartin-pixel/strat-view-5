@@ -1,15 +1,15 @@
 /* ============================================================================
- * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.10)
+ * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.11)
  * - Paridad Visual & Lógica 1:1 exacta con TradingView (SV5IndicatorEngine)
- * - Escudo Anti-Tapado: prohíbe plotBg desde barcolor(), exige rgba transparente
- * - Auditor Universal de Sub-Etiquetas (CHoCH/BMS/SMS/BOS/MSS) y % en [0..100%]
+ * - Escudo Anti-Tapado + Anti-xloc.bar_time (solo índices 0..len-1, cero time[i])
+ * - Auditor Universal (CHoCH/BMS/SMS/BOS/MSS, % en [0..100%], cero tablas falsas)
  * - Offset vertical ±0.25*ATR en etiquetas sobre líneas + presupuesto por módulo
- * - Gemini en vivo (cascada anti-503) + hasta 3 rondas de auto-reparación Sandbox
+ * - Gemini en vivo (cascada + backoff 2.2s en 503/429) + 3 rondas Sandbox (48KB)
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.10';
+  const VERSION = 'vL6-5.11';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
   const PROVIDERS = {
     gemini: {
@@ -186,6 +186,9 @@
       `- PROHIBIDO traducir barcolor(...) de Pine a plotBg(...). Si el original solo usa barcolor(), OMITE plotBg() por completo.`,
       `- Si el original usa bgcolor(...) real, emite plotBg(bgArr) UNA sola vez al final con colores "rgba(r,g,b,0.10)" (alpha <= 0.16) o null. NUNCA uses "#000000", "#0000ff", "black", "blue" ni color.black.`,
       `- En plotBox (Auto Fib, Order Blocks, FVG, Premium/Discount) y plotFill usa SIEMPRE tinte VISIBLE y semitransparente "rgba(r,g,b,0.16)" (alpha 0.14..0.20, NUNCA 0.02 invisible ni >0.35 opaco).`,
+      `=== REGLA #2 (CRÍTICA — COORDENADAS X SOLO ÍNDICES 0..len-1, PROHIBIDO xloc.bar_time) ===`,
+      `- barToX(idx) usa logicalToCoordinate(idx): TODA coordenada X (idx, x1, x2, startIdx, endIdx) en plotLabel/plotLine/plotBox DEBE ser un índice entero de vela en [0, len-1] (ej. i, pivotIdx, len-1).`,
+      `- PROHIBIDO usar xloc.bar_time o pasar timestamps Unix time[i] (valores >1e7 como 1793330100): vuelven INVISIBLES las etiquetas, líneas y cajas. Si el Pine original usa xloc.bar_time o time[i], conviértelo SIEMPRE a índices de barra enteros i.`,
       `=== API VERIFICADA DE SV5IndicatorEngine (YA INYECTADA) ===`,
       `- Series (longitud 'len'): bars, len, time, open, high, low, close, volume, hl2, hlc3, ohlc4, _Symbol`,
       `- Funciones serie (Float64Array(len) con NaN): ema, sma, rma, wma, hma, vwma, dema, tema, tr, atr, rsi, stdev, bb, macd, highest, lowest, linreg, supertrend, donchian, keltner, stoch, pivothigh, pivotlow, change, crossover, crossunder, nz, na`,
@@ -201,14 +204,15 @@
       `  • plotLine(x1, y1, x2, y2, { color: "#10b981", width: 1.2, style: "solid"|"dashed"|"dotted", extendRight: false, text: "", textColor: "#10b981" });`,
       `    ¡OJO! Si el original tiene líneas diagonales punteadas (ej. diagonal Auto Fib entre pivotes), emítelas con style: "dashed".`,
       `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(34,197,94,0.6)", borderWidth: 1, extendRight: true, text: "", textColor: "#e2e8f0", textAlign: "right" });`,
-      `    ¡OJO! Mantén startIdx y x1 dentro de [0, len-1] en la vela real del pivote, usa extendRight: true y emite TODAS las etiquetas de nivel (ej. 0.0% hasta 100.0%).`,
+      `    ¡OJO! Mantén startIdx/endIdx y x1/x2 dentro de [0, len-1] en la vela real del pivote, usa extendRight: true y emite TODAS las etiquetas de nivel (ej. 0.0% hasta 100.0%).`,
       `  • plotHLine(price, { color: "#64748b", lineWidth: 1, lineStyle: "dashed", axisLabelVisible: true });`,
-      `  • plotTable("top-right", [ [{ text: "WIN", color: "#22c55e" }, { text: "80", color: "#22c55e" }], ["LOSS", "59"] ], { title: "Stats" }); // SIEMPRE array 2D`,
+      `  • plotTable("top-right", [ [{ text: "WIN", color: "#22c55e" }, { text: String(wins), color: "#22c55e" }], ["LOSS", String(losses)] ], { title: "Stats" }); // SIEMPRE array 2D con datos reales`,
       `=== REGLAS DE FIDELIDAD LÓGICA 1:1 Y 60 FPS ===`,
       `1. PROHIBIDO O(N²): calcula pivothigh/pivotlow/ema/sma/atr/rsi/highest/lowest UNA sola vez FUERA de bucles for.`,
       `2. NaN NO ES null: comprueba SIEMPRE con Number.isFinite(v), NUNCA v !== null.`,
-      `3. PRESUPUESTO INDEPENDIENTE POR MÓDULO: Si hay varios módulos (ej. S/R de pivotes HH/HL/LH/LL + SMC + Auto Fib), NUNCA dejes que un módulo recorte al otro; emite hasta ~120 líneas S/R, ~350 estructuras SMC históricas y TODAS las bandas/diagonales/etiquetas Fib activas.`,
-      `4. PROHIBIDO SIMPLIFICAR MÁQUINAS DE ESTADO: Si el original distingue múltiples eventos estructurales (ej. CHoCH, BMS y SMS, o BOS y MSS), implementa EXACTAMENTE las condiciones reales de CADA UNO sin omitir ninguno, con contadores WIN/LOSS fieles y probabilidades SIEMPRE acotadas en [0%, 100%]. Responde SOLO con código JS limpio sin \`\`\`.`,
+      `3. PRESUPUESTO INDEPENDIENTE POR MÓDULO: Si hay varios módulos (ej. S/R de pivotes HH/HL/LH/LL + SMC + FVG + Auto Fib), NUNCA dejes que un módulo recorte al otro; emite hasta ~120 líneas S/R, ~350 estructuras SMC históricas y TODAS las bandas/diagonales/etiquetas Fib activas.`,
+      `4. PROHIBIDO SIMPLIFICAR MÁQUINAS DE ESTADO: Si el original distingue múltiples eventos estructurales (ej. CHoCH, BMS y SMS, o BOS y MSS), implementa EXACTAMENTE las condiciones reales de CADA UNO sin omitir ninguno, con contadores WIN/LOSS fieles y probabilidades SIEMPRE acotadas en [0%, 100%].`,
+      `5. PROHIBIDO MÉTRICAS/TABLAS HARDCODEADAS FALSAS: NUNCA inventes valores fijos falsos en plotTable (ej. "Efficiency: 85%", "Win Rate: 75%"). Calcula CADA celda dinámicamente con los contadores, estados y fórmulas reales del script original. Responde SOLO con código JS limpio sin \`\`\`.`,
       `=== CÓDIGO ORIGINAL A CONVERTIR 1:1 ===`,
       String(rawCode || '').trim()
     ].join('\n');
@@ -250,6 +254,9 @@
     if (val.chartVisualCount === 0) return 'El indicador compiló pero generó 0 dibujos visibles en el gráfico.';
     if (val.slowLoop) return `Bucle lento O(N²) detectado (${val.compileMs}ms). Saca pivothigh/pivotlow/ema/sma/atr FUERA del bucle for.`;
     const src = String(rawSrc || ''), gen = String(code || ''), missing = [];
+    if (/\b(?:plotLabel|plotLine|plotBox)\s*\(\s*time\s*\[|\b(?:plotLine|plotBox)\s*\([^,\n]+,[^,\n]+,\s*time\s*\[/.test(gen)) {
+      missing.push('PROHIBIDO usar time[i] (xloc.bar_time) en plotLabel/plotLine/plotBox: usa SIEMPRE índices de vela enteros en [0, len-1].');
+    }
     if (/\bbarcolor\s*\(/i.test(src) && !/\bbgcolor\s*\(/i.test(src) && /\bplotBg\s*\(/.test(gen)) missing.push('ELIMINA plotBg(): el original solo usa barcolor() y NO bgcolor(); usar plotBg tapa las velas.');
     if (/\blabel\.new\s*\(/i.test(src) && (val.labelCount || 0) === 0) missing.push('El original usa label.new() pero no emitiste ningún plotLabel().');
     if (/\bline\.new\s*\(/i.test(src) && (val.lineCount || 0) === 0) missing.push('El original usa line.new() pero no emitiste ningún plotLine().');
@@ -264,6 +271,7 @@
 
   async function callGemini(cfg, prompt, notify) {
     const prov = PROVIDERS.gemini, queue = [cfg.model].concat(prov.fallbackModels || []).filter((m, i, a) => m && a.indexOf(m) === i);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     let lastErr = null;
     for (let idx = 0; idx < queue.length; idx++) {
       const m = queue[idx];
@@ -271,15 +279,21 @@
       const url = prov.endpoint.replace('{model}', encodeURIComponent(m)) + `?key=${encodeURIComponent(cfg.apiKey)}`;
       const isThinking = /gemini-(?:2\.5|3|4)/i.test(m), genCfg = { temperature: 0.1, maxOutputTokens: prov.maxTokens };
       if (isThinking) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
-      let res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
-      if (res.status === 400 && isThinking) {
-        delete genCfg.thinkingConfig;
-        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
+      const postReq = () => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
+      let res = await postReq();
+      if (res.status === 503 || res.status === 429) {
+        notify(`⏳ Gemini (${m}) HTTP ${res.status}, pausa backoff 2.2s y reintento...`);
+        await sleep(2200);
+        res = await postReq();
       }
+      if (res.status === 400 && isThinking) { delete genCfg.thinkingConfig; res = await postReq(); }
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
         lastErr = new Error(`Gemini (${m}) HTTP ${res.status}: ${txt.slice(0, 180)}`);
-        if ([404, 429, 500, 503, 504].includes(res.status)) continue;
+        if ([404, 429, 500, 503, 504].includes(res.status)) {
+          if ((res.status === 503 || res.status === 429) && idx + 1 < queue.length) await sleep(2200);
+          continue;
+        }
         throw lastErr;
       }
       const data = await res.json(), parts = data?.candidates?.[0]?.content?.parts || [];
@@ -325,11 +339,12 @@
           `REGLAS OBLIGATORIAS:`,
           `0. Línea 1: indicator("...", { overlay: true }); — PROHIBIDO envolver en (function(ctx){...}).`,
           `1. VELAS VISIBLES: PROHIBIDO usar plotBg() para barcolor(). En plotBox/plotFill usa rgba(r,g,b,0.14..0.20).`,
-          `2. ESTILOS EXACTOS: plotShape en camelCase ("triangleUp"/"triangleDown"). Para texto limpio sin globo sobre líneas usa plotLabel(i, y ± atr*0.25, txt, { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }).`,
-          `3. PARIDAD 1:1 COMPLETA: pivothigh/pivotlow/ema/atr FUERA de todo for, usa Number.isFinite(v), plotTable en array 2D, presupuesto independiente por módulo (S/R + SMC completo con CHoCH/BMS/SMS + Auto Fib tintado con diagonal dashed y 0%-100%), probabilidades SIEMPRE en [0%, 100%].`,
+          `2. COORDENADAS X SOLO ÍNDICES [0..len-1]: PROHIBIDO xloc.bar_time / time[i] en plotLabel/plotLine/plotBox (pasa SIEMPRE índices enteros de barra i, pivotIdx, len-1).`,
+          `3. ESTILOS EXACTOS: plotShape en camelCase ("triangleUp"/"triangleDown"). Para texto limpio sin globo sobre líneas usa plotLabel(i, y ± atr*0.25, txt, { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }).`,
+          `4. PARIDAD 1:1 REAL: pivothigh/pivotlow/ema/atr FUERA de todo for, Number.isFinite(v), plotTable en array 2D SIN métricas hardcodeadas falsas, presupuesto independiente por módulo (S/R + SMC completo + FVG + Auto Fib tintado), probabilidades en [0%, 100%].`,
           `Devuelve ÚNICAMENTE el código JavaScript corregido completo (sin markdown).`,
           `=== CÓDIGO ACTUAL CON FALLO ===`, code,
-          `=== CÓDIGO ORIGINAL DE REFERENCIA (FIDELIDAD 1:1) ===`, src.slice(0, 28000)
+          `=== CÓDIGO ORIGINAL DE REFERENCIA (FIDELIDAD 1:1) ===`, src.slice(0, 48000)
         ].join('\n');
         const fixed = await callLLM(cfg, fixPrompt, notify);
         if (fixed) { code = fixed; val = global.SV5L65IndRuntime.validateIndicator(code, { name: title }); issue = needsRepair(val, code, src); }

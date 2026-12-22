@@ -1,13 +1,14 @@
 /* ============================================================================
- * STRATVIEW-5 · FASE L6-5 · RUNTIME, LIBRERÍA TA Y VALIDADOR SANDBOX (vL6-5.7)
+ * STRATVIEW-5 · FASE L6-5 · RUNTIME, LIBRERÍA TA Y VALIDADOR SANDBOX (vL6-5.8)
  * - Escudo Anti-Tapado de Velas (detecta plotBg/plotBox opacos, estilos inválidos)
+ * - Escudo Anti-xloc.bar_time (rechaza timestamps Unix > 1e7 en label/box/line)
  * - Sanitizador determinista de primitivas SV5IndicatorEngine (triangleUp, label)
  * - Prioriza rawMT5Candles + guardado directo IndexedDB SV5ScriptFolders
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.7';
+  const VERSION = 'vL6-5.8';
   const CUSTOM_LIB_KEY = 'sv5_l65_custom_indicators_v1';
   const VALID_SHAPE_STYLES = new Set(['triangleUp', 'triangleDown', 'arrowUp', 'arrowDown', 'circle', 'diamond', 'cross']);
   const VALID_LABEL_STYLES = new Set(['up', 'down', 'center']);
@@ -196,8 +197,9 @@
 
   function auditCanvasOps(compiled, barLen) {
     const ops = Array.isArray(compiled?.canvasOps) ? compiled.canvasOps : [];
-    let opaqueBgCount = 0, opaqueBoxCount = 0, opaqueFillCount = 0, badShapeStyleCount = 0, badLabelStyleCount = 0, outOfRangeOps = 0;
-    let opaqueBgSample = '', badShapeSample = '';
+    let opaqueBgCount = 0, opaqueBoxCount = 0, opaqueFillCount = 0, badShapeStyleCount = 0, badLabelStyleCount = 0, outOfRangeOps = 0, timestampOps = 0;
+    let opaqueBgSample = '', badShapeSample = '', tsSample = '';
+    const isTs = (v) => typeof v === 'number' && v > 1e7;
     for (const op of ops) {
       if (!op) continue;
       if (op.type === 'bg' && Array.isArray(op.colors)) {
@@ -207,25 +209,30 @@
         }
       } else if (op.type === 'box') {
         if (op.bgColor && parseColorAlpha(op.bgColor) > 0.38) opaqueBoxCount++;
-        if (op.startIdx < 0 || op.endIdx < 0 || op.startIdx > barLen + 40) outOfRangeOps++;
+        if (isTs(op.startIdx) || isTs(op.endIdx)) { timestampOps++; if (!tsSample) tsSample = String(op.startIdx); }
+        else if (op.startIdx < 0 || op.endIdx < 0 || op.startIdx > barLen + 40) outOfRangeOps++;
       } else if (op.type === 'fill') {
         for (const c of [op.color, op.bullColor, op.bearColor]) if (typeof c === 'string' && c && parseColorAlpha(c) > 0.38) { opaqueFillCount++; break; }
       } else if (op.type === 'shape') {
         if (op.style && !VALID_SHAPE_STYLES.has(op.style)) { badShapeStyleCount++; if (!badShapeSample) badShapeSample = String(op.style); }
       } else if (op.type === 'label') {
         if (op.style && !VALID_LABEL_STYLES.has(op.style)) badLabelStyleCount++;
+        if (isTs(op.idx)) { timestampOps++; if (!tsSample) tsSample = String(op.idx); }
+        else if (op.idx < 0 || op.idx > barLen + 60) outOfRangeOps++;
       } else if (op.type === 'line') {
-        if (op.x1 < 0 || op.x2 < 0 || op.x1 > barLen + 60) outOfRangeOps++;
+        if (isTs(op.x1) || isTs(op.x2)) { timestampOps++; if (!tsSample) tsSample = String(op.x1); }
+        else if (op.x1 < 0 || op.x2 < 0 || op.x1 > barLen + 60) outOfRangeOps++;
       }
     }
     const visualIssues = [];
     if (opaqueBgCount > 0) visualIssues.push(`plotBg usa color opaco (${opaqueBgSample}) que tapa las velas del gráfico. PROHIBIDO traducir barcolor() a plotBg(); usa plotBg solo para bgcolor() real con rgba(r,g,b,0.08..0.16).`);
+    if (timestampOps > 0) visualIssues.push(`${timestampOps} dibujos usan timestamps Unix (ej. time[i]=${tsSample}, xloc.bar_time) en vez de índice de barra (0..len-1) y desaparecen del gráfico. Reemplaza TODOS los time[i] por el índice entero de vela i.`);
     if (opaqueBoxCount > 0) visualIssues.push(`${opaqueBoxCount} plotBox usan bgColor opaco (alpha > 0.38) que tapa las velas; usa rgba(r,g,b,0.10..0.20).`);
     if (opaqueFillCount > 0) visualIssues.push(`${opaqueFillCount} plotFill usan color opaco (alpha > 0.38); usa rgba(r,g,b,0.10..0.20).`);
     if (badShapeStyleCount > 0) visualIssues.push(`plotShape usa style inválido (${badShapeSample}) que dibuja cuadros gigantes; usa camelCase exacto ('triangleUp','triangleDown','circle','diamond','cross').`);
     if (badLabelStyleCount > 0) visualIssues.push(`${badLabelStyleCount} plotLabel usan style inválido (ej. 'none'); para texto limpio transparente usa { style: 'center', color: 'rgba(0,0,0,0)', textColor: '#...' }.`);
-    if (outOfRangeOps > 0) visualIssues.push(`${outOfRangeOps} líneas/cajas usan índices fuera de rango (<0 o muy >len).`);
-    return { opaqueBgCount, opaqueBoxCount, opaqueFillCount, badShapeStyleCount, badLabelStyleCount, outOfRangeOps, opaqueBgSample, visualIssues };
+    if (outOfRangeOps > 0) visualIssues.push(`${outOfRangeOps} dibujos usan índices fuera de rango (<0 o muy >len); usa índices de vela [0..len-1].`);
+    return { opaqueBgCount, timestampOps, opaqueBoxCount, opaqueFillCount, badShapeStyleCount, badLabelStyleCount, outOfRangeOps, opaqueBgSample, visualIssues };
   }
 
   function validateIndicator(code, opts) {
@@ -240,11 +247,12 @@
       return { ok: false, stage: 'table', error: 'plotTable(pos, rows) exige un array 2D de filas (ej. [["WIN","80"], ["LOSS","59"]]), no objetos sueltos.', health: 'ERROR', compileMs: Number(res.compileMs || 0) };
     }
     const audit = auditCanvasOps(res, bars.length);
-    if (audit.opaqueBgCount > 0) {
+    if (audit.opaqueBgCount > 0 || audit.timestampOps > 0) {
       return {
-        ok: false, stage: 'visual_bg', error: audit.visualIssues[0], health: 'ERROR',
+        ok: false, stage: audit.opaqueBgCount > 0 ? 'visual_bg' : 'visual_idx',
+        error: audit.visualIssues[0], health: 'ERROR',
         compileMs: Number(res.compileMs || 0), barCount: bars.length, visualIssues: audit.visualIssues,
-        opaqueBgCount: audit.opaqueBgCount, opaqueBoxCount: audit.opaqueBoxCount
+        opaqueBgCount: audit.opaqueBgCount, timestampOps: audit.timestampOps, opaqueBoxCount: audit.opaqueBoxCount
       };
     }
     const sig = extractSignalsFromCompiled(res);
