@@ -1,5 +1,5 @@
 /* ============================================================================
- * STRATVIEW-5 · FASE L6-5 · RUNTIME, LIBRERÍA TA Y VALIDADOR SANDBOX (vL6-5.6)
+ * STRATVIEW-5 · FASE L6-5 · RUNTIME, LIBRERÍA TA Y VALIDADOR SANDBOX (vL6-5.7)
  * - Escudo Anti-Tapado de Velas (detecta plotBg/plotBox opacos, estilos inválidos)
  * - Sanitizador determinista de primitivas SV5IndicatorEngine (triangleUp, label)
  * - Prioriza rawMT5Candles + guardado directo IndexedDB SV5ScriptFolders
@@ -7,7 +7,7 @@
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.6';
+  const VERSION = 'vL6-5.7';
   const CUSTOM_LIB_KEY = 'sv5_l65_custom_indicators_v1';
   const VALID_SHAPE_STYLES = new Set(['triangleUp', 'triangleDown', 'arrowUp', 'arrowDown', 'circle', 'diamond', 'cross']);
   const VALID_LABEL_STYLES = new Set(['up', 'down', 'center']);
@@ -55,6 +55,10 @@
       else nb = `color: 'rgba(0,0,0,0)', ${nb}`;
       return `plotLabel(${head}{${nb}})`;
     });
+    const shims = [];
+    if (/\bbarcolor\b/.test(s) && !/\b(?:const|let|var|function)\s+barcolor\b/.test(s)) shims.push('let barcolor = () => {};');
+    if (/\balertcondition\s*\(/.test(s) && !/\b(?:const|let|var|function)\s+alertcondition\b/.test(s)) shims.push('const alertcondition = () => {};');
+    if (shims.length) s = shims.join('\n') + '\n' + s;
     return s;
   }
 
