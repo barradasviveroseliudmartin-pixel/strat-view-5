@@ -1,5 +1,5 @@
 /* ============================================================================
- * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.12)
+ * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.13)
  * - Paridad Visual & Lógica 1:1 con TradingView (defval exactos, color(na), box.delete)
  * - Escudo Anti-Tapado + Anti-xloc.bar_time (solo índices 0..len-1, cero time[i])
  * - Auditor Universal (CHoCH/BMS/SMS/BOS/MSS, Forex 5-dec, <=250 cajas si box.delete)
@@ -9,12 +9,12 @@
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.12';
+  const VERSION = 'vL6-5.13';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
   const PROVIDERS = {
     gemini: {
       name: 'Google Gemini (Gratis)', defaultModel: 'gemini-3.8-flash',
-      fallbackModels: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+      fallbackModels: ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
       endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', maxTokens: 16384
     },
     groq: { name: 'Groq Llama 3.3 (Gratis)', defaultModel: 'llama-3.3-70b-versatile', endpoint: 'https://api.groq.com/openai/v1/chat/completions', maxTokens: 8192 },
@@ -196,8 +196,8 @@
       `  • plotLabel(idx, price, "Texto", { style: "down"|"up"|"center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 });`,
       `    ¡CRÍTICO! SOLO usa globo sólido (style:"down"|"up", color:"#hex") si el Pine original pasa un color de fondo OPACO explícito en label.new. Si Pine usa color=na, color=color(na), color.new(...,100) o label.style_none (ej. BOS, CHoCH, EQH, EQL, Strong High, Weak Low, BMS, SMS, Fib), usa SIEMPRE texto limpio transparente: { style: "center", color: "rgba(0,0,0,0)", textColor: "#...", fontSize: 10 }.`,
       `    ¡CERO TEXTO TACHADO! Si un texto transparente va junto a una línea horizontal en precio 'y', calcula const _atr14 = atr(14) fuera del bucle y ponlo en (y + _atr14[i]*0.25) arriba o (y - _atr14[i]*0.25) abajo.`,
-      `  • plotLine(x1, y1, x2, y2, { color: "#10b981", width: 1.2, style: "solid"|"dashed"|"dotted", extendRight: false, text: "", textColor: "#10b981" });`,
-      `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(0,0,0,0)", borderWidth: 0, extendRight: true, text: "", textColor: "#e2e8f0", textAlign: "right" });`,
+      `  • plotLine(x1, y1, x2, y2, { color: "#10b981", width: 1.2, style: "solid"|"dashed"|"dotted", extendRight: false }); // PROHIBIDO text en plotLine: usa plotLabel(midX, y±atr*0.28)`,
+      `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(0,0,0,0)", borderWidth: 0, extendRight: true }); // OB activos: endIdx=len-1, extendRight:true`,
       `  • plotHLine(price, { color: "#64748b", lineWidth: 1, lineStyle: "dashed", axisLabelVisible: true });`,
       `  • plotTable("top-right"|"bottom-right"|"bottom-left"|"top-left", [[{ text: "M", color: "#fff" }, ...]], { title: "Stats" }); // SIEMPRE kebab-case y array 2D`,
       `=== REGLAS DE FIDELIDAD LÓGICA 1:1 Y 60 FPS ===`,
@@ -249,6 +249,7 @@
     if (/\b(?:plotLabel|plotLine|plotBox)\s*\(\s*time\s*\[|\b(?:plotLine|plotBox)\s*\([^,\n]+,[^,\n]+,\s*time\s*\[/.test(gen)) missing.push('PROHIBIDO usar time[i] (xloc.bar_time) en plotLabel/plotLine/plotBox: usa SIEMPRE índices enteros en [0, len-1].');
     if (/\b(?:price|lvl|fib|level)\w*\.toFixed\(\s*2\s*\)/i.test(gen)) missing.push('PROHIBIDO .toFixed(2) fijo en precios (trunca EURUSD a 1.08). Usa decimales adaptativos: p.toFixed(Math.abs(p)<10?5:Math.abs(p)<1000?3:2).');
     if (/\bbox\.delete\s*\(/i.test(src) && (val.boxCount || 0) > 250) missing.push(`Emitiste ${val.boxCount} cajas aunque el original usa box.delete() para borrar mitigadas. Gestiona el array en memoria y llama plotBox() AL FINAL solo con cajas activas/sobrevivientes.`);
+    if (src.split(/\r?\n/).length > 600 && gen.split(/\r?\n/).length < 180) missing.push('Traducción truncada/incompleta: el script original supera 600 líneas; implementa TODOS los módulos (SMC, Order Blocks extendRight, FVG mitigados, Strong/Weak High/Low, EQH/EQL con ATR200).');
     if (/\bbarcolor\s*\(/i.test(src) && !/\bbgcolor\s*\(/i.test(src) && /\bplotBg\s*\(/.test(gen)) missing.push('ELIMINA plotBg(): el original solo usa barcolor() y NO bgcolor(); usar plotBg tapa las velas.');
     if (/\blabel\.new\s*\(/i.test(src) && (val.labelCount || 0) === 0) missing.push('El original usa label.new() pero no emitiste ningún plotLabel().');
     if (/\bline\.new\s*\(/i.test(src) && (val.lineCount || 0) === 0) missing.push('El original usa line.new() pero no emitiste ningún plotLine().');
@@ -272,9 +273,10 @@
       if (isThinking) genCfg.thinkingConfig = { thinkingLevel: 'MEDIUM', includeThoughts: false };
       const postReq = () => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: genCfg }) });
       let res = await postReq();
-      if (res.status === 503 || res.status === 429) {
-        notify(`⏳ Gemini (${m}) HTTP ${res.status}, pausa backoff 2.2s y reintento...`);
-        await sleep(2200);
+      for (const waitMs of (idx === 0 ? [2200, 3500] : [2200])) {
+        if (res.status !== 503 && res.status !== 429) break;
+        notify(`⏳ Gemini (${m}) HTTP ${res.status}, pausa backoff ${(waitMs / 1000).toFixed(1)}s y reintento...`);
+        await sleep(waitMs);
         res = await postReq();
       }
       if (res.status === 400 && isThinking) { delete genCfg.thinkingConfig; res = await postReq(); }
