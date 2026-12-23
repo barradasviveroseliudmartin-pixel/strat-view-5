@@ -1,15 +1,15 @@
 /* ============================================================================
- * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.11)
- * - Paridad Visual & Lógica 1:1 exacta con TradingView (SV5IndicatorEngine)
+ * STRATVIEW-5 · FASE L6-5 · TRANSPILADOR 1:1 + SUPER-AGENTE IA (vL6-5.12)
+ * - Paridad Visual & Lógica 1:1 con TradingView (defval exactos, color(na), box.delete)
  * - Escudo Anti-Tapado + Anti-xloc.bar_time (solo índices 0..len-1, cero time[i])
- * - Auditor Universal (CHoCH/BMS/SMS/BOS/MSS, % en [0..100%], cero tablas falsas)
- * - Offset vertical ±0.25*ATR en etiquetas sobre líneas + presupuesto por módulo
+ * - Auditor Universal (CHoCH/BMS/SMS/BOS/MSS, Forex 5-dec, <=250 cajas si box.delete)
+ * - Offset vertical ±0.25*ATR + kebab-case en plotTable + presupuesto por módulo
  * - Gemini en vivo (cascada + backoff 2.2s en 503/429) + 3 rondas Sandbox (48KB)
  * ============================================================================ */
 (function (global) {
   'use strict';
 
-  const VERSION = 'vL6-5.11';
+  const VERSION = 'vL6-5.12';
   const AI_CFG_KEY = 'sv5_l65_ai_cfg_v1';
   const PROVIDERS = {
     gemini: {
@@ -170,49 +170,41 @@
     let s = String(text || '').trim();
     const fenced = s.match(/```(?:javascript|js|stratscript)?\s*([\s\S]*?)```/i);
     if (fenced) s = fenced[1].trim();
-    s = unwrapFunctionWrapper(s.replace(/^`+|`+$/g, '').trim());
+    s = unwrapFunctionWrapper(s.replace(/^`+|`+$/g, '').trim()).replace(/(['"])(top|bottom)_(left|right)\1/g, '$1$2-$3$1');
     return global.SV5L65IndRuntime?.sanitizeVisualCode ? global.SV5L65IndRuntime.sanitizeVisualCode(s) : s;
   }
 
   function buildMasterPrompt(rawCode, langLabel) {
     return [
       `Eres un compilador experto 1:1 de ${langLabel || 'TradingView Pine Script'} a StratView-5 JavaScript nativo.`,
-      `OBJETIVO: Traduce TODOS los módulos, fórmulas, máquinas de estado, inputs y elementos visuales del código ORIGINAL con FIDELIDAD 1:1 EXACTA a TradingView.`,
-      `=== REGLA #0 (CRÍTICA): CÓDIGO DIRECTO DE NIVEL SUPERIOR ===`,
-      `- EMPIEZA LA LÍNEA 1 DIRECTAMENTE CON: indicator("Nombre Exacto", { overlay: true });`,
-      `- PROHIBIDO envolver en (function(ctx){...}), function run(){...}, IIFE o export default.`,
-      `=== REGLA #1 (CRÍTICA — VELAS SIEMPRE 100% VISIBLES) ===`,
-      `- El canvas de StratView-5 dibuja ENCIMA de las velas. Cualquier relleno opaco BORRA las velas.`,
-      `- PROHIBIDO traducir barcolor(...) de Pine a plotBg(...). Si el original solo usa barcolor(), OMITE plotBg() por completo.`,
-      `- Si el original usa bgcolor(...) real, emite plotBg(bgArr) UNA sola vez al final con colores "rgba(r,g,b,0.10)" (alpha <= 0.16) o null. NUNCA uses "#000000", "#0000ff", "black", "blue" ni color.black.`,
-      `- En plotBox (Auto Fib, Order Blocks, FVG, Premium/Discount) y plotFill usa SIEMPRE tinte VISIBLE y semitransparente "rgba(r,g,b,0.16)" (alpha 0.14..0.20, NUNCA 0.02 invisible ni >0.35 opaco).`,
-      `=== REGLA #2 (CRÍTICA — COORDENADAS X SOLO ÍNDICES 0..len-1, PROHIBIDO xloc.bar_time) ===`,
-      `- barToX(idx) usa logicalToCoordinate(idx): TODA coordenada X (idx, x1, x2, startIdx, endIdx) en plotLabel/plotLine/plotBox DEBE ser un índice entero de vela en [0, len-1] (ej. i, pivotIdx, len-1).`,
-      `- PROHIBIDO usar xloc.bar_time o pasar timestamps Unix time[i] (valores >1e7 como 1793330100): vuelven INVISIBLES las etiquetas, líneas y cajas. Si el Pine original usa xloc.bar_time o time[i], conviértelo SIEMPRE a índices de barra enteros i.`,
+      `OBJETIVO: Traduce TODOS los módulos, fórmulas, máquinas de estado, inputs y elementos visuales del código ORIGINAL con FIDELIDAD VISUAL Y LÓGICA 1:1 EXACTA a TradingView.`,
+      `=== REGLA #0 (CRÍTICA): CÓDIGO DIRECTO + DEFAULTS EXACTOS DE INPUTS ===`,
+      `- EMPIEZA LA LÍNEA 1 CON: indicator("Nombre Exacto", { overlay: true }); — PROHIBIDO envolver en IIFE/function/export.`,
+      `- RESPETA 100% EL defval EXACTO DE CADA input.bool / input.string / input.int DEL ORIGINAL. Si en Pine un módulo viene en false (ej. Show Swings HH/HL, Premium/Discount, Dashboard, Auto Fib), DEBE quedar en false por defecto. PROHIBIDO activar etiquetas o módulos apagados en el original.`,
+      `=== REGLA #1 (CRÍTICA — VELAS VISIBLES, ZERO BOX-SPAM, COORDENADAS X SOLO ÍNDICES 0..len-1) ===`,
+      `- PROHIBIDO traducir barcolor(...) a plotBg(...). Para bgcolor(...) real usa rgba(r,g,b,0.10) (alpha<=0.16) o null.`,
+      `- barToX(idx) SOLO acepta índices enteros [0, len-1]. PROHIBIDO xloc.bar_time o timestamps Unix time[i] (>1e7) en plotLabel/plotLine/plotBox: convierte SIEMPRE a índice entero de barra i.`,
+      `- RESPETA box.delete/line.delete/label.delete Y MITIGACIÓN: gestiona los arrays en memoria durante el bucle y llama plotBox/plotLine/plotLabel AL FINAL solo con los elementos que SOBREVIVEN (NUNCA emitas cientos de FVG/OB mitigados que el original borra). Si en Pine border_color es na/transparente, pon borderColor: "rgba(0,0,0,0)", borderWidth: 0 y bgColor "rgba(r,g,b,0.16)".`,
       `=== API VERIFICADA DE SV5IndicatorEngine (YA INYECTADA) ===`,
-      `- Series (longitud 'len'): bars, len, time, open, high, low, close, volume, hl2, hlc3, ohlc4, _Symbol`,
+      `- Series ('len'): bars, len, time, open, high, low, close, volume, hl2, hlc3, ohlc4, _Symbol`,
       `- Funciones serie (Float64Array(len) con NaN): ema, sma, rma, wma, hma, vwma, dema, tema, tr, atr, rsi, stdev, bb, macd, highest, lowest, linreg, supertrend, donchian, keltner, stoch, pivothigh, pivotlow, change, crossover, crossunder, nz, na`,
       `- Inputs: input.int(def,lbl,opts), input.float(def,lbl,opts), input.bool(def,lbl,opts), input.color("#hex",lbl,opts), input.source(close,lbl,opts), input.string(def,lbl,{options:[...]})`,
-      `- Primitivas gráficas (PARIDAD 1:1 EXACTA CON TRADINGVIEW):`,
+      `- Primitivas gráficas (PARIDAD VISUAL 1:1 CON TRADINGVIEW):`,
       `  • plot(seriesFloat64, { title: "Nombre", color: "#38bdf8", lineWidth: 2, lineStyle: "solid"|"dashed"|"dotted" });`,
       `  • plotFill(seriesA, seriesB, { color: "rgba(56,189,248,0.14)", bullColor: "rgba(34,197,94,0.16)", bearColor: "rgba(239,68,68,0.16)" });`,
-      `  • plotShape(condArrOrIdx, { style: "triangleUp"|"triangleDown"|"arrowUp"|"arrowDown"|"circle"|"diamond"|"cross", location: "belowbar"|"abovebar", size: "tiny"|"small"|"normal", color: "#10b981", text: "", textColor: "#ffffff" });`,
-      `    ¡OJO! style DEBE ser camelCase exacto. NO inventes plotShape BUY/SELL si no están activos por defecto en el original; respeta exactamente cada input.bool.`,
-      `  • plotLabel(idx, price, "Texto", { style: "down"|"up"|"center", color: "#ef4444", textColor: "#ffffff", fontSize: 10 });`,
-      `    ¡OJO! NO existe style:"none". Para badges sólidos (HH/LH arriba -> style:"down"; HL/LL abajo -> style:"up"). Para TEXTO LIMPIO TRANSPARENTE (CHoCH, BMS, SMS, BOS, 0.0%-100.0%, probabilidades), usa: { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }.`,
-      `    ¡CRÍTICO — CERO TEXTO TACHADO! Si un texto transparente va junto a una línea horizontal en precio 'y', NUNCA lo coloques en 'y' exacto: calcula const _atr14 = atr(14) fuera del bucle y ponlo en (y + _atr14[i]*0.25) si es alcista/arriba o (y - _atr14[i]*0.25) si es bajista/abajo.`,
+      `  • plotShape(condArrOrIdx, { style: "triangleUp"|"triangleDown"|"arrowUp"|"arrowDown"|"circle"|"diamond"|"cross", location: "belowbar"|"abovebar", size: "tiny"|"small"|"normal", color: "#10b981", text: "", textColor: "#ffffff" }); // camelCase exacto`,
+      `  • plotLabel(idx, price, "Texto", { style: "down"|"up"|"center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 });`,
+      `    ¡CRÍTICO! SOLO usa globo sólido (style:"down"|"up", color:"#hex") si el Pine original pasa un color de fondo OPACO explícito en label.new. Si Pine usa color=na, color=color(na), color.new(...,100) o label.style_none (ej. BOS, CHoCH, EQH, EQL, Strong High, Weak Low, BMS, SMS, Fib), usa SIEMPRE texto limpio transparente: { style: "center", color: "rgba(0,0,0,0)", textColor: "#...", fontSize: 10 }.`,
+      `    ¡CERO TEXTO TACHADO! Si un texto transparente va junto a una línea horizontal en precio 'y', calcula const _atr14 = atr(14) fuera del bucle y ponlo en (y + _atr14[i]*0.25) arriba o (y - _atr14[i]*0.25) abajo.`,
       `  • plotLine(x1, y1, x2, y2, { color: "#10b981", width: 1.2, style: "solid"|"dashed"|"dotted", extendRight: false, text: "", textColor: "#10b981" });`,
-      `    ¡OJO! Si el original tiene líneas diagonales punteadas (ej. diagonal Auto Fib entre pivotes), emítelas con style: "dashed".`,
-      `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(34,197,94,0.6)", borderWidth: 1, extendRight: true, text: "", textColor: "#e2e8f0", textAlign: "right" });`,
-      `    ¡OJO! Mantén startIdx/endIdx y x1/x2 dentro de [0, len-1] en la vela real del pivote, usa extendRight: true y emite TODAS las etiquetas de nivel (ej. 0.0% hasta 100.0%).`,
+      `  • plotBox(startIdx, topPrice, endIdx, bottomPrice, { bgColor: "rgba(34,197,94,0.16)", borderColor: "rgba(0,0,0,0)", borderWidth: 0, extendRight: true, text: "", textColor: "#e2e8f0", textAlign: "right" });`,
       `  • plotHLine(price, { color: "#64748b", lineWidth: 1, lineStyle: "dashed", axisLabelVisible: true });`,
-      `  • plotTable("top-right", [ [{ text: "WIN", color: "#22c55e" }, { text: String(wins), color: "#22c55e" }], ["LOSS", String(losses)] ], { title: "Stats" }); // SIEMPRE array 2D con datos reales`,
+      `  • plotTable("top-right"|"bottom-right"|"bottom-left"|"top-left", [[{ text: "M", color: "#fff" }, ...]], { title: "Stats" }); // SIEMPRE kebab-case y array 2D`,
       `=== REGLAS DE FIDELIDAD LÓGICA 1:1 Y 60 FPS ===`,
-      `1. PROHIBIDO O(N²): calcula pivothigh/pivotlow/ema/sma/atr/rsi/highest/lowest UNA sola vez FUERA de bucles for.`,
-      `2. NaN NO ES null: comprueba SIEMPRE con Number.isFinite(v), NUNCA v !== null.`,
-      `3. PRESUPUESTO INDEPENDIENTE POR MÓDULO: Si hay varios módulos (ej. S/R de pivotes HH/HL/LH/LL + SMC + FVG + Auto Fib), NUNCA dejes que un módulo recorte al otro; emite hasta ~120 líneas S/R, ~350 estructuras SMC históricas y TODAS las bandas/diagonales/etiquetas Fib activas.`,
-      `4. PROHIBIDO SIMPLIFICAR MÁQUINAS DE ESTADO: Si el original distingue múltiples eventos estructurales (ej. CHoCH, BMS y SMS, o BOS y MSS), implementa EXACTAMENTE las condiciones reales de CADA UNO sin omitir ninguno, con contadores WIN/LOSS fieles y probabilidades SIEMPRE acotadas en [0%, 100%].`,
-      `5. PROHIBIDO MÉTRICAS/TABLAS HARDCODEADAS FALSAS: NUNCA inventes valores fijos falsos en plotTable (ej. "Efficiency: 85%", "Win Rate: 75%"). Calcula CADA celda dinámicamente con los contadores, estados y fórmulas reales del script original. Responde SOLO con código JS limpio sin \`\`\`.`,
+      `1. PROHIBIDO O(N²): calcula pivothigh/pivotlow/ema/sma/atr/rsi/highest/lowest UNA vez FUERA de bucles for; usa Number.isFinite(v), NUNCA v !== null.`,
+      `2. DECIMALES ADAPTATIVOS FOREX: PROHIBIDO .toFixed(2) fijo en precios de gráfico (trunca EURUSD a 1.08). Usa siempre: const _fmtP = (p) => p.toFixed(Math.abs(p) < 10 ? 5 : (Math.abs(p) < 1000 ? 3 : 2));`,
+      `3. PRESUPUESTO INDEPENDIENTE POR MÓDULO + MÁQUINAS DE ESTADO EXACTAS: Si el original define BOS/CHoCH/BMS/SMS/MSS, implementa TODAS sus condiciones y líneas horizontales sin omitirlas; probabilidades en [0%, 100%].`,
+      `4. PROHIBIDO MÉTRICAS/TABLAS HARDCODEADAS FALSAS (ej. "Efficiency: 85%"). Calcula cada celda dinámicamente y respeta el toggle del dashboard. Responde SOLO con código JS limpio sin \`\`\`.`,
       `=== CÓDIGO ORIGINAL A CONVERTIR 1:1 ===`,
       String(rawCode || '').trim()
     ].join('\n');
@@ -254,16 +246,15 @@
     if (val.chartVisualCount === 0) return 'El indicador compiló pero generó 0 dibujos visibles en el gráfico.';
     if (val.slowLoop) return `Bucle lento O(N²) detectado (${val.compileMs}ms). Saca pivothigh/pivotlow/ema/sma/atr FUERA del bucle for.`;
     const src = String(rawSrc || ''), gen = String(code || ''), missing = [];
-    if (/\b(?:plotLabel|plotLine|plotBox)\s*\(\s*time\s*\[|\b(?:plotLine|plotBox)\s*\([^,\n]+,[^,\n]+,\s*time\s*\[/.test(gen)) {
-      missing.push('PROHIBIDO usar time[i] (xloc.bar_time) en plotLabel/plotLine/plotBox: usa SIEMPRE índices de vela enteros en [0, len-1].');
-    }
+    if (/\b(?:plotLabel|plotLine|plotBox)\s*\(\s*time\s*\[|\b(?:plotLine|plotBox)\s*\([^,\n]+,[^,\n]+,\s*time\s*\[/.test(gen)) missing.push('PROHIBIDO usar time[i] (xloc.bar_time) en plotLabel/plotLine/plotBox: usa SIEMPRE índices enteros en [0, len-1].');
+    if (/\b(?:price|lvl|fib|level)\w*\.toFixed\(\s*2\s*\)/i.test(gen)) missing.push('PROHIBIDO .toFixed(2) fijo en precios (trunca EURUSD a 1.08). Usa decimales adaptativos: p.toFixed(Math.abs(p)<10?5:Math.abs(p)<1000?3:2).');
+    if (/\bbox\.delete\s*\(/i.test(src) && (val.boxCount || 0) > 250) missing.push(`Emitiste ${val.boxCount} cajas aunque el original usa box.delete() para borrar mitigadas. Gestiona el array en memoria y llama plotBox() AL FINAL solo con cajas activas/sobrevivientes.`);
     if (/\bbarcolor\s*\(/i.test(src) && !/\bbgcolor\s*\(/i.test(src) && /\bplotBg\s*\(/.test(gen)) missing.push('ELIMINA plotBg(): el original solo usa barcolor() y NO bgcolor(); usar plotBg tapa las velas.');
     if (/\blabel\.new\s*\(/i.test(src) && (val.labelCount || 0) === 0) missing.push('El original usa label.new() pero no emitiste ningún plotLabel().');
     if (/\bline\.new\s*\(/i.test(src) && (val.lineCount || 0) === 0) missing.push('El original usa line.new() pero no emitiste ningún plotLine().');
     if (/\bbox\.new\s*\(/i.test(src) && (val.boxCount || 0) === 0) missing.push('El original usa box.new() pero no emitiste ningún plotBox() con rgba transparente.');
-    if (/\btable\.new\s*\(/i.test(src) && (val.tableCount || 0) === 0) missing.push('El original usa table.new() pero no emitiste plotTable() 2D.');
-    if (/\blabel\.new\s*\(/i.test(src) && /\bline\.new\s*\(/i.test(src) && (val.barCount || 0) >= 1000 && ((val.labelCount || 0) + (val.lineCount || 0)) < 30) {
-      missing.push(`Solo emitiste ${val.labelCount} etiquetas y ${val.lineCount} líneas en ${val.barCount} velas. Emite el histórico completo por módulo (S/R + SMC + Fib).`);
+    if (/\blabel\.new\s*\(/i.test(src) && /\bline\.new\s*\(/i.test(src) && (val.barCount || 0) >= 1000 && ((val.labelCount || 0) + (val.lineCount || 0) < 30 || (val.lineCount || 0) < 10)) {
+      missing.push(`Solo emitiste ${val.labelCount} etiquetas y ${val.lineCount} líneas en ${val.barCount} velas. Emite TODAS las líneas estructurales (BOS/CHoCH/S&R) sin omitir módulos.`);
     }
     missing.push(...auditSemanticParity(val, src));
     return missing.length ? missing.join(' | ') : null;
@@ -337,11 +328,11 @@
           `Tu código JS de StratView-5 falló la auditoría visual/semántica 1:1 en Sandbox:`,
           `PROBLEMAS A CORREGIR: ${issue}`,
           `REGLAS OBLIGATORIAS:`,
-          `0. Línea 1: indicator("...", { overlay: true }); — PROHIBIDO envolver en (function(ctx){...}).`,
-          `1. VELAS VISIBLES: PROHIBIDO usar plotBg() para barcolor(). En plotBox/plotFill usa rgba(r,g,b,0.14..0.20).`,
-          `2. COORDENADAS X SOLO ÍNDICES [0..len-1]: PROHIBIDO xloc.bar_time / time[i] en plotLabel/plotLine/plotBox (pasa SIEMPRE índices enteros de barra i, pivotIdx, len-1).`,
-          `3. ESTILOS EXACTOS: plotShape en camelCase ("triangleUp"/"triangleDown"). Para texto limpio sin globo sobre líneas usa plotLabel(i, y ± atr*0.25, txt, { style: "center", color: "rgba(0,0,0,0)", textColor: "#10b981", fontSize: 10 }).`,
-          `4. PARIDAD 1:1 REAL: pivothigh/pivotlow/ema/atr FUERA de todo for, Number.isFinite(v), plotTable en array 2D SIN métricas hardcodeadas falsas, presupuesto independiente por módulo (S/R + SMC completo + FVG + Auto Fib tintado), probabilidades en [0%, 100%].`,
+          `0. Línea 1: indicator("...", { overlay: true }); — PROHIBIDO IIFE. Respeta el defval EXACTO de cada input.bool (NO enciendas módulos en false).`,
+          `1. VELAS VISIBLES + ZERO BOX-SPAM: PROHIBIDO plotBg() para barcolor(). Si hay box.delete(), emite plotBox() AL FINAL solo con cajas activas/no mitigadas (borderWidth:0 si border_color=na).`,
+          `2. COORDENADAS X SOLO ÍNDICES [0..len-1]: PROHIBIDO xloc.bar_time / time[i] en plotLabel/plotLine/plotBox.`,
+          `3. ESTILOS EXACTOS: plotShape en camelCase. Si Pine usa color=na/color(na) en label.new (BOS/CHoCH/EQH/EQL), usa SIEMPRE texto limpio { style: "center", color: "rgba(0,0,0,0)", textColor: "#..." } con offset ±0.25*ATR (PROHIBIDO globos sólidos inventados).`,
+          `4. PARIDAD 1:1: funciones serie FUERA de for, Number.isFinite(v), precios Forex con decimales adaptativos (NUNCA .toFixed(2)), plotTable kebab-case ("top-right") sin métricas falsas, BOS/CHoCH/BMS/SMS completos.`,
           `Devuelve ÚNICAMENTE el código JavaScript corregido completo (sin markdown).`,
           `=== CÓDIGO ACTUAL CON FALLO ===`, code,
           `=== CÓDIGO ORIGINAL DE REFERENCIA (FIDELIDAD 1:1) ===`, src.slice(0, 48000)
