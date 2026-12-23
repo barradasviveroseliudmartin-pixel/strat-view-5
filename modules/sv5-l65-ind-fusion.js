@@ -1,11 +1,12 @@
 /* ============================================================================
  * StratView-5 — Módulo L6-5C: Fusionador Infinito de N Indicadores (Sin Límites)
- * Archivo: modules/sv5-l65-ind-fusion.js | vL6-5.0
+ * Archivo: modules/sv5-l65-ind-fusion.js | vL6-5.1
  * 5 Modos: QUORUM (K de N), AND, OR, WEIGHTED, MASTER_FILTER | 0-Lookahead
+ * - Soporta input.color + votos desde plotShape, plotLabel (BOS/CHoCH/BMS/BUY/SELL) y sesgo plot
  * ============================================================================ */
 (function (global) {
   'use strict';
-  const VERSION = 'vL6-5.0';
+  const VERSION = 'vL6-5.1';
 
   const MODES = [
     { id: 'QUORUM', label: '🤝 Consenso (K de N)', desc: 'Dispara si al menos K indicadores coinciden en ventana W velas.' },
@@ -30,7 +31,7 @@
         id: String(it.id || `ind_${idx + 1}`),
         name: String(it.name || `Indicador ${idx + 1}`).replace(/[\r\n"']/g, ' ').trim().slice(0, 56),
         code: sanitizeSubCode(it.code),
-        weight: Math.max(1, Math.min(100, Number(it.weight) || 1)),
+        weight: Math.max(0.1, Math.min(100, Number(it.weight) || 1)),
         showPlots: it.showPlots !== false
       }));
   }
@@ -42,8 +43,8 @@
     const cfg = opts && typeof opts === 'object' ? opts : {};
     const mode = MODES.some((m) => m.id === cfg.mode) ? cfg.mode : 'QUORUM';
     const n = items.length;
-    const winDef = Math.max(0, Math.min(30, Math.round(Number(cfg.windowBars ?? 3))));
-    const quorumDef = Math.max(1, Math.min(n, Math.round(Number(cfg.quorum ?? Math.min(2, n)))));
+    const winDef = Math.max(0, Math.min(30, Math.round(Number(cfg.windowBars ?? 5))));
+    const quorumDef = Math.max(1, Math.min(n, Math.round(Number(cfg.quorum ?? cfg.minAgree ?? Math.min(2, n)))));
     const threshDef = Math.max(10, Math.min(100, Math.round(Number(cfg.weightThreshold ?? 60))));
     const coolDef = Math.max(0, Math.min(50, Math.round(Number(cfg.cooldownBars ?? 2))));
     const showSubPlots = cfg.showSubPlots !== false;
@@ -58,7 +59,7 @@
 
     const header = [
       `// ============================================================================`,
-      `// [SV5-L65-FUSION] FUSIÓN DE INDICADORES vL6-5.0 — ${n} Sub-Indicadores [${mode}]`,
+      `// [SV5-L65-FUSION] FUSIÓN DE INDICADORES ${VERSION} — ${n} Sub-Indicadores [${mode}]`,
       `// Sub-indicadores: ${namesArr.map((nm, i) => `#${i + 1} ${nm}`).join(' | ')}`,
       `// Compatible 1:1 con Chart1, Multi-Chart L5-1, L6-1 Configurar y L6-2 Crear Bot`,
       `// ============================================================================`,
@@ -81,9 +82,11 @@
       ``,
       `function __mkSubEnv(k, allowPlots) {`,
       `  const pfx = "[I" + (k + 1) + "] ";`,
-      `  const wrapIn = (fn) => (def, t, ex) => fn(def, typeof t === "string" ? (pfx + t) : (t && typeof t === "object" ? Object.assign({}, t, { title: pfx + (t.title || "Param") }) : pfx + "Param"), ex);`,
-      `  const sInput = { int: wrapIn(input.int), float: wrapIn(input.float), bool: wrapIn(input.bool), string: wrapIn(input.string), source: wrapIn(input.source) };`,
+      `  const wrapIn = (fn) => (typeof fn === "function") ? ((def, t, ex) => fn(def, typeof t === "string" ? (pfx + t) : (t && typeof t === "object" ? Object.assign({}, t, { title: pfx + (t.title || "Param") }) : pfx + "Param"), ex)) : ((def) => def);`,
+      `  const sInput = { int: wrapIn(input.int), float: wrapIn(input.float), bool: wrapIn(input.bool), string: wrapIn(input.string), source: wrapIn(input.source), color: wrapIn(input.color) };`,
       `  const sIndicator = () => {};`,
+      `  const isBullHex = (col) => /089981|10b981|22c55e|34d399|00ff|26a69a|4caf50|00e676|38bdf8|2962ff/i.test(String(col || ""));`,
+      `  const isBearHex = (col) => /f23645|f43f5e|ef4444|fb7185|dc2626|ff00|ff5252|e91e63|f77c80|b22833/i.test(String(col || ""));`,
       `  const recBias = (arr) => {`,
       `    if (__subLineOk[k] || !arr || typeof arr.length !== "number") return;`,
       `    let fin = 0, nearPrice = 0;`,
@@ -93,28 +96,43 @@
       `      for (let i = 0; i < len; i++) { const v = arr[i]; if (Number.isFinite(v)) __subBias[k][i] = close[i] > v ? 1 : (close[i] < v ? -1 : 0); }`,
       `    }`,
       `  };`,
-      `  const sPlot = (arr, cfg) => { recBias(arr); if (allowPlots) plot(arr, Object.assign({}, cfg || {}, { title: pfx + ((cfg && cfg.title) || "Linea") })); };`,
-      `  const sPlotHist = (arr, cfg) => { if (allowPlots) plotHist(arr, Object.assign({}, cfg || {}, { title: pfx + ((cfg && cfg.title) || "Hist") })); };`,
-      `  const sPlotArea = (arr, cfg) => { recBias(arr); if (allowPlots) plotArea(arr, cfg); };`,
-      `  const sPlotFill = (a, b, cfg) => { if (allowPlots) plotFill(a, b, cfg); };`,
-      `  const sPlotHLine = (v, cfg) => { if (allowPlots) plotHLine(v, cfg); };`,
-      `  const sPlotLine = (x1, y1, x2, y2, cfg) => { if (allowPlots) plotLine(x1, y1, x2, y2, cfg); };`,
-      `  const sPlotBox = (x1, y1, x2, y2, cfg) => { if (allowPlots) plotBox(x1, y1, x2, y2, cfg); };`,
-      `  const sPlotBg = (arr, cfg) => { if (allowPlots) plotBg(arr, cfg); };`,
-      `  const sPlotLabel = (i, y, txt, cfg) => { if (${showSubShapes}) plotLabel(i, y, txt, cfg); };`,
+      `  const sPlot = (arr, cfg) => { recBias(arr); if (allowPlots && typeof plot === "function") plot(arr, Object.assign({}, cfg || {}, { title: pfx + ((cfg && cfg.title) || "Linea") })); };`,
+      `  const sPlotHist = (arr, cfg) => { if (allowPlots && typeof plotHist === "function") plotHist(arr, Object.assign({}, cfg || {}, { title: pfx + ((cfg && cfg.title) || "Hist") })); };`,
+      `  const sPlotArea = (arr, cfg) => { recBias(arr); if (allowPlots && typeof plotArea === "function") plotArea(arr, cfg); };`,
+      `  const sPlotFill = (a, b, cfg) => { if (allowPlots && typeof plotFill === "function") plotFill(a, b, cfg); };`,
+      `  const sPlotHLine = (v, cfg) => { if (allowPlots && typeof plotHLine === "function") plotHLine(v, cfg); };`,
+      `  const sPlotLine = (x1, y1, x2, y2, cfg) => { if (allowPlots && typeof plotLine === "function") plotLine(x1, y1, x2, y2, cfg); };`,
+      `  const sPlotBox = (x1, y1, x2, y2, cfg) => { if (allowPlots && typeof plotBox === "function") plotBox(x1, y1, x2, y2, cfg); };`,
+      `  const sPlotBg = () => {};`,
       `  const sPlotTable = () => {};`,
+      `  const sPlotLabel = (i, y, txt, cfg) => {`,
+      `    const bi = Math.round(Number(i)), t = String(txt || "").trim(), c = cfg || {}, col = (c.textColor || c.color || "");`,
+      `    if (bi >= 0 && bi < len && /\\b(?:bos|choch|bms|sms|mss|buy|long|bull|sell|short|bear|compra|venta)\\b/i.test(t)) {`,
+      `      const isB = /\\b(?:buy|long|bull|compra)\\b/i.test(t) || (!/\\b(?:sell|short|bear|venta)\\b/i.test(t) && isBullHex(col));`,
+      `      const isS = /\\b(?:sell|short|bear|venta)\\b/i.test(t) || (!/\\b(?:buy|long|bull|compra)\\b/i.test(t) && isBearHex(col));`,
+      `      if (isB && !isS) { __subBuy[k][bi] = 1; __subHasSig[k] = 1; }`,
+      `      else if (isS && !isB) { __subSell[k][bi] = 1; __subHasSig[k] = 1; }`,
+      `    }`,
+      `    if ((allowPlots || ${showSubShapes}) && typeof plotLabel === "function") plotLabel(i, y, txt, cfg);`,
+      `  };`,
       `  const sPlotShape = (cond, cfg) => {`,
       `    const c = cfg || {}, st = String(c.style || "").toLowerCase(), loc = String(c.location || "").toLowerCase(), txt = String(c.text || "").toLowerCase(), col = String(c.color || "").toLowerCase();`,
-      `    const isBuy = st.includes("up") || loc === "belowbar" || /\\b(buy|long|bull|compra)\\b/.test(txt) || /10b981|22c55e|34d399/.test(col);`,
-      `    const isSell = st.includes("down") || loc === "abovebar" || /\\b(sell|short|bear|venta)\\b/.test(txt) || /f43f5e|ef4444|fb7185/.test(col);`,
-      `    if (cond && typeof cond.length === "number") {`,
+      `    const isBuy = st.includes("up") || loc === "belowbar" || /\\b(buy|long|bull|compra)\\b/.test(txt) || isBullHex(col);`,
+      `    const isSell = st.includes("down") || loc === "abovebar" || /\\b(sell|short|bear|venta)\\b/.test(txt) || isBearHex(col);`,
+      `    if (typeof cond === "number") {`,
+      `      const bi = Math.round(cond);`,
+      `      if (bi >= 0 && bi < len) {`,
+      `        if (isBuy && !isSell) { __subBuy[k][bi] = 1; __subHasSig[k] = 1; }`,
+      `        else if (isSell && !isBuy) { __subSell[k][bi] = 1; __subHasSig[k] = 1; }`,
+      `      }`,
+      `    } else if (cond && typeof cond.length === "number") {`,
       `      for (let i = 0; i < len; i++) {`,
       `        if (!cond[i]) continue;`,
       `        if (isBuy && !isSell) { __subBuy[k][i] = 1; __subHasSig[k] = 1; }`,
       `        else if (isSell && !isBuy) { __subSell[k][i] = 1; __subHasSig[k] = 1; }`,
       `      }`,
       `    }`,
-      `    if (${showSubShapes}) plotShape(cond, Object.assign({}, c, { size: "tiny" }));`,
+      `    if (${showSubShapes} && typeof plotShape === "function") plotShape(cond, Object.assign({}, c, { size: "tiny" }));`,
       `  };`,
       `  return { sIndicator, sInput, sPlot, sPlotHist, sPlotArea, sPlotFill, sPlotShape, sPlotLabel, sPlotBox, sPlotLine, sPlotHLine, sPlotBg, sPlotTable };`,
       `}`
@@ -138,7 +156,6 @@
     const engine = [
       ``,
       `// --- MOTOR DE CONFLUENCIA 0-LOOKAHEAD (VENTANA [i - W .. i]) ---`,
-      `// Si un sub-indicador solo traza línea (sin plotShape), convierte cambios de sesgo en señal y sirve como filtro`,
       `for (let k = 0; k < __fCount; k++) {`,
       `  if (!__subHasSig[k] && __subLineOk[k]) {`,
       `    for (let i = 1; i < len; i++) {`,
@@ -146,7 +163,6 @@
       `      if (__subBias[k][i - 1] >= 0 && __subBias[k][i] < 0) __subSell[k][i] = 1;`,
       `    }`,
       `  }`,
-      `  // Propagar sesgo desde última señal si no había sesgo por línea`,
       `  if (!__subLineOk[k] && __subHasSig[k]) {`,
       `    let lastD = 0;`,
       `    for (let i = 0; i < len; i++) { if (__subBuy[k][i]) lastD = 1; else if (__subSell[k][i]) lastD = -1; __subBias[k][i] = lastD; }`,
@@ -210,8 +226,8 @@
     return { ...built, subStats, validation, ok: !validation || validation.ok };
   }
 
-  const API = { VERSION, MODES, normalizeItems, buildFusionCode, previewFusion };
+  const API = { VERSION, MODES, normalizeItems, buildFusionCode, fuseIndicators: buildFusionCode, previewFusion };
   global.SV5L65IndFusion = API;
   if (typeof module !== 'undefined' && module.exports) module.exports = API;
 })(typeof window !== 'undefined' ? window : globalThis);
-// FIN modules/sv5-l65-ind-fusion.js
+// FIN sv5-l65-ind-fusion.js

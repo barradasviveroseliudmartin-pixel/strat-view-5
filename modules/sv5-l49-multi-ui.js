@@ -533,7 +533,7 @@ function loadL6Extensions() {
       { key: 'SV5M3NewsExport', src: './modules/sv5-l64-news-export.js?v=13' },
       { key: 'SV5L65IndRuntime', src: './modules/sv5-l65-ind-runtime.js?v=26' },
       { key: 'SV5L65IndTranspiler', src: './modules/sv5-l65-ind-transpiler.js?v=28' },
-      { key: 'SV5L65IndFusion', src: './modules/sv5-l65-ind-fusion.js?v=18' },
+      { key: 'SV5L65IndFusion', src: './modules/sv5-l65-ind-fusion.js?v=29' },
       { key: 'SV5L65IndUI', src: './modules/sv5-l65-ind-ui.js?v=18' }
     ];
     function next(i) {
